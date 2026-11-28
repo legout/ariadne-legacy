@@ -575,6 +575,92 @@ def test_a_key_names_each_field_once(tmp_path):
     load_graph(_staging(tmp_path / "dup", {"sales.yml": twice}) / "semantic_layer")
 
 
+def test_case_insensitive_primary_key_resolves_declared_field(tmp_path):
+    model = _edit(DOMAIN_YML, lambda d: _dataset(d, "orders").update(primary_key=["ORDER_ID"]))
+    graph = load_graph(_staging(tmp_path, {"sales.yml": model}) / "semantic_layer")
+    assert graph.datasets["orders"].primary_key == ("order_id",)
+
+
+@pytest.mark.parametrize("key", ["primary_key", "unique_keys"])
+def test_case_insensitive_key_rejects_same_field_twice(tmp_path, key):
+    value = ["order_id", "ORDER_ID"]
+    model = _edit(
+        DOMAIN_YML,
+        lambda d: _dataset(d, "orders").update({key: value if key == "primary_key" else [value]}),
+    )
+    with pytest.raises(GraphError, match=key) as error:
+        load_graph(_staging(tmp_path, {"sales.yml": model}) / "semantic_layer")
+    assert "not a declared field" not in str(error.value)
+
+
+def test_case_insensitive_relationship_fields_resolve(tmp_path):
+    def change(doc):
+        doc["relationships"][0].update(from_columns=["ORDER_ID"], to_columns=["ORDER_ID"])
+
+    model = _edit(DOMAIN_YML, change)
+    graph = load_graph(_staging(tmp_path, {"sales.yml": model}) / "semantic_layer")
+    (edge,) = graph.relationships
+    assert edge.from_fields == ("order_id",)
+    assert edge.to_fields == ("order_id",)
+
+
+@pytest.mark.parametrize(
+    "lower,upper",
+    [("SUM(amount)", "SUM(AMOUNT)"), ("SUM(source.amount)", "SUM(SOURCE.amount)")],
+)
+def test_case_insensitive_dataset_metric_compiles_same_sql(tmp_path, lower, upper):
+    def sql(expression, name):
+        model = _edit(
+            DOMAIN_YML,
+            lambda d: _dataset(d, "orders")["metrics"][0]["expression"].update(sql=expression),
+        )
+        graph = load_graph(_staging(tmp_path / name, {"sales.yml": model}) / "semantic_layer")
+        return plan_query(graph, {"metrics": ["orders_total"]}).sql
+
+    assert sql(lower, "lower") == sql(upper, "upper")
+
+
+def test_case_insensitive_model_metric_dataset_and_field(tmp_path):
+    def model(expression, name):
+        doc = _edit(
+            DOMAIN_YML,
+            lambda d: d.setdefault("metrics", []).append(
+                {"name": "model_total", "expression": {"sql": expression}}
+            ),
+        )
+        graph = load_graph(_staging(tmp_path / name, {"sales.yml": doc}) / "semantic_layer")
+        return plan_query(graph, {"metrics": ["model_total"]}).sql
+
+    assert model("SUM(orders.amount)", "lower") == model("SUM(ORDERS.AMOUNT)", "upper")
+
+
+@pytest.mark.parametrize("kind", ["field", "metric"])
+def test_case_insensitive_field_namespace_rejects_collision(tmp_path, kind):
+    def change(doc):
+        orders = _dataset(doc, "orders")
+        if kind == "field":
+            orders["fields"].append({"name": "AMOUNT", "expression": {"sql": "amount"}})
+        else:
+            orders["metrics"].append({"name": "AMOUNT", "expression": {"sql": "SUM(amount)"}})
+
+    model = _edit(DOMAIN_YML, change)
+    with pytest.raises(GraphError):
+        load_graph(_staging(tmp_path, {"sales.yml": model}) / "semantic_layer")
+
+
+def test_case_insensitive_metric_lookup_preserves_declared_identity(tmp_path):
+    def change(doc):
+        doc["name"] = "Sales"
+        orders = _dataset(doc, "orders")
+        orders["name"] = "Orders"
+        orders["metrics"][0]["name"] = "Orders_Total"
+
+    model = _edit(ORDERS_SOURCE_YML, change)
+    graph = load_graph(_staging(tmp_path, {"sales.yml": model}) / "semantic_layer")
+    plan = plan_query(graph, {"metrics": ["sales::orders.orders_total"]})
+    assert plan.identities == ("Sales::Orders.Orders_Total",)
+
+
 def test_ac6_ariadne_one_to_one_extension_sets_edge_cardinality(tmp_path):
     # AC6: a relationship carrying ARIADNE {cardinality: one_to_one} is a one-to-one
     # edge; the same relationship without it keeps the Ossie many-to-one default.
