@@ -100,6 +100,9 @@ surface (with `aliases`); traversal results are reported as titles.
 | `sources` | conditional | list\[mapping\] | **Required unless `synthetic: true`.** A non-synthetic page must declare at least one. |
 | `claims` | no | list\[mapping\] | The subject Claims this page owns (see below). |
 | `synthetic` | no | boolean | Default `false`. Declares the page is generated from other compiled knowledge; a synthetic page may omit `sources`. |
+| `okf_exchange` | no | mapping | Passive reviewed OKF exchange metadata (ADR-0034); data, never authority. Its `frontmatter` mapping holds explicit exchange keys, e.g. `superseded_by: /new/a.md` on a retained deprecated page. Loading keeps it; `export_okf_profile3` (`okf-3`) writes `superseded_by` only when the page is deprecated and the target is in the export. |
+
+**OKF Exchange Profile 3 export.** `export_okf_profile3(pages, *, bundle=None)` serializes already-authorized pages for OKF v0.3 (pin `527e81a`): one top-level `x-lumio-profile` extension key, `okf_version: "0.3"` only in the root `index.md`, subdirectory indexes without frontmatter, and percent-encoded file-relative in-bundle paths. `bundle` (the reviewed `okf_exchange.bundle` mapping) supplies optional root `title`, `description` and `license`; absent keys are omitted. No verification tier or event is invented. Profiles 1 and 2 are unchanged. See [ADR-0034](../project/adr/0034-okf-exchange-profile-3.md).
 
 ### `sources` entries
 

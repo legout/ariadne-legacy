@@ -2993,6 +2993,7 @@ def _parse_page(
         body=body,
         body_start_line=body_start_line,
         ariadne_profile=profile,
+        okf_exchange=data["okf_exchange"] if isinstance(data.get("okf_exchange"), dict) else None,
     )
     return page, data, claim_issues
 
