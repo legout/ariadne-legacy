@@ -269,12 +269,38 @@ class ParsedModel:
     conformed: tuple[Any, ...] = field(default_factory=tuple)
 
 
+def resolve_name(name: str, declared: Any, *, quoted: bool = False) -> str | None:
+    """The declared spelling ``name`` refers to, or ``None`` (ADR-0028, #212).
+
+    An unquoted (regular) identifier resolves case-insensitively (``str.casefold``);
+    a quoted one only to the identically spelled name. Case-only collisions are
+    refused at load, so at most one declared name folds to ``name``."""
+    if name in declared:
+        return name
+    if quoted:
+        return None
+    key = name.casefold()
+    return next((item for item in declared if item.casefold() == key), None)
+
+
+def _identifier(node: Any, part: str) -> tuple[str, bool]:
+    """``(text, quoted)`` of a column's ``this`` or ``table`` identifier."""
+    ident = node.args.get(part)
+    if isinstance(ident, exp.Identifier):
+        return ident.name, bool(ident.quoted)
+    return (ident.name if ident is not None else ""), False
+
+
 def _names_unique(items: list, label: str, where: str) -> None:
-    seen: set[str] = set()
+    """Names of one namespace are unique; unquoted names differing only by case
+    collide (ADR-0028, #212)."""
+    seen: dict[str, str] = {}
     for item in items:
-        if item in seen:
-            raise OssieError(f"{where}: duplicate {label} '{item}'")
-        seen.add(item)
+        first = seen.get(item.casefold())
+        if first is not None:
+            same = "" if first == item else f" (same name as '{first}' up to case)"
+            raise OssieError(f"{where}: duplicate {label} '{item}'{same}")
+        seen[item.casefold()] = item
 
 
 def _lower_field(entry: dict, siblings: dict[str, tuple[str, Any]], where: str) -> ParsedField:
@@ -288,11 +314,12 @@ def _lower_field(entry: dict, siblings: dict[str, tuple[str, Any]], where: str) 
     for column in tree.find_all(exp.Column):
         if column.table:
             continue  # a qualified source reference (e.g. a source alias)
-        other = siblings.get(column.name)
-        if other is None or column.name == name:
+        ref, quoted = _identifier(column, "this")
+        sibling = resolve_name(ref, siblings, quoted=quoted)
+        if sibling is None or sibling == name:
             continue
-        other_sql, _ = other
-        if other_sql.strip() == column.name:
+        other_sql, _ = siblings[sibling]
+        if resolve_name(ref, [other_sql.strip()], quoted=quoted):
             continue  # passthrough field: the name IS the source column
         raise OssieError(
             f"{where} field '{name}': references field '{column.name}'; a field expression "
@@ -307,6 +334,13 @@ def _lower_field(entry: dict, siblings: dict[str, tuple[str, Any]], where: str) 
     return ParsedField(name, sql, is_time, isinstance(dimension, dict))
 
 
+def _is_source(column: Any) -> bool:
+    """Whether a column carries the ``source`` qualifier (an unquoted
+    identifier, so ``SOURCE.x`` too; spec metric scoping rule 2)."""
+    table, quoted = _identifier(column, "table")
+    return bool(table) and resolve_name(table, ["source"], quoted=quoted) is not None
+
+
 def _lower_dataset_metric(
     entry: dict, dataset: ParsedDataset, field_trees: dict[str, Any], where: str
 ) -> ParsedMetric:
@@ -317,7 +351,7 @@ def _lower_dataset_metric(
     refuse_relations(tree, context)
     for call in agg_calls(tree):
         column = call.this
-        if isinstance(column, exp.Column) and (column.table or "").lower() == "source":
+        if isinstance(column, exp.Column) and _is_source(column):
             # #213: Ossie 0.3 (apache/ossie#726) allows AGG(source.measure) over a measure
             # relation; Ariadne does not support those sources (ADR-0028, a deliberate limit).
             raise OssieError(
@@ -331,10 +365,12 @@ def _lower_dataset_metric(
             f"{context}: AGG is only valid in a model-scoped metric; a dataset-scoped "
             "metric cannot aggregate a field or a metric with AGG"
         )
-    source_is_field = "source" in dataset.fields
+    source_is_field = resolve_name("source", dataset.fields) is not None
     for column in list(tree.find_all(exp.Column)):
+        ref, quoted = _identifier(column, "this")
+        declared = resolve_name(ref, field_trees, quoted=quoted)
         if column.table:
-            if column.table.lower() == "source" and not source_is_field:
+            if _is_source(column) and not source_is_field:
                 replacement = exp.column(column.name)
             else:
                 raise OssieError(
@@ -342,8 +378,8 @@ def _lower_dataset_metric(
                     "metric uses declared fields unqualified, or source columns as "
                     "`source.<column>`; other datasets belong in a model-scoped metric"
                 )
-        elif column.name in field_trees:
-            replacement = _grouped(field_trees[column.name].copy())
+        elif declared is not None:
+            replacement = _grouped(field_trees[declared].copy())
         else:
             raise OssieError(
                 f"{context}: '{column.name}' is not a declared field of dataset "
@@ -384,10 +420,21 @@ def _lower_model_metric(
         for call in calls:
             dataset, metric = agg_target(call, context)
             key = f"{dataset}.{metric}"
-            if key not in dataset_metrics:
+            table, table_quoted = _identifier(call.this, "table")
+            name_ref, name_quoted = _identifier(call.this, "this")
+            home = resolve_name(table, datasets, quoted=table_quoted)
+            declared = home and resolve_name(
+                name_ref,
+                [m.name for m in dataset_metrics.values() if m.declared_on == home],
+                quoted=name_quoted,
+            )
+            if not declared:
                 raise OssieError(
                     f"{context}: AGG({key}) does not name a dataset-scoped metric of this model"
                 )
+            # store the declared spelling so the compilers match keys exactly
+            call.set("this", exp.column(declared, table=home))
+            key = f"{home}.{declared}"
             if key not in deps:
                 deps.append(key)
         inside = {id(node) for call in calls for node in call.find_all(exp.Column)}
@@ -407,25 +454,31 @@ def _lower_model_metric(
             declared_on=None,
             owner=None,
             derived=True,
-            expression=sql,
+            expression=tree.sql(),
             deps=tuple(deps),
             description=entry.get("description") or "",
         )
     owners: list[str] = []
+    resolved: dict[int, str] = {}  # id(column) -> declared field name
     for column in tree.find_all(exp.Column):
-        if not column.table or column.table not in datasets:
+        table, table_quoted = _identifier(column, "table")
+        home = resolve_name(table, datasets, quoted=table_quoted) if table else None
+        if home is None:
             ref = ".".join(part for part in (column.table, column.name) if part)
             raise OssieError(
                 f"{context}: '{ref}' must be a `dataset.field` reference of a dataset in this "
                 "model (model-scoped metrics cannot use bare names or source columns)"
             )
-        if column.name not in datasets[column.table].fields:
+        ref, quoted = _identifier(column, "this")
+        declared = resolve_name(ref, datasets[home].fields, quoted=quoted)
+        if declared is None:
             raise OssieError(
                 f"{context}: '{column.table}.{column.name}' is not a declared field of dataset "
-                f"'{column.table}' (source columns are not visible to model-scoped metrics)"
+                f"'{home}' (source columns are not visible to model-scoped metrics)"
             )
-        if column.table not in owners:
-            owners.append(column.table)
+        resolved[id(column)] = declared
+        if home not in owners:
+            owners.append(home)
     if len(owners) > 1:
         raise OssieError(
             f"{context}: aggregates fields of several datasets {sorted(owners)}; this revision "
@@ -441,7 +494,7 @@ def _lower_model_metric(
         owners = list(datasets)
     owner = owners[0]
     for column in list(tree.find_all(exp.Column)):
-        replacement = _grouped(field_trees[owner][column.name].copy())
+        replacement = _grouped(field_trees[owner][resolved[id(column)]].copy())
         if column is tree:
             tree = replacement
         else:
@@ -485,22 +538,32 @@ def parse_model(doc: dict, file: str) -> ParsedModel:
         for f in fields_raw:
             extension_data(f, "field", f"{dwhere} field '{f['name']}'")
             fields[f["name"]] = _lower_field(f, siblings, dwhere)
-        keys = [list(entry.get("primary_key") or [])] + [
-            list(k) for k in entry.get("unique_keys") or []
+        keys = [("primary_key", list(entry.get("primary_key") or []))] + [
+            ("unique_keys", list(k)) for k in entry.get("unique_keys") or []
         ]
-        for key in keys:
+        resolved_keys: list[tuple[str, ...]] = []
+        for label, key in keys:
+            names: list[str] = []
             for column in key:
-                if column not in fields:
+                declared = resolve_name(column, fields)
+                if declared is None:
                     raise OssieError(
                         f"{dwhere}: primary_key/unique_keys column '{column}' is not a declared "
                         "field; keys name fields, not source columns — declare a field that "
                         "exposes it"
                     )
+                if declared in names:
+                    raise OssieError(
+                        f"{dwhere}: {label} names field '{declared}' twice ({key}); a key "
+                        "names each field once (unquoted names are case-insensitive)"
+                    )
+                names.append(declared)
+            resolved_keys.append(tuple(names))
         datasets[dname] = ParsedDataset(
             name=dname,
             source=entry["source"].strip(),
-            primary_key=tuple(entry.get("primary_key") or ()),
-            unique_keys=tuple(tuple(k) for k in entry.get("unique_keys") or ()),
+            primary_key=resolved_keys[0],
+            unique_keys=tuple(resolved_keys[1:]),
             fields=fields,
         )
         field_trees[dname] = {
@@ -514,8 +577,9 @@ def parse_model(doc: dict, file: str) -> ParsedModel:
             mwhere = f"{where} metric '{dataset.name}.{m['name']}'"
             data = extension_data(m, "metric", mwhere)
             parsed = _lower_dataset_metric(m, dataset, field_trees[dataset.name], where)
-            if parsed.key in metrics:
-                first = metrics[parsed.key]
+            clash = resolve_name(parsed.key, metrics)
+            if clash is not None:
+                first = metrics[clash]
                 raise OssieError(
                     f"{where}: the dataset-scoped metrics '{first.declared_on}' → "
                     f"'{first.name}' and '{dataset.name}' → '{m['name']}' share the "
@@ -528,10 +592,11 @@ def parse_model(doc: dict, file: str) -> ParsedModel:
     for m in doc.get("metrics") or []:
         mwhere = f"{where} metric '{m['name']}'"
         data = extension_data(m, "metric", mwhere)
-        if m["name"] in dataset_metrics:
+        clash = resolve_name(m["name"], dataset_metrics)
+        if clash is not None:
             raise OssieError(
                 f"{where}: the model-scoped metric '{m['name']}' and the dataset-scoped metric "
-                f"'{dataset_metrics[m['name']].declared_on}' → '{dataset_metrics[m['name']].name}' "
+                f"'{dataset_metrics[clash].declared_on}' → '{dataset_metrics[clash].name}' "
                 "share the identity "
                 f"'{metric_identity(model_name, m['name'])}'; rename one of them"
             )

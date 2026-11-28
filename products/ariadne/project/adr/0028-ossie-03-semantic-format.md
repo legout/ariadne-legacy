@@ -23,7 +23,9 @@ semantics live in `nonportable_extensions` with `vendor_name: ARIADNE`:
 - conformed dimensions;
 - metric fill and window rules.
 
-**Note (2026-11-28):** the vendored schema was behind apache/ossie HEAD 4d70c2a (keys name each field once, PR #705; AGG(source.measure), PR #726). Follow-ups: #211 (schema refresh + key uniqueness), #212 (case-insensitive names, owner decision), #213 (AGG(source.measure) scope, owner decision). No decision in this ADR is changed. Update (#211): `ossie-schema.json` is now pinned to 4d70c2a1e8ad6675fa8d0819a7c8bf061997e3d1; the AGG(source.measure) and case follow-ups remain open.
+**Note (2026-11-28):** the vendored schema was behind apache/ossie HEAD 4d70c2a (keys name each field once, PR #705; AGG(source.measure), PR #726). Follow-ups: #211 (schema refresh + key uniqueness), #213 (AGG(source.measure) scope, owner decision). No decision in this ADR is changed. Update (#211): `ossie-schema.json` is now pinned to 4d70c2a1e8ad6675fa8d0819a7c8bf061997e3d1; the AGG(source.measure) follow-up remains open.
+
+**Decision (2026-11-28, owner, #212):** unquoted (regular) identifiers resolve case-insensitively (`str.casefold`) wherever Ariadne looks up a name: fields, primary/unique keys, relationship endpoints and columns, `dataset.field` and `AGG(dataset.metric)` references, the `source` qualifier, dataset, model and metric names, and requested metric names/identities. Quoted identifiers are matched exactly and never fold with unquoted ones (Ossie leaves this database-specific; this is the SQL-standard reading). Two names of one namespace that differ only by case collide and refuse at load. The served metric identity `model::dataset.metric` keeps the declared spelling; a lookup by another case resolves to it.
 
 **Decision (2026-11-28, #213):** measure-relation sources and AGG(source.measure) are out of scope; Ariadne refuses them by name.
 

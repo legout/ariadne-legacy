@@ -189,15 +189,16 @@ def load_graph(semantic_dir: str | Path) -> SemanticGraph:
         except ossie.OssieError as exc:
             raise GraphError(str(exc)) from exc
         name = parsed.name
-        if name in models:
+        if ossie.resolve_name(name, models) is not None:
             raise GraphError(f"{path.name}: duplicate model '{name}'")
         models[name] = parsed
         where = f"{path.name} model '{name}'"
         for dataset in parsed.datasets.values():
-            if dataset.name in datasets:
+            clash = ossie.resolve_name(dataset.name, datasets)
+            if clash is not None:
                 raise GraphError(
                     f"{where}: duplicate dataset '{dataset.name}' (already declared "
-                    f"by model '{datasets[dataset.name].model}')"
+                    f"by model '{datasets[clash].model}')"
                 )
             datasets[dataset.name] = DatasetNode(
                 name=dataset.name,
@@ -363,9 +364,10 @@ def _resolve_relationships(
             dataset = entry.get(key)
             # isinstance first: an unhashable value must fail as GraphError, not
             # as a TypeError from the dict lookup
-            if not isinstance(dataset, str) or dataset not in datasets:
+            declared = ossie.resolve_name(dataset, datasets) if isinstance(dataset, str) else None
+            if declared is None:
                 raise GraphError(f"{where} relationship '{name}': unknown {key} {dataset!r}")
-            endpoints.append(dataset)
+            endpoints.append(declared)
         from_dataset, to_dataset = endpoints
         keys: list[tuple[str, list | None, str]] = [
             ("from_columns", entry.get("from_columns"), from_dataset),
@@ -382,12 +384,13 @@ def _resolve_relationships(
                     f"{where} relationship '{name}': {label} must be a non-empty list "
                     "of field names"
                 )
-            for f in fields:
-                if f not in datasets[dataset].fields:
+            declared_fields = [ossie.resolve_name(f, datasets[dataset].fields) for f in fields]
+            for f, declared in zip(fields, declared_fields, strict=True):
+                if declared is None:
                     raise GraphError(
                         f"{where} relationship '{name}': dataset '{dataset}' has no field '{f}'"
                     )
-            field_lists.append(fields)
+            field_lists.append(declared_fields)
         if len(field_lists[0]) != len(field_lists[1]):
             raise GraphError(
                 f"{where} relationship '{name}': from_columns and to_columns must have equal length"
@@ -540,11 +543,13 @@ def _resolve_conformed(
                     f"{where} conformed dimension '{name}': member 'dataset' and "
                     "'field' must be field names"
                 )
-            node = datasets.get(dataset)
-            if node is None:
+            declared = ossie.resolve_name(dataset, datasets)
+            if declared is None:
                 raise GraphError(
                     f"{where} conformed dimension '{name}': unknown dataset {dataset!r}"
                 )
+            dataset, node = declared, datasets[declared]
+            field_name = ossie.resolve_name(field_name, node.fields) or field_name
             if field_name not in node.fields:
                 raise GraphError(
                     f"{where} conformed dimension '{name}': dataset '{dataset}' has "
@@ -625,17 +630,22 @@ def metric_owners(graph: SemanticGraph, name: str) -> set[str]:
 def resolve_metric(graph: SemanticGraph, name: str) -> tuple[str | None, list[str]]:
     """``(identity, candidates)`` of a requested metric name (spec 0039 §6.4).
 
-    A full identity (``model::key``) resolves exactly. A bare name matches the
+    A full identity (``model::key``) resolves to its declared spelling
+    (exactly, else case-insensitively; ADR-0028, #212). A bare name matches the
     short metric name or the dataset-qualified key; it resolves when exactly
     one metric matches across the project. ``identity`` is ``None`` when the
     name is unknown (``candidates`` empty) or ambiguous (``candidates`` lists
     the matching full identities)."""
-    if name in graph.metrics:
-        return name, []
+    identity = ossie.resolve_name(name, graph.metrics)
+    if identity is not None:
+        return identity, []
     if "::" in name:
         return None, []
+    # #212: an unquoted name matches its declared spelling case-insensitively
     matches = sorted(
-        identity for identity, node in graph.metrics.items() if name in (node.short, node.key)
+        identity
+        for identity, node in graph.metrics.items()
+        if ossie.resolve_name(name, (node.short, node.key)) is not None
     )
     if len(matches) == 1:
         return matches[0], []
