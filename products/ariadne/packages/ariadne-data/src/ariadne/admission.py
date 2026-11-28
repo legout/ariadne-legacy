@@ -1449,37 +1449,40 @@ def validate_admission_record(project: str | Path, record: dict) -> tuple[dict, 
     return record, snapshot
 
 
-def unavailable_sources(record: dict) -> dict[str, str]:
-    """Per-source refusal messages for admitted sources whose CURRENT effective
-    binding cannot be resolved or differs from the pinned one (spec 0025 §4,
-    spec 0040 §3.4.2.7). Source-free reads resolve nothing; the query runtime
-    opens only the sources that are NOT listed here and refuses any read of a
-    listed source — it is never read from another binding."""
+def binding_states(record: dict, names: set[str] | None = None) -> dict[str, tuple[str, str]]:
+    """``{source: (state, refusal message)}`` for the admitted sources (only
+    ``names`` when given) whose CURRENT effective binding is ``unresolved`` or
+    ``not-current`` against the pinned one (spec 0025 §4, spec 0040 §3.4.2.7).
+    Source-free reads call nothing here; the query runtime checks exactly the
+    sources a statement reads, before opening them, and refuses a listed one —
+    it is never read from another binding. Environment reads only, no network."""
     stored = record.get("storage_bindings") or {}
-    out: dict[str, str] = {}
+    out: dict[str, tuple[str, str]] = {}
     for entry in record.get("sources") or []:
         keys = _entry_keys(entry)
-        if not keys:
+        if not keys or (names is not None and entry["name"] not in names):
             continue
         try:
             current = authoring_sources.storage_bindings_from_identity([entry])
         except ValueError as exc:
             out[entry["name"]] = (
+                "unresolved",
                 f"{exc} — the served release cannot resolve its admitted binding and is "
                 "never read from another one. If you granted a changed source with "
                 "'ariadne approve', a calculation approval is still pending: run "
-                "'ariadne approve' again on a new draft to serve the current binding"
+                "'ariadne approve' again on a new draft to serve the current binding",
             )
             continue
         if current != {k: v for k, v in stored.items() if k in keys}:
             out[entry["name"]] = (
+                "not-current",
                 f"source(s) {entry['name']}: the environment resolves a "
                 "different effective storage binding than the admitted one (spec 0025 §4) — "
                 "the served release stays pinned to its exact endpoint and is not read "
                 "from the new one. If you granted the changed source with 'ariadne approve', "
                 "a calculation approval is still pending: run 'ariadne approve' again on a "
                 "new draft to serve the current binding; or restore the previous "
-                "environment value to keep reading the served one"
+                "environment value to keep reading the served one",
             )
     return out
 
