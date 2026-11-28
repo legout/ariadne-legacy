@@ -5,6 +5,8 @@ amends: ADR-0007
 
 # ADR-0026: OKF Exchange Profile 2 for OKF v0.2
 
+**Amended 2026-11-28:** Profile 3 (OKF v0.3) is defined in [ADR-0034](0034-okf-exchange-profile-3.md); Profiles 1 and 2 keep their pins, APIs and export bytes.
+
 _Scoped amendment, owner-approved 2026-10-15: [ADR-0029](0029-git-native-knowledge-authoring.md)
 and specification 0008 r1 govern the Git-authoring replacement. Reviewable profile imports use Git authoring; pinned profile mapping, loss diagnostics, and passive computation metadata remain.
 The legacy implementation is not changed or deployed by this amendment._
