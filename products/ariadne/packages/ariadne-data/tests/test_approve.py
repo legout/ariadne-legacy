@@ -3,6 +3,7 @@ no-TTY refusal, edits during the prompt and the sources-only guarantee that the 
 release is untouched. Real temporary Git repositories; expected values are hand-worked
 from the spec. Fake terminals stand in for the pty (the real pty path is verified at V)."""
 
+import argparse
 import io
 import json
 import os
@@ -38,16 +39,6 @@ class Tty(io.StringIO):
         if self._hook:
             self._hook()
         return super().readline(*args)
-
-
-def _verify_against_original(monkeypatch, original):
-    """The fixtures hand-shape the served record's sources/bindings (a live Postgres
-    admission cannot run offline), which the Bound Release was not built over; verify the
-    release against the original record so only the binding behaviour is under test."""
-    from ariadne import lumio_context
-
-    real = lumio_context.verify_release
-    monkeypatch.setattr(lumio_context, "verify_release", lambda _rec, snap: real(original, snap))
 
 
 @pytest.fixture(autouse=True)
@@ -584,121 +575,177 @@ def test_a_journal_cleanup_failure_after_the_grant_is_not_a_failed_approval(tmp_
     assert authoring_sources.approval_state(project, resolved, digest)["approved"] is True
 
 
+def _served_with_postgres(tmp_path, monkeypatch, env, dsn_a):
+    """A REAL admitted release (genuine Bound Release, no shaped record) over four sources:
+    the fixture's parquet ``events``/``labels``, a Postgres ``pg`` declared through ``env`` and
+    a native DuckDB ``wh`` whose schema is named ``pg`` (the name-coincidence case). Metrics:
+    ``event_count`` (events), ``pg_count`` (pg.main.events) and ``wh_count`` (wh.pg.orders).
+    The one offline stand-in is the live Postgres attach: the shared builder swaps the ``pg``
+    attach for a local DuckDB file holding A's rows; every call is recorded (the canary)."""
+    import dataclasses
+
+    import duckdb  # pyright: ignore[reportMissingImports]
+
+    import ariadne.sources
+    from tests.test_git_admission import _policy_edit, admitted_ready
+    from tests.test_git_authoring import (
+        MODEL_YML,
+        NATIVE_METRIC_PAGE,
+        admit_library,
+        run_git,
+    )
+
+    project = complete_bundle_project(tmp_path)
+    data = project / "data"
+    con = duckdb.connect(str(data / "pg_a.duckdb"))  # A's rows: five events
+    con.execute("CREATE TABLE events AS SELECT * FROM range(1, 6) t(id), (SELECT 'a' AS label)")
+    con.close()
+    con = duckdb.connect(str(data / "wh.duckdb"))  # schema named like the Postgres source
+    con.execute("CREATE SCHEMA pg; CREATE TABLE pg.orders AS SELECT 1 AS id, 'x' AS label")
+    con.execute("INSERT INTO pg.orders VALUES (2, 'y')")
+    con.close()
+    monkeypatch.setenv(env, dsn_a)
+    registry = project / "ariadne.yaml"
+    registry.write_text(
+        registry.read_text(encoding="utf-8")
+        + f"  - name: pg\n    type: postgres\n    connection_env: {env}\n"
+        + "  - name: wh\n    type: duckdb\n    path: data/wh.duckdb\n",
+        encoding="utf-8",
+    )
+    selector_path = project / "context_integration.yaml"
+    selector = selector_path.read_text(encoding="utf-8")
+    one = selector.split("  bindings:\n")[1]
+    paths = ["ariadne.yaml", "context_integration.yaml", "semantic_layer/graph.yml"]
+    for name, metric, source in (
+        ("pg_events", "pg_count", "pg.main.events"),
+        ("wh_orders", "wh_count", "wh.pg.orders"),
+    ):
+        model = (
+            MODEL_YML.replace("source: events.events", f"source: {source}")
+            .replace("event_count", metric)
+            .replace("name: events", f"name: {name}")
+        )
+        (project / "semantic_layer" / "models" / f"{name}.yml").write_text(model, encoding="utf-8")
+        slug = metric.replace("_", "-")
+        page = (
+            NATIVE_METRIC_PAGE.replace("entity:event-count", f"entity:{slug}")
+            .replace('title: "event_count"', f'title: "{metric}"')
+            .replace("title: event_count", f"title: {metric}")
+            .replace("events.event_count", f"{name}.{metric}")
+            .replace("    model: events\n", f"    model: {name}\n")
+        )
+        (project / "knowledge" / "metrics" / f"{slug}.md").write_text(page, encoding="utf-8")
+        selector += one.replace("events::events.event_count", f"{name}::{name}.{metric}")
+        paths += [f"semantic_layer/models/{name}.yml", f"knowledge/metrics/{slug}.md"]
+    selector_path.write_text(selector, encoding="utf-8")
+    (project / "semantic_layer" / "graph.yml").write_text("version: 1\n", encoding="utf-8")
+    run_git(project, "add", "--", *paths)
+    run_git(project, "commit", "-q", "-m", "human: add pg and wh", "--", *paths)
+
+    opened: list[list[str]] = []
+    real = ariadne.sources.build_connection
+
+    def offline(registry, read_only=True, **options):
+        opened.append([src.name for src in registry.sources])
+        swapped = [
+            dataclasses.replace(src, type="duckdb", path=str(data / "pg_a.duckdb"))
+            if src.type == "postgres"
+            else src
+            for src in registry.sources
+        ]
+        return real(dataclasses.replace(registry, sources=swapped), read_only, **options)
+
+    monkeypatch.setattr(ariadne.sources, "build_connection", offline)
+    review, _ = admitted_ready(AuthoringProject(project), project, _policy_edit("Served A."))
+    assert admit_library(project, review, destination=tmp_path / "published") == 0
+    return project, opened
+
+
+class NoRemote:  # the approval's live check is the only network step; offline-stubbed
+    catalog: list = []
+
+    def __init__(self, *_a, **_k):
+        pass
+
+    def close(self):
+        pass
+
+
+def _cli_json(cli, capsys, *argv):
+    code = cli([*argv, "--json"])
+    captured = capsys.readouterr()
+    return code, captured.out, captured.err
+
+
 def test_a_changed_endpoint_is_granted_then_reads_refuse_by_name_until_the_calculation_approval(
     tmp_path, monkeypatch, capsys
 ):
-    """AC4 (amended 0040 §3.4.2.7) through the real CLI: the operator sees A served, grants B
-    (same DSN variable, other destination) with `approve`, and `query`/`detail` then REFUSE
-    naming the source and the pending calculation approval — they never read B, and the
-    served state stays byte-identical. The offline fixture shapes the served record (a live
-    Postgres admission cannot run offline; the binding values are hand-written from 0025 §4)."""
-    from ariadne import admission
+    """AC4 (amended 0040 §3.4.2.7) through the real CLI on a genuinely admitted release: A is
+    served, the same DSN variable now points at B and the operator grants B with `approve`.
+    `query` of the metric that READS the changed source refuses naming it and the pending
+    calculation approval, before B is ever opened; the served record is byte-identical. A
+    metric of another source still answers (#205); `status` reports the binding not current
+    (0025 §4). `detail` is not exercised: this support-revision-2 release does not offer it."""
+    from ariadne import status
     from ariadne.cli import main as cli
-    from tests.test_git_admission import _policy_edit, admitted_ready
-    from tests.test_git_authoring import admit_library
 
-    project = complete_bundle_project(tmp_path)
-    api = AuthoringProject(project)
-    review, _ = admitted_ready(api, project, _policy_edit("Served rule A."))
-    assert admit_library(project, review, destination=tmp_path / "published") == 0
-    record = admission.load_current(project)
-    assert record is not None
     env = "ARIADNE_TEST_PG_DSN"
-    monkeypatch.setenv(env, "postgresql://owner:pw-a@db-a.internal:5432/app")
-    entry = {"name": "pg", "type": "postgres", "connection_env": env, "read_only": True}
-    binding_a = {
-        "host": ["db-a.internal"],
-        "hostaddr": [],
-        "port": ["5432"],
-        "dbname": "app",
-        "user": "owner",
-    }
-    declared = record.get("source_declaration_digest") or record["source_digest"]
-    shaped = {**record, "sources": [*record["sources"], entry]}
-    shaped["storage_bindings"] = {"postgres:pg": binding_a}
-    shaped["source_digest"] = authoring_sources.approval_digest(
-        declared, {"postgres:pg": binding_a}
+    project, opened = _served_with_postgres(
+        tmp_path, monkeypatch, env, "postgresql://owner:pw-a@db-a.internal:5432/app"
     )
-    (project / CURRENT).write_text(json.dumps(shaped), encoding="utf-8")
-    _verify_against_original(monkeypatch, record)
     served_bytes = (project / CURRENT).read_bytes()
+    base = ["--project", str(project)]
+    capsys.readouterr()
+    code, out, err = _cli_json(cli, capsys, "query", "pg_count", *base)
+    assert code == 0, err
+    assert json.loads(out)["rows"] == [{"pg_count": 5}]  # A's five rows
 
-    # the environment now points the same variable at B; the operator declares and grants it
+    # the environment now points the same variable at B; a source-only draft grants it
     monkeypatch.setenv(env, "postgresql://owner:pw-b@db-b.internal:5432/app")
-    authoring_sources.add_sources(
-        project, None, [authoring_sources.source_entry(env, name="pg", type="postgres")]
-    )
-
-    class NoRemote:  # the live check is the only network step; the approval offline-stubs it
-        catalog: list = []
-
-        def __init__(self, *_a, **_k):
-            pass
-
-        def close(self):
-            pass
-
+    registry = (project / "ariadne.yaml").read_text(encoding="utf-8")
+    draft.edit_artifact(project, None, "ariadne.yaml", registry + "# B\n")
     monkeypatch.setattr(approve.execution, "DuckDBExecution", NoRemote)
     outcome, _shown = _run(project, Tty())
     assert outcome["approved"] == "sources"
 
-    request = tmp_path / "detail.json"
-    request.write_text('{"dataset": "events", "fields": ["id"]}', encoding="utf-8")
-    capsys.readouterr()
-    # #205: only reads of the changed source refuse; event_count reads `events` and answers
-    # from the served binding (never from B). The refusal-by-name for a read of the
-    # unresolvable source is asserted in the per-source test below.
-    code = cli(["query", "event_count", "--json", "--project", str(project)])
-    assert code == 0 and json.loads(capsys.readouterr().out)["governed"] is True
-    assert (project / CURRENT).read_bytes() == served_bytes  # the served state never moved
+    opened.clear()
+    code, out, err = _cli_json(cli, capsys, "query", "pg_count", *base)
+    assert code == 1 and out == ""
+    message = json.loads(err)["error"]["message"]
+    assert "pg" in message and "calculation approval is still pending" in message, message
+    assert "different effective storage binding" in message, message
+    assert not any("pg" in names for names in opened), opened  # B was never opened
+    assert (project / CURRENT).read_bytes() == served_bytes
+
+    # a metric of another source still answers from the served release
+    code, out, err = _cli_json(cli, capsys, "query", "event_count", *base)
+    assert code == 0, err
+    assert json.loads(out)["rows"] == [{"event_count": 3}]
+    assert not any("pg" in names for names in opened), opened
+
+    report = status.build_report(argparse.Namespace(project=str(project)))
+    assert report["sources"]["selection"] == "admitted"
+    assert report["sources"]["effective_approval"] == "not-current"
+    assert report["sources"]["binding_states"] == {"pg": "not-current"}
+    assert (project / CURRENT).read_bytes() == served_bytes
 
 
 def test_source_change_postgres_variable_requires_calculation_approval(
     tmp_path, monkeypatch, capsys
 ):
-    """Spec 0040 observable row 5: offline Postgres bindings, no remote connection."""
-    from ariadne import admission
+    """Spec 0040 observable row 5 on a genuinely admitted release: `source_change` to EVENTS_B
+    is granted and EVENTS_A retired. `query pg_count` refuses naming `pg` and the pending
+    calculation approval (the binding refusal itself, not a missing-table error) and B is
+    never opened; source-free reads, the other metrics, a schema merely NAMED `pg`
+    (wh.pg.orders) and an unrelated planner refusal keep their own answers (#205)."""
+    from ariadne import status
     from ariadne.cli import main as cli
-    from tests.test_git_admission import _policy_edit, admitted_ready
-    from tests.test_git_authoring import admit_library
+    from tests.mcp_inproc import call
 
-    project = complete_bundle_project(tmp_path)
-    review, _ = admitted_ready(AuthoringProject(project), project, _policy_edit("Rule A."))
-    assert admit_library(project, review, destination=tmp_path / "published") == 0
-    monkeypatch.setenv("EVENTS_A", "postgresql://owner:pw@db-a.internal:5432/app")
+    project, opened = _served_with_postgres(
+        tmp_path, monkeypatch, "EVENTS_A", "postgresql://owner:pw@db-a.internal:5432/app"
+    )
     monkeypatch.setenv("EVENTS_B", "postgresql://owner:pw@db-b.internal:5432/app")
-    entry = authoring_sources.source_entry("EVENTS_A", name="pg", type="postgres")
-    authoring_sources.add_sources(project, None, [entry])
-
-    class NoRemote:
-        catalog: list = []
-
-        def __init__(self, *_a, **_k):
-            pass
-
-        def close(self):
-            pass
-
-    monkeypatch.setattr(approve.execution, "DuckDBExecution", NoRemote)
-    _run(project, Tty())
-    record = admission.load_current(project)
-    assert record is not None
-    binding = {
-        "host": ["db-a.internal"],
-        "hostaddr": [],
-        "port": ["5432"],
-        "dbname": "app",
-        "user": "owner",
-    }
-    declared = record.get("source_declaration_digest") or record["source_digest"]
-    shaped = {
-        **record,
-        "sources": [*record["sources"], entry],
-        "storage_bindings": {"postgres:pg": binding},
-    }
-    shaped["source_digest"] = authoring_sources.approval_digest(declared, {"postgres:pg": binding})
-    (project / CURRENT).write_text(json.dumps(shaped))
-    _verify_against_original(monkeypatch, record)
     served_before = (project / CURRENT).read_bytes()
     change = tmp_path / "change.json"
     change.write_text(
@@ -706,16 +753,67 @@ def test_source_change_postgres_variable_requires_calculation_approval(
             {"kind": "source_change", "name": "pg", "changes": {"connection_env": "EVENTS_B"}}
         )
     )
+    base = ["--project", str(project)]
     capsys.readouterr()
-    code = cli(["draft", "edit", str(change), "--json", "--project", str(project)])
-    captured = capsys.readouterr()
-    assert code == 0, captured.err
+    code, _out, err = _cli_json(cli, capsys, "draft", "edit", str(change), *base)
+    assert code == 0, err
+    monkeypatch.setattr(approve.execution, "DuckDBExecution", NoRemote)
     assert _run(project, Tty())[0]["approved"] == "sources"
     monkeypatch.delenv("EVENTS_A")
-    code = cli(["query", "event_count", "--json", "--project", str(project)])
-    captured = capsys.readouterr()
-    assert code == 0 and json.loads(captured.out)["governed"] is True  # #205: reads `events`
+
+    opened.clear()
+    code, out, err = _cli_json(cli, capsys, "query", "pg_count", *base)
+    assert code == 1 and out == ""
+    message = json.loads(err)["error"]["message"]
+    assert "source 'pg': environment variable EVENTS_A is not set" in message, message
+    assert "calculation approval is still pending" in message, message
+    assert not any("pg" in names for names in opened), opened
+
+    for metric, rows in (("event_count", [{"event_count": 3}]), ("wh_count", [{"wh_count": 2}])):
+        code, out, err = _cli_json(cli, capsys, "query", metric, *base)
+        assert code == 0, err
+        assert json.loads(out)["rows"] == rows
+    # an unknown filter field named like the unresolvable source keeps the planner's refusal
+    code, out, err = _cli_json(cli, capsys, "query", "event_count", "--filter", "pg = 1", *base)
+    assert code == 1 and json.loads(err)["error"]["code"] == "unknown_filter", err
+
+    code, out, err = _cli_json(cli, capsys, "metrics", *base)
+    assert code == 0 and "pg_count" in out, err
+    is_error, listed = call(project, "list_metrics")
+    assert not is_error, listed
+    names = {e["name"] for e in listed if isinstance(e, dict)}
+    assert {"pg_events::pg_events.pg_count", "events::events.event_count"} <= names, names
+
+    report = status.build_report(argparse.Namespace(project=str(project)))
+    assert report["sources"]["effective_approval"] == "unresolved"
+    assert report["sources"]["binding_states"] == {"pg": "unresolved"}
     assert (project / CURRENT).read_bytes() == served_before
+
+
+def test_an_unused_moved_source_file_does_not_refuse_another_sources_metric(
+    tmp_path, monkeypatch, capsys
+):
+    """Issue #205 AC1/AC2: with the UNUSED `labels.parquet` moved away, CLI `query event_count`
+    answers from `events` alone, and CLI `metrics` and MCP `list_metrics` answer too."""
+    from ariadne.cli import main as cli
+    from tests.mcp_inproc import call
+    from tests.test_git_admission import _policy_edit, admitted_ready
+    from tests.test_git_authoring import admit_library
+
+    project = complete_bundle_project(tmp_path)
+    review, _ = admitted_ready(AuthoringProject(project), project, _policy_edit("Served."))
+    assert admit_library(project, review, destination=tmp_path / "published") == 0
+    (project / "data" / "labels.parquet").rename(tmp_path / "labels.parquet")
+    base = ["--project", str(project)]
+    capsys.readouterr()
+    code, out, err = _cli_json(cli, capsys, "query", "event_count", *base)
+    assert code == 0, err
+    assert json.loads(out)["rows"] == [{"event_count": 3}]
+    code, out, err = _cli_json(cli, capsys, "metrics", *base)
+    assert code == 0 and "event_count" in out, err
+    is_error, listed = call(project, "list_metrics")
+    assert not is_error, listed
+    assert any(isinstance(e, dict) and e["name"] == "events::events.event_count" for e in listed)
 
 
 def test_diff_full_gives_the_complete_escaped_content_the_prompt_may_cut_off(pty_project, capsys):
@@ -850,7 +948,6 @@ def test_a_retired_old_variable_still_renders_the_served_binding_and_asks_for_co
         declared, {"postgres:pg": binding_a}
     )
     (project / CURRENT).write_text(json.dumps(shaped), encoding="utf-8")
-    _verify_against_original(monkeypatch, record)
     monkeypatch.delenv(old_env, raising=False)  # the old variable is retired
     monkeypatch.setenv(new_env, "postgresql://owner:pw-b@db-b.internal:5432/app")
 
@@ -2097,46 +2194,3 @@ def test_ctrl_c_at_the_approve_consent_prompt_cancels_without_recovery_advice(
         cli(["approve", "--project", str(project)])
     assert "draft status" not in err.getvalue() and "recovery" not in err.getvalue()
     assert not (project / GRANTS).exists() and not draft.source_txn_pending(project)
-
-
-@pytest.mark.parametrize("unresolvable", ["pg", "events"])
-def test_an_unresolvable_source_refuses_only_the_reads_that_touch_it(
-    tmp_path, monkeypatch, unresolvable
-):
-    """Issue #205 (0040 §3.4.2.7): with two admitted sources of which one cannot resolve
-    (its connection variable is unset), source-free reads and metrics of the OTHER source
-    answer; a metric reading the unresolvable source refuses naming it, never falling back."""
-    import asyncio
-
-    from ariadne import admission
-    from ariadne.query import QueryRuntime
-    from tests.test_git_admission import _policy_edit, admitted_ready
-    from tests.test_git_authoring import admit_library
-
-    project = complete_bundle_project(tmp_path)
-    review, _ = admitted_ready(AuthoringProject(project), project, _policy_edit("Served rule."))
-    assert admit_library(project, review, destination=tmp_path / "published") == 0
-    record = admission.load_current(project)
-    assert record is not None
-    env = "ARIADNE_TEST_PG_DSN_205"
-    binding = {"host": ["db-a"], "hostaddr": [], "port": ["5432"], "dbname": "app", "user": "o"}
-    pg = {"name": unresolvable, "type": "postgres", "connection_env": env, "read_only": True}
-    keep = [e for e in record["sources"] if e["name"] != unresolvable]
-    declared = record.get("source_declaration_digest") or record["source_digest"]
-    key = f"postgres:{unresolvable}"
-    shaped = {**record, "sources": [*keep, pg], "storage_bindings": {key: binding}}
-    shaped["source_digest"] = authoring_sources.approval_digest(declared, {key: binding})
-    (project / CURRENT).write_text(json.dumps(shaped), encoding="utf-8")
-    _verify_against_original(monkeypatch, record)
-    monkeypatch.delenv(env, raising=False)
-
-    runtime = QueryRuntime.open_project(project)
-    assert asyncio.run(runtime.list_context_pages())
-    assert asyncio.run(runtime.list_metrics())
-    assert asyncio.run(runtime.search_context("event"))
-    if unresolvable == "pg":
-        assert asyncio.run(runtime.get_metric("event_count"))["governed"] is True
-    else:
-        with pytest.raises(ValueError, match="events"):
-            asyncio.run(runtime.get_metric("event_count"))
-    runtime.con.close()

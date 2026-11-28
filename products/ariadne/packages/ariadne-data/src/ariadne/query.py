@@ -188,7 +188,6 @@ class _QueryRuntimeSession(_DiscoverySession):
         # the managed route opens LAZILY (#205, spec 0040 §3.4.2.7): nothing at
         # construction; each statement opens exactly the admitted sources it reads
         self._admitted_registry = registry if admission_record is not None else None
-        self._binding_record = admission_record
         if registry is not None:
             source_registry = (
                 registry if admission_record is None else replace(registry, sources=[])
@@ -378,7 +377,7 @@ class _QueryRuntimeSession(_DiscoverySession):
         missing = wanted - opened
         if not missing:
             return
-        refused = admission.binding_states(self._binding_record or {}, missing)
+        refused = admission.binding_states(self._managed or {}, missing)
         if refused:
             raise ValueError(refused[min(refused)][1])
         if budget is None:
@@ -1607,7 +1606,7 @@ def _sources_read(sql: str, names: set[str]) -> set[str]:
     return {
         owner
         for table in sqlglot.parse_one(sql, dialect="duckdb").find_all(exp.Table)
-        if (owner := table.catalog or table.db) in names
+        if (owner := (table.catalog or table.db).lower()) in names
     }
 
 
