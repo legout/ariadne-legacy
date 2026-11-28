@@ -4,6 +4,8 @@ status: accepted
 
 # ADR-0007: Native Navigation Indexes and a Pinned OKF Exchange Profile
 
+**Amended 2026-11-28:** Profile 3 (OKF v0.3) is defined in [ADR-0034](0034-okf-exchange-profile-3.md); Profiles 1 and 2 keep their pins, APIs and export bytes.
+
 _Scoped amendment, owner-approved 2026-10-15: [ADR-0029](0029-git-native-knowledge-authoring.md)
 and specification 0008 r1 govern the Git-authoring replacement. Imports become Git edits, not stored proposals; pinned exchange semantics and diagnostics remain.
 The legacy implementation is not changed or deployed by this amendment._
