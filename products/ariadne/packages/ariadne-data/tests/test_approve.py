@@ -818,6 +818,23 @@ def test_an_unused_source_with_an_unset_variable_does_not_block_another_sources_
     assert not is_error, listed
     assert any(isinstance(e, dict) and e["name"] == "events::events.event_count" for e in listed)
 
+    # 0014 §6 on ONE reused MCP runtime: the refused first request releases its setup budget,
+    # so a later unaffected read gets a fresh one even after that budget would have expired
+    import asyncio
+    import time
+
+    from ariadne import execution
+    from tests.mcp_inproc import build, payload
+
+    offset = {"s": 0.0}
+    monkeypatch.setattr(execution, "_deadline_clock", lambda: time.monotonic() + offset["s"])
+    app = build(project)
+    with pytest.raises(Exception, match="ARIADNE_TEST_PG_DSN"):
+        asyncio.run(app.call_tool("query_metrics", {"request": {"metrics": ["pg_count"]}}))
+    offset["s"] = 25.0  # past the 20 s budget the first request was constructed under
+    answer = payload(asyncio.run(app.call_tool("get_metric", {"name": "event_count"})))
+    assert isinstance(answer, dict) and answer["rows"] == [{"event_count": 3}], answer
+
 
 def test_diff_full_gives_the_complete_escaped_content_the_prompt_may_cut_off(pty_project, capsys):
     from ariadne.cli import main as cli

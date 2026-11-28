@@ -365,6 +365,7 @@ class _QueryRuntimeSession(_DiscoverySession):
             else set().union(*(_sources_read(sql, set(self._skipped)) for sql in statements))
         )
         if names:
+            self._discard_request_budget()  # 0014 §6: never strand it for the next request
             raise ValueError(self._skipped[min(names)])
 
     @contextmanager
