@@ -253,6 +253,7 @@ def finalize_native_candidate(staging: Path) -> tuple[list[dict], list[str]]:
             if isinstance(core_ref, dict) and core_ref.get("kind") == "semantic":
                 existing[str(core_ref.get("id"))] = (page.name, raw)
                 occupied[page.name] = str(core_ref.get("id"))
+    metric_pages, table_pages = _link_targets(staging)
     specs: list[dict] = []
     errors: list[str] = []
     for identity, info in sorted(models.items()):
@@ -272,7 +273,12 @@ def finalize_native_candidate(staging: Path) -> tuple[list[dict], list[str]]:
                 specs.append(
                     {
                         "path": f"knowledge/computations/{file}",
-                        "content": _build_native_computation_page(name, info, sanctioned),
+                        "content": _build_native_computation_page(
+                            name,
+                            info,
+                            sanctioned,
+                            _page_links(identity, info, metric_pages, table_pages),
+                        ),
                     }
                 )
             continue  # no resolvable definition: the compile gate owns the failure
@@ -384,6 +390,44 @@ def _native_computation_state(
     )
 
 
+def _link_targets(staging: Path) -> tuple[dict[str, str], dict[str, str]]:
+    """``(metric identity -> page file, source name -> page file)`` of the
+    candidate's authored metric and table pages (``metric_ref`` / canonical
+    table ``core_ref``), the targets of a generated Computation page's links."""
+    from lumio_wiki import (  # pyright: ignore[reportMissingImports] — SDK now mandatory
+        parse_frontmatter,
+    )
+
+    from ariadne.sources import parse_resource
+
+    metrics: dict[str, str] = {}
+    tables: dict[str, str] = {}
+    for sub, found in (("metrics", metrics), ("tables", tables)):
+        for page in sorted((staging / "knowledge" / sub).glob("*.md")):
+            try:
+                full, _b, _s = parse_frontmatter(page.read_text(encoding="utf-8"), page.name)
+                profile = full["ariadne_profile"]
+                if sub == "metrics":
+                    ref = profile["metric_ref"]
+                    key = f"{ref['model']}::{ref['metric']}"
+                else:
+                    ref = profile["core_ref"]
+                    key = parse_resource(ref["id"])[1][0] if ref["kind"] == "resource" else ""
+            except Exception:  # noqa: BLE001 — a page without the anchor is simply no link target
+                continue
+            if key:
+                found.setdefault(key, f"{sub}/{page.name}")
+    return metrics, tables
+
+
+def _page_links(identity: str, info: dict, metrics: dict[str, str], tables: dict[str, str]) -> str:
+    """The Markdown links of one generated Computation page: only to pages
+    that exist in the candidate, never a broken target."""
+    links = [f"[metric page]({metrics[identity]})"] if identity in metrics else []
+    links += [f"[table page: {s}]({tables[s]})" for s in info["dataset_sources"] if s in tables]
+    return "Related pages: " + ", ".join(links) + "\n\n" if links else ""
+
+
 def _refresh_native_computation_page(text: str, name: str, info: dict, sanctioned: str) -> str:
     """The surgical refresh of one STALE core-generated Computation page: the
     derived facts (resolved sanctioned SQL fence, runtime, dataset sources)
@@ -415,7 +459,7 @@ def _refresh_native_computation_page(text: str, name: str, info: dict, sanctione
     return f"---\n{front}\n---\n\n{body}"
 
 
-def _build_native_computation_page(name: str, info: dict, sanctioned: str) -> str:
+def _build_native_computation_page(name: str, info: dict, sanctioned: str, links: str = "") -> str:
     """One honest generated native Computation page: the same
     sanctioned-SQL provenance the classic finalize pass produced, as a
     producer-native Computation profile anchored by its exact core_ref
@@ -467,8 +511,7 @@ def _build_native_computation_page(name: str, info: dict, sanctioned: str) -> st
         "command (`ariadne get-metric`); independent attestation pending — no "
         "expected-value oracle is cited (compile and grain checks are not "
         "independent numeric attestation). "
-        "Business rules: cited metric page.\n\n"
-        "```sql\n" + sanctioned + "\n```\n"
+        "Business rules: cited metric page.\n\n" + links + "```sql\n" + sanctioned + "\n```\n"
     )
     return f"---\n{front}\n---\n\n{body}"
 

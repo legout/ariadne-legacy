@@ -49,7 +49,7 @@ datasets:
 """
 
 
-def native_page(kind, title, resource, body):
+def native_page(kind, title, resource, body, links=""):
     """One producer-native knowledge page in the accepted conventions (typed
     Entity identity, producer envelope, KB-relative citations). The TABLE page
     anchors its canonical ``core_ref`` resource identity WITHOUT the
@@ -114,6 +114,7 @@ def native_page(kind, title, resource, body):
         + f"# {title}\n\n"
         + body
         + "\n"
+        + links
     )
 
 
@@ -283,6 +284,9 @@ def main():
                     "event_count",
                     "references/event-rule.md",
                     "Count all events.",
+                    "\nGoverned by [Event rule](references/event-rule.md) and "
+                    "[All events count](policies/all-events-count.md); data: "
+                    "[events](tables/events.md).\n",
                 ),
             },
         ]
