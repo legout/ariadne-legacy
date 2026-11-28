@@ -190,6 +190,22 @@ projection. Disputed and superseded Claims stay inspectable but never select
 supporting context. Extracted References (deterministic internal body links)
 remain non-canonical Discovery Graph edges and never become Claims.
 
+## Internal Markdown links
+
+A body link `[label](target)` resolves as follows (fragments and queries are
+ignored; percent-encoding is decoded once):
+
+1. A target with a URI scheme (`https:`, `mailto:`, ...) or `//host` is external.
+2. A leading `/` resolves from the Knowledge Base root.
+3. Any other target resolves from the **containing page's directory**, with
+   `.` and `..` segments normalised, so `../metrics/event-count.md` in
+   `computations/x.md` names `metrics/event-count.md`.
+
+Compatibility fallback: if the file-relative path names no page and the same
+string resolves from the Knowledge Base root, the root page is used (the
+file-relative page wins when both exist). A target that normalises outside the
+Knowledge Base root is rejected and never read; normalisation is lexical only.
+
 ## Knowledge Base Control File (v2)
 
 A categorized Knowledge Base carries a versioned root **Control File** named

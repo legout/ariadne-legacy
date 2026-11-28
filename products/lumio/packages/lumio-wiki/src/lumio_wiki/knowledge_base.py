@@ -14,7 +14,7 @@ from datetime import date as _date_cls
 from functools import cached_property
 from pathlib import Path, PurePosixPath
 from typing import Any, NamedTuple, Protocol
-from urllib.parse import quote
+from urllib.parse import quote, unquote
 
 import msgspec
 import msgspec.yaml as yaml
@@ -2032,33 +2032,39 @@ _WIKILINK_RE = re.compile(r"\[\[(?P<target>[^|\]]+)(?:\|[^\]]*)?\]\]")
 _EXTERNAL_SCHEMES = frozenset({"http", "https", "mailto", "ftp", "ftps", "tel"})
 
 
+_URI_SCHEME_RE = re.compile(r"^[A-Za-z][A-Za-z0-9+.\-]*:")
+
+
 def _is_external_destination(dest: str) -> bool:
-    """Return whether ``dest`` is an external URL or anchor-only reference."""
-    if not dest:
+    """Return whether ``dest`` is a URI-scheme URL, ``//host``, or anchor-only."""
+    if not dest or dest.startswith(("#", "//")):
         return True
-    if dest.startswith("#"):
-        return True
-    lower = dest.lower()
-    for scheme in _EXTERNAL_SCHEMES:
-        if lower.startswith(scheme + ":"):
-            return True
-    # Protocol-relative URL (``//host``).
-    if dest.startswith("//"):
-        return True
-    return False
+    return bool(_URI_SCHEME_RE.match(dest))
 
 
-def _is_escaping_destination(dest: str) -> bool:
-    """Return whether ``dest`` would leave the Knowledge Base root.
+def _clean_destination(dest: str) -> str:
+    """Strip fragment/query, percent-decode once, and use ``/`` separators."""
+    cleaned = dest.split("#", 1)[0].split("?", 1)[0].strip()
+    return unquote(cleaned).replace("\\", "/")
 
-    Any path containing a ``..`` segment is treated as escaping: the Discovery
-    Graph only resolves links within the Knowledge Base, and a parent
-    traversal has no defined target page. (A ``..`` that net-stays-in-root by
-    path arithmetic would still be ambiguous across reloads, so it is excluded
-    deterministically.)
+
+def _normalize_kb_path(base_dir: str, target: str) -> str | None:
+    """Lexically join ``target`` onto ``base_dir``; ``None`` if it leaves the root.
+
+    Purely string based (no filesystem access, no symlink following), so
+    untrusted link text can never name a path outside the Knowledge Base.
     """
-    parts = dest.replace("\\", "/").split("/")
-    return any(part == ".." for part in parts)
+    parts: list[str] = []
+    for part in (*base_dir.split("/"), *target.split("/")):
+        if part in ("", "."):
+            continue
+        if part == "..":
+            if not parts:
+                return None
+            parts.pop()
+        else:
+            parts.append(part)
+    return "/".join(parts)
 
 
 def _destination_basename(dest: str) -> str:
@@ -2081,7 +2087,7 @@ def _destination_stem(dest: str) -> str:
     sides are compared case-insensitively after normalization so a link to
     ``Beta.md`` resolves to a page whose path is ``beta.md``.
     """
-    cleaned = dest.split("#", 1)[0].split("?", 1)[0].strip()
+    cleaned = _clean_destination(dest)
     if cleaned.startswith("./"):
         cleaned = cleaned[2:]
     if cleaned.lower().endswith(".md"):
@@ -2106,7 +2112,13 @@ def _resolve_link_target(
     """
     if _is_external_destination(dest):
         return None, "external"
-    if _is_escaping_destination(dest):
+    cleaned = _clean_destination(dest)
+    # File-relative first; a ``/``-rooted target resolves from the KB root only.
+    # The root-relative string is the compatibility fallback; it may be None
+    # (``../x``) without the file-relative resolution escaping.
+    root_rel = _normalize_kb_path("", cleaned)
+    file_rel = root_rel if cleaned.startswith("/") else _normalize_kb_path(source_dir, cleaned)
+    if file_rel is None and root_rel is None:
         return None, "escaping"
 
     basename = _destination_basename(dest)
@@ -2136,18 +2148,15 @@ def _resolve_link_target(
     if len(alias_matches) > 1:
         return None, "ambiguous"
 
-    # 3. Path-stem match. Relative links resolve against the source page's
-    #    directory first (so ``[x](b.md)`` in ``guide/a.md`` finds
-    #    ``guide/b.md``), then fall back to the stem as-is. Root-absolute
-    #    links (``/guide/b.md``) match after stripping the leading slash.
-    folded = stem.casefold().lstrip("/")
-    if source_dir:
-        path_match = by_path.get(f"{source_dir}/{folded}")
+    # 3. Path match: the containing page's directory wins, then the KB root.
+    for rel in (file_rel, root_rel):
+        if rel is None:
+            continue
+        if rel.lower().endswith(".md"):
+            rel = rel[: -len(".md")]
+        path_match = by_path.get(rel.casefold())
         if path_match is not None:
             return path_match, "ok"
-    path_match = by_path.get(folded)
-    if path_match is not None:
-        return path_match, "ok"
 
     return None, "broken"
 
