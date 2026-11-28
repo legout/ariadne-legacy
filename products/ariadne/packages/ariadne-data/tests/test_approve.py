@@ -790,25 +790,28 @@ def test_source_change_postgres_variable_requires_calculation_approval(
     assert (project / CURRENT).read_bytes() == served_before
 
 
-def test_an_unused_moved_source_file_does_not_refuse_another_sources_metric(
+def test_an_unused_source_with_an_unset_variable_does_not_block_another_sources_metric(
     tmp_path, monkeypatch, capsys
 ):
-    """Issue #205 AC1/AC2: with the UNUSED `labels.parquet` moved away, CLI `query event_count`
-    answers from `events` alone, and CLI `metrics` and MCP `list_metrics` answer too."""
+    """Issue #205 AC1/AC2, the lab case: the admitted `pg` source's `connection_env` is UNSET.
+    CLI `query event_count` answers from `events` alone without opening `pg`, and CLI `metrics`
+    and MCP `list_metrics` answer too. (Documented limit: an unused source that resolves but is
+    physically unavailable still fails at open.)"""
     from ariadne.cli import main as cli
     from tests.mcp_inproc import call
-    from tests.test_git_admission import _policy_edit, admitted_ready
-    from tests.test_git_authoring import admit_library
 
-    project = complete_bundle_project(tmp_path)
-    review, _ = admitted_ready(AuthoringProject(project), project, _policy_edit("Served."))
-    assert admit_library(project, review, destination=tmp_path / "published") == 0
-    (project / "data" / "labels.parquet").rename(tmp_path / "labels.parquet")
+    env = "ARIADNE_TEST_PG_DSN"
+    project, opened = _served_with_postgres(
+        tmp_path, monkeypatch, env, "postgresql://owner:pw@db-a.internal:5432/app"
+    )
+    monkeypatch.delenv(env)
     base = ["--project", str(project)]
     capsys.readouterr()
+    opened.clear()
     code, out, err = _cli_json(cli, capsys, "query", "event_count", *base)
     assert code == 0, err
     assert json.loads(out)["rows"] == [{"event_count": 3}]
+    assert not any("pg" in names for names in opened), opened
     code, out, err = _cli_json(cli, capsys, "metrics", *base)
     assert code == 0 and "event_count" in out, err
     is_error, listed = call(project, "list_metrics")

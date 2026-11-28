@@ -541,9 +541,12 @@ def build_app(facade: FacadeSource, *, project: str | Path = ".", toolset: str =
             The response ends with a routing hint: questions no listed metric answers
             go to list_datasets() + define_metric (the ad-hoc path).
             """
-            # source-free (#205): the pinned discovery session, never the query runtime
-            _refuse_unrepresentable_mcp_ceiling(project)
-            return await DiscoveryRuntime.open_project(project).list_metrics()
+            if isinstance(facade, DeferredQueryRuntime):
+                # source-free (#205): the session's PINNED discovery (spec 0029 §6);
+                # without an admission it still reaches the runtime's refusal
+                _refuse_unrepresentable_mcp_ceiling(project)
+                return await facade.list_metrics()
+            return await _runtime().list_metrics()
 
         @app.tool()
         @_tool_errors
