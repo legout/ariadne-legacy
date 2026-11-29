@@ -33,10 +33,15 @@ from lumio_wiki.knowledge_base import (
     extend_control_file_categories,
 )
 from lumio_wiki.okf import (
+    P3_EXCHANGE_MAX_NODES,
     OkfImportDiagnostic,
     OkfImportPage,
     OkfProfile1Import,
     OkfProfile3Import,
+    _p3_bound_message,
+    _p3_bounded,
+    _p3_node_count,
+    _p3_same_value,
 )
 from lumio_wiki.records import (
     Claim,
@@ -1046,9 +1051,9 @@ def map_external_import_categories(
         base = extension_control_file or control
         exchange = dict(base.okf_exchange or {})
         current = dict(exchange.get("bundle") or {})
-        merged = dict(current)
+        added: dict[str, object] = {}
         for key, value in parsed.bundle.items():
-            if key in current and current[key] != value:
+            if key in current and not _p3_same_value(current[key], value):
                 diagnostics.append(
                     OkfImportDiagnostic(
                         path="index.md",
@@ -1061,8 +1066,25 @@ def map_external_import_categories(
                     )
                 )
                 continue
-            merged[key] = value
-        if merged != current:
+            if key not in current:
+                added[key] = value
+        # The merged root map is one document: what does not fit the budget is not
+        # added (and reported); existing reviewed data is never dropped to make room.
+        spent = _p3_node_count(current, P3_EXCHANGE_MAX_NODES)
+        merged = _p3_bounded(
+            added,
+            lambda key: diagnostics.append(
+                OkfImportDiagnostic(
+                    path="index.md",
+                    kind="exchange",
+                    severity="warning",
+                    message=_p3_bound_message(key),
+                )
+            ),
+            used=P3_EXCHANGE_MAX_NODES if spent is None else spent - 1,
+            keep=current,
+        )
+        if merged.keys() != current.keys():
             extension_control_file = msgspec.structs.replace(
                 base, okf_exchange={**exchange, "bundle": merged}
             )

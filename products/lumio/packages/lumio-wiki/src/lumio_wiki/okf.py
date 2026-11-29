@@ -885,8 +885,9 @@ _P3_LICENSE_FILE_STEMS = frozenset({"license", "licence", "copying", "notice"})
 # Root-index keys the serializer owns; a reviewed bundle mapping cannot override them.
 _P3_RESERVED_ROOT_KEYS = frozenset({"type", "okf_version", OKF_PROFILE3_EXTENSION_KEY, "lumio"})
 # Bound on untrusted exchange data per document (one page or the root index), checked
-# before anything is copied or serialised: nesting depth and total node count, where
-# a shared (aliased) node counts once per occurrence, so alias bombs and cycles stop early.
+# before anything is copied or serialised: nesting depth and total node count. Every
+# mapping key, value and list item is one node, counted once per occurrence (an
+# aliased node counts each time it appears), so alias bombs and cycles stop early.
 P3_EXCHANGE_MAX_DEPTH = 32
 P3_EXCHANGE_MAX_NODES = 10_000
 
@@ -899,32 +900,46 @@ def _p3_node_count(value: Any, limit: int) -> int | None:
         item, depth = stack.pop()
         if depth > P3_EXCHANGE_MAX_DEPTH:
             return None
-        children: Any = (
-            item.values()
-            if isinstance(item, Mapping)
-            else item
-            if isinstance(item, (list, tuple))
-            else ()
-        )
-        count += 1 + (len(item) if isinstance(item, Mapping) else 0) + len(children)
+        count += 1
+        if isinstance(item, Mapping):
+            count += len(item)  # the keys; the values are counted when popped
+            children: Any = item.values()
+        else:
+            children = item if isinstance(item, (list, tuple)) else ()
         if count > limit:
             return None
         stack.extend((child, depth + 1) for child in children)
     return count
 
 
-def _p3_bounded(data: Mapping[str, Any], report) -> dict[str, Any]:
-    """Keep the keys of ``data`` that fit the per-document budget; ``report(key)`` the rest."""
-    remaining = P3_EXCHANGE_MAX_NODES
-    kept: dict[str, Any] = {}
+def _p3_bounded(
+    data: Mapping[str, Any], report, used: int = 0, keep: Mapping[str, Any] | None = None
+) -> dict[str, Any]:
+    """Keep the keys of ``data`` that fit the per-document budget; ``report(key)`` the rest.
+
+    ``used`` nodes are already spent (by ``keep``, existing data that is never dropped).
+    """
+    remaining = P3_EXCHANGE_MAX_NODES - used
+    kept: dict[str, Any] = dict(keep or {})
     for key, value in data.items():
-        count = _p3_node_count(value, remaining)
+        count = _p3_node_count(value, remaining - 1)
         if count is None:
             report(key)
             continue
-        remaining -= count
+        remaining -= count + 1  # the key itself is a node
         kept[key] = value
     return kept
+
+
+def _p3_same_value(left: Any, right: Any) -> bool:
+    """Typed YAML equality: ``true`` is not ``1``, ``1`` is not ``1.0`` or ``"1"``."""
+    if isinstance(left, Mapping) and isinstance(right, Mapping):
+        return left.keys() == right.keys() and all(
+            _p3_same_value(left[key], right[key]) for key in left
+        )
+    if isinstance(left, (list, tuple)) and isinstance(right, (list, tuple)):
+        return len(left) == len(right) and all(map(_p3_same_value, left, right))
+    return type(left) is type(right) and left == right
 
 
 def _p3_bound_message(key: Any) -> str:
@@ -938,19 +953,16 @@ def _p3_bound_message(key: Any) -> str:
 def _p3_core_loader() -> type:
     """A safe PyYAML loader resolving plain scalars by the YAML 1.2 core schema (OKF §4).
 
-    Only null/bool/int/float differ from PyYAML's YAML 1.1 rules (``on`` stays a
-    string, ``015`` is decimal); YAML-native timestamps stay accepted (OKF §5.3).
+    Only null/bool/int/float are resolved (``on`` stays a string, ``015`` is
+    decimal); dates and instants stay strings, interpreted and validated only in
+    the fields OKF defines as dates (``generated.at``, ``verified[].at``,
+    ``stale_after``), so ``x-part-number: 2026-02-30`` is the string it is.
     """
     import yaml  # PyYAML ships with msgspec[yaml]
 
     base: type[yaml.SafeLoader] = getattr(yaml, "CSafeLoader", yaml.SafeLoader)
     Loader = type("P3CoreLoader", (base,), {})
-
-    timestamps = {
-        first: [entry for entry in entries if entry[0] == "tag:yaml.org,2002:timestamp"]
-        for first, entries in yaml.SafeLoader.yaml_implicit_resolvers.items()
-    }
-    Loader.yaml_implicit_resolvers = {k: v for k, v in timestamps.items() if v}
+    Loader.yaml_implicit_resolvers = {}
     for tag, pattern, first in (
         ("null", r"^(?:~|null|Null|NULL|)$", ["~", "n", "N", ""]),
         ("bool", r"^(?:true|True|TRUE|false|False|FALSE)$", list("tTfF")),
@@ -1414,9 +1426,7 @@ def _render_compiled_page_profile3(
         for raw in (raw_verified if isinstance(raw_verified, list) else [])
         if (parsed := _p3_event(raw, page.path, "verified", diagnostics)) is not None
     ]
-    withheld_verified = (
-        [parsed for parsed, _raw in checks] if declared_generation and generated is None else []
-    )
+    withheld_verified = checks if declared_generation and generated is None else []
     if withheld_verified:
         checks = []
     if checks:
@@ -1480,9 +1490,11 @@ def _render_compiled_page_profile3(
                 lines.append(f"      url: {_yaml_scalar(source.url)}")
     if withheld_verified:
         lines.append("  verified:")
-        for by, at in withheld_verified:
+        for (by, at), raw in withheld_verified:
             lines.append(f"    - by: {_yaml_scalar(by)}")
             lines.append(f"      at: {_yaml_scalar(at)}")
+            if imported:
+                lines.extend(_p3_yaml_block(_p3_extras(raw, {"by", "at"}), "      "))
     lines.extend(_p3_yaml_block(unbound, "  "))
     extension_extras = exchange.get(OKF_PROFILE3_EXTENSION_KEY)
     if isinstance(extension_extras, Mapping):
@@ -2950,8 +2962,13 @@ def _p3_singleton_list(value: Any) -> list[Any]:
 
 
 def _p3_declared_version(front: Mapping[str, Any]) -> str | None:
-    """Return the bundle-root ``okf_version`` declaration as text, or None."""
+    """Return the bundle-root ``okf_version`` declaration as text, or None.
+
+    A container is an invalid declaration and is never rendered.
+    """
     value = front.get("okf_version")
+    if isinstance(value, (Mapping, list, tuple)):
+        return "<not a scalar>"
     return str(value).strip() if _p3_present(value) else None
 
 
@@ -3062,16 +3079,32 @@ def _p3_import_sources(
             )
             continue
         source_id = str(item["id"]) if _p3_present(item.get("id")) else ""
-        # OKF §6: a path value percent-encodes spaces, so unencoded whitespace marks
-        # a scope descriptor (§5.1): text, kept in the exchange data, never a path.
-        descriptor = any(ch.isspace() for ch in resource.strip())
-        url = (
-            None
-            if descriptor
-            else _p3_import_path(rel, "sources", resource.strip(), inventory, fallback, diagnostics)
-        )
-        if url is None and not descriptor:
-            continue  # leaves the bundle root: the whole entry is dropped (warned)
+        resource = resource.strip()
+        # A resource is a path only when it is a URI or resolves to a bundle file;
+        # anything else is a scope descriptor (§5.1): text, re-exported verbatim.
+        target = _p3_lexical_target(resource, _page_dir(rel))
+        root_target = None if resource.startswith("/") else _p3_lexical_target(resource, "")
+        uri = resource.startswith("//") or bool(_P3_URI_SCHEME_RE.match(resource))
+        descriptor = not uri and target is not None and target not in inventory
+        if descriptor and not (fallback and root_target in inventory):
+            if root_target in inventory:
+                diagnostics.append(
+                    OkfImportDiagnostic(
+                        path=rel,
+                        kind="sources",
+                        severity="warning",
+                        message="sources path resolves only from the bundle root, which "
+                        "OKF v0.3 does not allow; kept as given, not retargeted",
+                    )
+                )
+            # ADR-0034 Source row: an id-less scope descriptor is its own id.
+            source_id = source_id or resource
+            url = None
+        else:
+            descriptor = False
+            url = _p3_import_path(rel, "sources", resource, inventory, fallback, diagnostics)
+            if url is None:
+                continue  # leaves the bundle root: the whole entry is dropped (warned)
         sources.append(
             Source(
                 id=source_id,
@@ -3085,7 +3118,7 @@ def _p3_import_sources(
             if key not in _P3_SOURCE_MAPPED_KEYS and _p3_present(entry)
         }
         if descriptor:
-            extra["resource"] = resource.strip()
+            extra["resource"] = resource
         if not extra:
             continue
         if not source_id or ids.count(source_id) > 1:
@@ -3300,17 +3333,29 @@ def _parse_okf_page_profile3(
     return OkfImportPage(relative_path=rel, title=title, markdown=markdown)
 
 
-def _okf_root_frontmatter(root: Path, markdown_files: list[tuple[str, Path]]) -> dict[str, Any]:
-    """Return the bundle-root ``index.md`` frontmatter, or ``{}``."""
+def _p3_read_frontmatter(raw: bytes, path: Path) -> tuple[dict[str, Any], str] | str:
+    """Decode a bundle document: ``(frontmatter, body)``, or the reason it is unreadable.
+
+    A document without frontmatter has an empty mapping; that is not unreadable.
+    """
+    try:
+        text = raw.decode("utf-8")
+        if not text.startswith("---"):
+            return {}, ""
+        data, body, _line = _parse_frontmatter(text, path, _p3_decode_yaml)
+    except (FrontmatterError, UnicodeDecodeError) as exc:
+        return str(exc).splitlines()[0][:200]
+    return data, body
+
+
+def _okf_root_frontmatter(
+    root: Path, markdown_files: list[tuple[str, Path]]
+) -> dict[str, Any] | str:
+    """Return the bundle-root ``index.md`` frontmatter (``{}`` if absent), or why unreadable."""
     for rel, path in markdown_files:
         if rel.lower() == NAV_INDEX_BASENAME:
-            try:
-                data, _body, _line = _parse_frontmatter(
-                    path.read_text(encoding="utf-8"), path, _p3_decode_yaml
-                )
-            except (FrontmatterError, UnicodeDecodeError):
-                return {}
-            return data
+            decoded = _p3_read_frontmatter(path.read_bytes(), path)
+            return decoded if isinstance(decoded, str) else decoded[0]
     return {}
 
 
@@ -3335,10 +3380,20 @@ def import_okf_profile3(
     texts = {rel: path.read_bytes() for rel, path in markdown_files}
     bundle_identity = _okf_bundle_identity(list(texts.items()))
     inventory = {rel for rel, _ in markdown_files} | set(skipped)
+    diagnostics: list[OkfImportDiagnostic] = []
     root_front = _okf_root_frontmatter(root, markdown_files)
+    if isinstance(root_front, str):
+        diagnostics.append(
+            OkfImportDiagnostic(
+                path=NAV_INDEX_BASENAME,
+                kind="frontmatter",
+                severity="warning",
+                message=f"root frontmatter cannot be decoded ({root_front}); root map not retained",
+            )
+        )
+        root_front = {}
     fallback = _p3_allows_root_fallback(_p3_declared_version(root_front))
 
-    diagnostics: list[OkfImportDiagnostic] = []
     proposed: list[OkfImportPage] = []
     nav_count = log_count = 0
     for rel, path in markdown_files:
@@ -3367,12 +3422,18 @@ def import_okf_profile3(
                 )
             )
             continue
-        try:
-            data, body, _line = _parse_frontmatter(
-                texts[rel].decode("utf-8"), path, _p3_decode_yaml
+        decoded = _p3_read_frontmatter(texts[rel], path)
+        if isinstance(decoded, str):
+            diagnostics.append(
+                OkfImportDiagnostic(
+                    path=rel,
+                    kind="frontmatter",
+                    severity="warning",
+                    message=f"frontmatter cannot be decoded ({decoded}); not proposed",
+                )
             )
-        except (FrontmatterError, UnicodeDecodeError):
-            data, body = {}, ""
+            continue
+        data, body = decoded
         okf_type = data.get("type")
         if not isinstance(okf_type, str) or not okf_type.strip():
             diagnostics.append(
@@ -3480,7 +3541,10 @@ def import_okf(
         raise OkfImportError(f"bundle path is not a directory: {bundle_path}")
     markdown_files, _skipped = _scan_okf_bundle(root)
     front = _okf_root_frontmatter(root, markdown_files)
-    declared = _p3_declared_version(front)
+    # An unreadable root is not an absent declaration: it gets the generic preview.
+    unreadable = isinstance(front, str)
+    front = {} if isinstance(front, str) else front
+    declared = "<unreadable root>" if unreadable else _p3_declared_version(front)
     markers, invalid = _okf_root_markers(front)
     marker = markers[0] if markers else None
     by_version = {"0.1": 1, "0.2": 2, "0.3": 3}
