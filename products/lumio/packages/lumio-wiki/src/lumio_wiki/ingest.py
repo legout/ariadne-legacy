@@ -36,6 +36,7 @@ from lumio_wiki.okf import (
     OkfImportDiagnostic,
     OkfImportPage,
     OkfProfile1Import,
+    OkfProfile3Import,
 )
 from lumio_wiki.records import (
     Claim,
@@ -972,6 +973,11 @@ def map_external_import_categories(
     Legacy Flat Mode (no Control File) performs no category mapping — every
     page passes through unchanged with no extension proposal, matching the
     loader's non-enforcement of category routing.
+
+    A Profile 3 import's root map (``parsed.bundle``) is proposed as
+    ``okf_exchange.bundle`` on the extension Control File (ADR-0034 retention);
+    an existing key with a different value is kept and reported. Flat Mode
+    creates nothing: the map stays on ``parsed.bundle`` for the caller.
     """
     declined = {name for name in declined_categories if name}
     diagnostics: list[OkfImportDiagnostic] = list(parsed.diagnostics)
@@ -1036,6 +1042,30 @@ def map_external_import_categories(
     extension_control_file: KnowledgeBaseControlFile | None = None
     if extension_names:
         extension_control_file = extend_control_file_categories(control, extension_names)
+    if isinstance(parsed, OkfProfile3Import) and parsed.bundle:
+        base = extension_control_file or control
+        exchange = dict(base.okf_exchange or {})
+        current = dict(exchange.get("bundle") or {})
+        merged = dict(current)
+        for key, value in parsed.bundle.items():
+            if key in current and current[key] != value:
+                diagnostics.append(
+                    OkfImportDiagnostic(
+                        path="index.md",
+                        kind="bundle",
+                        severity="warning",
+                        message=(
+                            f"root key {key!r} already has a different reviewed value in "
+                            "okf_exchange.bundle; the existing value is kept"
+                        ),
+                    )
+                )
+                continue
+            merged[key] = value
+        if merged != current:
+            extension_control_file = msgspec.structs.replace(
+                base, okf_exchange={**exchange, "bundle": merged}
+            )
     return ExternalImportCategoryMapping(
         proposed_pages=proposed_pages,
         extension_control_file=extension_control_file,

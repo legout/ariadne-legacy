@@ -566,6 +566,264 @@ def test_profile3_import_foreign_metadata_survives_reload_and_reorder(tmp_path):
     assert all("x-vendor-rank" not in s for s in sources if s["id"] != "s")
 
 
+def test_profile3_root_map_reaches_review_through_mapping_and_write(tmp_path):
+    import subprocess
+
+    import msgspec
+    from lumio_wiki import export_okf_profile3, import_okf_profile3
+    from lumio_wiki.git_authoring import write_pages_into_worktree
+    from lumio_wiki.ingest import map_external_import_categories
+    from lumio_wiki.knowledge_base import load_control_file, write_control_file
+
+    bundle = tmp_path / "bundle"
+    (bundle / "concepts").mkdir(parents=True)
+    (bundle / "index.md").write_text(
+        '---\nokf_version: "0.3"\ntitle: Theirs\nx-vendor-catalog: ops\n---\n', encoding="utf-8"
+    )
+    (bundle / "concepts/a.md").write_text(
+        "---\ntype: reference\ntitle: A\ntags: [ops]\n---\n# A\n", encoding="utf-8"
+    )
+    result = import_okf_profile3(bundle)
+
+    flat = tmp_path / "flat"
+    flat.mkdir()
+    flat_kb, _ = load_knowledge_base(flat)
+    assert map_external_import_categories(result, flat_kb).extension_control_file is None
+    assert not (flat / "lumio.yaml").exists()
+
+    repo = tmp_path / "repo"
+    shutil.copytree(FIXTURES / "categorized_kb", repo)
+    control_path = repo / "lumio.yaml"
+    control_path.write_text(
+        control_path.read_text(encoding="utf-8") + "okf_exchange:\n  bundle:\n    title: Mine\n",
+        encoding="utf-8",
+    )
+    for args in (
+        ["init", "-q"],
+        ["config", "user.email", "t@example.com"],
+        ["config", "user.name", "T"],
+        ["add", "-A"],
+        ["commit", "-qm", "base"],
+    ):
+        subprocess.run(["git", *args], cwd=repo, check=True)
+    kb, _ = load_knowledge_base(repo)
+    assert kb.control is not None
+    mapping = map_external_import_categories(result, kb)
+    proposed = mapping.extension_control_file
+    assert proposed is not None and proposed.okf_exchange is not None
+    assert proposed.okf_exchange == {"bundle": {"title": "Mine", "x-vendor-catalog": "ops"}}
+    assert (proposed.categories, proposed.hot_index, proposed.ontology) == (
+        kb.control.categories,
+        kb.control.hot_index,
+        kb.control.ontology,
+    )
+    assert [d.path for d in mapping.diagnostics if d.kind == "bundle"] == ["index.md"]
+    # The reviewer supplies the destination's required identity before the write.
+    pages = [
+        msgspec.structs.replace(
+            page,
+            markdown=page.markdown.replace(
+                'title: "A"', 'id: "entity:a"\ntitle: "A"\nentity_types:\n  - concept', 1
+            ),
+        )
+        for page in mapping.proposed_pages
+    ]
+    write_pages_into_worktree(repo, pages, control_file=proposed)
+    kb, report = load_knowledge_base(repo)
+    assert report.is_valid
+    assert kb.control is not None and kb.control.okf_exchange is not None
+    assert kb.control.okf_exchange["bundle"]["x-vendor-catalog"] == "ops"
+    files = export_okf_profile3(kb.pages, bundle=kb.control.okf_exchange["bundle"]).files
+    assert _frontmatter(files["index.md"])[0]["x-vendor-catalog"] == "ops"
+
+    # Control File details: an explicit empty map survives a rewrite; null warns.
+    write_control_file(repo, msgspec.structs.replace(kb.control, okf_exchange={}))
+    reloaded = load_control_file(repo)
+    assert reloaded is not None and reloaded.okf_exchange == {}
+    text = control_path.read_text(encoding="utf-8").replace(
+        "okf_exchange: {}", "okf_exchange: null"
+    )
+    control_path.write_text(text, encoding="utf-8")
+    _, report = load_knowledge_base(repo)
+    assert [i.severity for i in report.issues if i.field == "okf_exchange"] == ["warning"]
+
+
+def test_profile3_import_bounds_exchange_data(tmp_path):
+    import time
+
+    from lumio_wiki import export_okf_profile3, import_okf_profile3
+    from lumio_wiki.records import CompiledPage
+
+    levels = ["x-l0: &l0 [" + ", ".join(['"x"'] * 9) + "]"] + [
+        f"x-l{i}: &l{i} [" + ", ".join([f"*l{i - 1}"] * 9) + "]" for i in range(1, 9)
+    ]
+    for extra, key in (("x-loop: &a [*a]", "x-loop"), ("\n".join(levels), "x-l8")):
+        bundle = tmp_path / key
+        bundle.mkdir()
+        (bundle / "index.md").write_text(
+            f'---\nokf_version: "0.3"\n{extra}\n---\n', encoding="utf-8"
+        )
+        (bundle / "a.md").write_text(
+            f"---\ntype: reference\ntitle: A\ntags: [ops]\n{extra}\n---\n# A\n",
+            encoding="utf-8",
+        )
+        started = time.monotonic()
+        result = import_okf_profile3(bundle)
+        assert time.monotonic() - started < 5
+        assert [p.relative_path for p in result.proposed_pages] == ["a.md"]
+        assert key not in result.proposed_pages[0].markdown and key not in result.bundle
+        for path in ("a.md", "index.md"):
+            named = [
+                d
+                for d in result.diagnostics
+                if d.path == path and d.severity == "warning" and repr(key) in d.message
+            ]
+            assert len(named) == 1, (path, key)
+
+    loop: list = []
+    loop.append(loop)
+    page = CompiledPage(
+        path="a.md", title="A", body="\n# A\n", okf_exchange={"frontmatter": {"x-loop": loop}}
+    )
+    started = time.monotonic()
+    exported = export_okf_profile3([page], bundle={"x-loop": loop})
+    assert time.monotonic() - started < 5
+    assert all("x-loop" not in text for text in exported.files.values())
+    assert sorted(d.path for d in exported.diagnostics if "'x-loop'" in d.message) == [
+        "a.md",
+        "index.md",
+    ]
+
+
+def test_profile3_retention_stays_on_its_entry_and_level(tmp_path):
+    import msgspec
+    from lumio_wiki import export_okf_profile3, import_okf_profile3
+    from lumio_wiki.records import AriadneProfile, CompiledPage, Source
+
+    bundle = tmp_path / "bundle"
+    bundle.mkdir()
+    (bundle / "index.md").write_text(
+        '---\nokf_version: "0.3"\nx-lumio-profile: {profile_version: 3, x-root-note: 7}\n---\n',
+        encoding="utf-8",
+    )
+    (bundle / "run.md").write_text("# Run\n", encoding="utf-8")
+    (bundle / "a.md").write_text(
+        "---\ntype: computation\ntitle: A\ntags: [ops]\nx-vendor-mode: on\n"
+        'verified: [{by: "human:ann", at: "2026-06-02", x-ticket: 7}]\n'
+        "attester: {resource: run.md, x-attester-lang: py}\n"
+        "executor: {resource: run.md, x-runner: dbt}\n"
+        "sources:\n"
+        '  - {id: 7, title: Int, resource: "https://example.org/i", x-vendor-label: int}\n'
+        '  - {id: "7", title: Str, resource: "https://example.org/s", x-vendor-label: str}\n'
+        '  - {id: u, title: U, resource: "https://example.org/u", author: "Ann Smith"}\n'
+        "---\n# A\n",
+        encoding="utf-8",
+    )
+    result = import_okf_profile3(bundle)
+    assert result.bundle["x-lumio-profile"] == {"x-root-note": 7}
+    markdown = next(p for p in result.proposed_pages if p.relative_path == "a.md").markdown
+    kb_dir = tmp_path / "kb"
+    kb_dir.mkdir()
+    (kb_dir / "a.md").write_text(markdown, encoding="utf-8")
+    kb, _ = load_knowledge_base(kb_dir)
+    page = kb.pages[0]
+    assert page.okf_exchange is not None
+    assert page.okf_exchange["frontmatter"]["x-vendor-mode"] == "on"
+    assert any(d.kind == "sources" and d.severity == "warning" for d in result.diagnostics)
+
+    exported = export_okf_profile3([page], bundle=result.bundle)
+    front = _frontmatter(exported.files["a.md"])[0]
+    assert front["x-vendor-mode"] == "on"
+    assert front["verified"] == [{"by": "human:ann", "at": "2026-06-02", "x-ticket": 7}]
+    assert all("x-vendor-label" not in s for s in front["sources"])
+    assert next(s for s in front["sources"] if s["id"] == "u")["author"] == "Ann Smith"
+    assert [d.kind for d in exported.diagnostics].count("actor") == 1
+    # Not qualified: exchange attester/executor are never promoted.
+    assert not {"attester", "executor", "runtime"} & front.keys()
+    root = _frontmatter(exported.files["index.md"])[0]
+    assert root["x-lumio-profile"]["x-root-note"] == 7
+    assert root["x-lumio-profile"]["profile_version"] == 3
+
+    attested = msgspec.structs.replace(
+        page,
+        body=page.body + "\n## Computation\n\n```sql\nSELECT 1\n```\n",
+        ariadne_profile=AriadneProfile(
+            version=1,
+            kind="computation",
+            native={"runtime": "duckdb", "attester": "https://example.org/checker"},
+        ),
+    )
+    run = CompiledPage(path="run.md", title="Run", body="\n# Run\n")
+    front = _frontmatter(export_okf_profile3([attested, run]).files["a.md"])[0]
+    assert front["attester"] == {
+        "resource": "https://example.org/checker",
+        "x-attester-lang": "py",
+    }
+    assert front["executor"] == {"resource": "run.md", "x-runner": "dbt"}
+
+    shared = CompiledPage(
+        path="s.md",
+        title="S",
+        body="\n# S\n",
+        sources=[
+            Source(id="s", title="A", url="https://a"),
+            Source(id="s", title="B", url="https://b"),
+        ],
+        okf_exchange={"frontmatter": {"sources": [{"id": "s", "x-vendor-label": "one"}]}},
+    )
+    exported = export_okf_profile3([shared])
+    assert "x-vendor-label" not in exported.files["s.md"]
+    assert any(d.kind == "sources" for d in exported.diagnostics)
+
+
+def test_profile3_paths_keep_their_meaning(tmp_path):
+    from lumio_wiki import export_okf_profile3, import_okf_profile3
+
+    bundle = tmp_path / "bundle"
+    (bundle / "sub").mkdir(parents=True)
+    (bundle / "index.md").write_text('---\nokf_version: "0.2"\n---\n', encoding="utf-8")
+    (bundle / "run.md").write_text("# Run\n", encoding="utf-8")
+    (bundle / "literal%20name.md").write_text(
+        "---\ntype: reference\ntitle: L\ntags: [ops]\n---\n# L\n", encoding="utf-8"
+    )
+    (bundle / "a.md").write_text(
+        "---\ntype: reference\ntitle: A\ntags: [ops]\nsources:\n"
+        "  - {id: p, title: P, resource: literal%2520name.md}\n"
+        "  - {id: q, title: Q, resource: all queries in BigQuery project X}\n"
+        "executor: {resource: run.md}\nattester: {resource: missing/check.py}\n"
+        "---\n# A\n\n[L](literal%2520name.md)\n",
+        encoding="utf-8",
+    )
+    (bundle / "sub/b.md").write_text(
+        "---\ntype: reference\ntitle: B\ntags: [ops]\nexecutor: {resource: run.md}\n"
+        "---\n# B\n\n[r](run.md)\n",
+        encoding="utf-8",
+    )
+    result = import_okf_profile3(bundle)
+    by_path = {p.relative_path: _frontmatter(p.markdown)[0] for p in result.proposed_pages}
+    exchange = {path: front["okf_exchange"]["frontmatter"] for path, front in by_path.items()}
+    assert exchange["a.md"]["executor"]["resource"] == "/run.md"
+    assert exchange["a.md"]["attester"]["resource"] == "/missing/check.py"
+    assert exchange["sub/b.md"]["executor"]["resource"] == "/run.md"
+    notes = {(d.path, d.kind, d.severity) for d in result.diagnostics}
+    assert ("a.md", "attester.resource", "warning") in notes
+    assert ("sub/b.md", "executor.resource", "mapped") in notes
+    assert ("sub/b.md", "broken-link", "warning") in notes
+    assert ("a.md", "broken-link", "warning") not in notes
+    assert not [d for d in result.diagnostics if d.path == "a.md" and d.kind == "sources"]
+
+    kb_dir = tmp_path / "kb"
+    for page in result.proposed_pages:
+        target = kb_dir / page.relative_path
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(page.markdown, encoding="utf-8")
+    kb, _ = load_knowledge_base(kb_dir)
+    sources = _frontmatter(export_okf_profile3(kb.pages).files["a.md"])[0]["sources"]
+    resources = {s["id"]: s["resource"] for s in sources}
+    assert resources["p"] == "literal%2520name.md"
+    assert resources["q"] == "all queries in BigQuery project X"
+
+
 def test_import_okf_selects_profile_and_previews_unknown(tmp_path):
     from lumio_wiki import import_okf
 
@@ -585,6 +843,21 @@ def test_import_okf_selects_profile_and_previews_unknown(tmp_path):
     assert result.proposed_pages and result.diagnostics
     front = _frontmatter(result.proposed_pages[0].markdown)[0]
     assert front["lifecycle"] == "draft" and front["visibility"] == "internal"
+    # An invalid marker is not an absent one; two namespaces must agree.
+    for root in (
+        'x-lumio-profile: {profile_version: "3"}',
+        'okf_version: "0.3"\nlumio: {profile_version: three}',
+        "x-lumio-profile: {profile_version: 3}\nlumio: {profile_version: 2}",
+    ):
+        (bundle / "index.md").write_text(f"---\n{root}\n---\n", encoding="utf-8")
+        result = import_okf(bundle)
+        assert [d.kind for d in result.diagnostics if d.severity == "blocking"] == ["profile"]
+        front = _frontmatter(result.proposed_pages[0].markdown)[0]
+        assert front["lifecycle"] == "draft" and front["visibility"] == "internal"
+    (bundle / "index.md").write_text("---\ntitle: T\n---\n", encoding="utf-8")
+    result = import_okf(bundle)
+    assert result.profile_version == 1
+    assert not [d for d in result.diagnostics if d.kind == "profile"]
 
 
 def test_profile3_import_never_reads_outside_or_grants_authority(tmp_path):
@@ -663,6 +936,39 @@ def test_profile3_reviewed_standard_metadata_round_trips(tmp_path):
     assert front["x-lumio-profile"].get("lifecycle") != "approved"
     assert front["x-lumio-profile"].get("visibility") != "public"
 
+    # Content binding (owner, 2026-11-29): the digest is of the body the loader returns.
+    import msgspec
+
+    assert page.okf_exchange["content_sha256"] == sha256(page.body.encode("utf-8")).hexdigest()
+    assert "content_sha256" not in export_okf_profile3([page]).files["a.md"]
+    events = {
+        "generated": {"by": "writer/1", "at": "2026-06-01"},
+        "verified": [{"by": "human:ann", "at": "2026-06-02"}],
+    }
+    edited = msgspec.structs.replace(page, body=page.body + "\nTypo fixed.\n")
+    undigested = msgspec.structs.replace(
+        page,
+        okf_exchange={k: v for k, v in page.okf_exchange.items() if k != "content_sha256"},
+    )
+    for unbound in (edited, undigested):
+        exported = export_okf_profile3([unbound])
+        front = _frontmatter(exported.files["a.md"])[0]
+        assert "generated" not in front and "verified" not in front
+        assert {k: front["x-lumio-profile"][k] for k in events} == events
+        assert [d.kind for d in exported.diagnostics].count("binding") == 1
+        assert unbound.okf_exchange is not None
+        assert unbound.okf_exchange["frontmatter"]["verified"] == events["verified"]
+    # A bundle-supplied okf_exchange block cannot set the digest.
+    (bundle / "a.md").write_text(
+        (bundle / "a.md")
+        .read_text(encoding="utf-8")
+        .replace("tags: [ops]\n", f"tags: [ops]\nokf_exchange: {{content_sha256: {'0' * 64}}}\n"),
+        encoding="utf-8",
+    )
+    supplied = import_okf_profile3(bundle).proposed_pages[0].markdown
+    stored = _frontmatter(supplied)[0]["okf_exchange"]["content_sha256"]
+    assert stored == sha256(supplied.split("\n---", 1)[1].encode("utf-8")).hexdigest()
+
 
 def test_profile3_export_root_foreign_metadata_stays_typed():
     from lumio_wiki.okf import export_okf_profile3
@@ -673,6 +979,8 @@ def test_profile3_export_root_foreign_metadata_stays_typed():
         "x-vendor": {"ids": ["1e3", "0o15"], "flag": "yes", "since": "2026-01-01", "rank": 7},
         "x-live": True,
         "1e3": "0o15",
+        "tier": "human-reviewed",
+        "lifecycle": "approved",
     }
     text = export_okf_profile3([page], bundle=bundle).files["index.md"]
     root, _ = _frontmatter(text)
@@ -683,6 +991,7 @@ def test_profile3_export_root_foreign_metadata_stays_typed():
         "rank": 7,
     }
     assert root["x-live"] is True and root["1e3"] == "0o15"
+    assert "tier" not in root and "lifecycle" not in root
     # YAML 1.2 core would resolve these plain scalars to numbers/booleans: they
     # must be quoted, keys included, while real numbers/booleans stay plain.
     for token in ('"1e3"', '"0o15"', '"yes"', '"2026-01-01"', '"x-vendor"', '"ids"'):

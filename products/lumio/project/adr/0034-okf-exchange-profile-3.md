@@ -68,5 +68,6 @@ P1 (ee67a5c) and P2 (3fcbb9f) retain their pins, APIs, defaults, bare `lumio` bl
 - No automatic forwarding files: `superseded_by` is written only for explicitly retained deprecated pages with a reviewed pointer.
 - A computation exports as Attested Computation only with an explicit deterministic checker resource plus the sanctioned computation and runtime; a label or `attestation: pending` never qualifies.
 - **Deferred (owner, 2026-11-29):** the sanctioned-computation file alternative (OKF `computation:` path) and a runnable CLI selector for `okf-3` are not part of the first Profile 3 implementation; tracked in #236.
+- **Content binding (owner, 2026-11-29, #230):** a Profile 3 import records `okf_exchange.content_sha256`, the SHA-256 of the proposed page body. Export emits imported `generated`/`verified` as standard fields only while the page body still has that digest; otherwise they stay in the exchange data and a diagnostic is reported. Any body change, including a typo fix, ends the binding.
 
 Source: issue #215; research note [project/research/2026-11-28-okf-v0.3-and-ossie-core-spec.md](../../../../project/research/2026-11-28-okf-v0.3-and-ossie-core-spec.md)

@@ -2584,10 +2584,13 @@ class KnowledgeBaseError(Exception):
     """Raised when a Knowledge Base cannot be loaded."""
 
 
-def _parse_frontmatter(text: str, path: Path) -> tuple[dict[str, Any], str, int]:
+def _parse_frontmatter(
+    text: str, path: Path, decode: Any = yaml.decode
+) -> tuple[dict[str, Any], str, int]:
     """Split and decode YAML frontmatter from a Markdown page body.
 
-    Returns the decoded frontmatter mapping, the body text, and the 1-indexed file
+    ``decode`` lets the OKF Profile 3 reader pin its own YAML schema. Returns
+    the decoded frontmatter mapping, the body text, and the 1-indexed file
     line number of the first character of the body.
     """
     if not text.startswith("---"):
@@ -2603,7 +2606,7 @@ def _parse_frontmatter(text: str, path: Path) -> tuple[dict[str, Any], str, int]
     body_start_line = text[:body_start_offset].count("\n") + 1
 
     try:
-        data = yaml.decode(raw_yaml) if raw_yaml else {}
+        data = decode(raw_yaml) if raw_yaml else {}
     except Exception as exc:
         raise FrontmatterError(f"frontmatter is not valid YAML: {exc}") from exc
 
@@ -4586,7 +4589,7 @@ def _load_and_validate_control_file(
         )
     # Passive OKF exchange data: a non-mapping is ignored with a warning, as on pages.
     okf_exchange = raw.get("okf_exchange")
-    if okf_exchange is not None and not (
+    if "okf_exchange" in raw and not (
         isinstance(okf_exchange, dict) and isinstance(okf_exchange.get("bundle", {}), dict)
     ):
         issues.append(
@@ -4738,7 +4741,7 @@ def write_control_file(path: str | Path, control: KnowledgeBaseControlFile) -> P
             .rstrip("\n")
             .splitlines()
         )
-    if control.okf_exchange:
+    if control.okf_exchange is not None:
         lines.extend(
             yaml.encode({"okf_exchange": control.okf_exchange})
             .decode("utf-8")
