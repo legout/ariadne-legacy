@@ -870,7 +870,8 @@ _P3_ATX_HEADING_RE = re.compile(r"^ {0,3}(#{1,6})(?:[ \t]+(.*?))?(?:[ \t]+#+)?[ 
 _P3_FENCE_RE = re.compile(r"^ {0,3}(`{3,}|~{3,})(.*)$")
 _P3_URI_SCHEME_RE = re.compile(r"^[A-Za-z][A-Za-z0-9+.-]*:")
 # A value ending in a file extension looks like a path (owner decision 2026-11-29).
-_P3_FILE_EXTENSION_RE = re.compile(r"\.[A-Za-z][A-Za-z0-9]{0,7}$")
+# The last dot followed only by letters and digits, at least one a letter (7z yes, 1.2 no).
+_P3_FILE_EXTENSION_RE = re.compile(r"\.(?=[A-Za-z0-9]*[A-Za-z])[A-Za-z0-9]+$")
 _P3_DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 _P3_TIMESTAMP_RE = re.compile(
     r"^\d{4}-\d{2}-\d{2}[Tt ]\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:[Zz]|[+-]\d{2}:\d{2})$"
@@ -1331,6 +1332,11 @@ def _render_compiled_page_profile3(
     # Bounded before any traversal: reviewed exchange data may still be cyclic.
     exchange = _p3_bounded(_p3_exchange_frontmatter(page), over_budget)
     source_extras, ambiguous_ids = _p3_source_extras(exchange)
+    # Ids Lumio generated at import (``okf_exchange.generated_source_ids``, never exported).
+    listed = page.okf_exchange.get("generated_source_ids") if page.okf_exchange else None
+    generated_ids = (
+        {item for item in listed if isinstance(item, str)} if isinstance(listed, list) else set()
+    )
     page_ids = [source.id for source in page.sources if source.id]
     shared_ids = {sid for sid in page_ids if page_ids.count(sid) > 1}
     if ambiguous_ids or shared_ids & source_extras.keys():
@@ -1374,8 +1380,12 @@ def _render_compiled_page_profile3(
                 source_resource = descriptor
             if not source_resource:
                 continue
-            lines.append(f"  - id: {_yaml_scalar(source.id)}")
-            lines.append(f"    title: {_yaml_scalar(source.title)}")
+            # A source that never had an id of its own is re-exported without one.
+            if not source.id or source.id in generated_ids:
+                lines.append(f"  - title: {_yaml_scalar(source.title)}")
+            else:
+                lines.append(f"  - id: {_yaml_scalar(source.id)}")
+                lines.append(f"    title: {_yaml_scalar(source.title)}")
             lines.append(f"    resource: {_yaml_scalar(source_resource)}")
             extras = _p3_extras(entry, _P3_SOURCE_MAPPED_KEYS)
             author = extras.get("author")
@@ -3047,7 +3057,7 @@ def _p3_import_sources(
     inventory: set[str],
     fallback: bool,
     diagnostics: list[OkfImportDiagnostic],
-) -> tuple[list[Source], list[dict[str, Any]]]:
+) -> tuple[list[Source], list[dict[str, Any]], list[str]]:
     """Map OKF v0.3 sources to canonical Sources plus retained per-source extras.
 
     Extras are keyed by source ``id`` so they follow the same entry through a
@@ -3063,16 +3073,37 @@ def _p3_import_sources(
         if isinstance(item, dict) and _p3_present(item.get("id"))
     ]
     # Id-less descriptors: one text used twice is one ambiguity case.
-    bare = [
-        item["resource"].strip()
-        for item in _p3_singleton_list(value)
+    # Keyed by list position: YAML aliases make two occurrences one object.
+    bare_items = [
+        (pos, item)
+        for pos, item in enumerate(_p3_singleton_list(value))
         if isinstance(item, dict)
         and not _p3_present(item.get("id"))
         and isinstance(item.get("resource"), str)
     ]
-    taken = set(ids)
+    bare = [item["resource"] for _, item in bare_items]
+
+    def identity(item: dict[str, Any]) -> tuple[str, str, str]:
+        # Text, then title, then the other retained fields in key order: ties between
+        # same-text sources never depend on the bundle order.
+        rest = sorted((str(k), repr(v)) for k, v in item.items() if k not in {"resource", "title"})
+        return item["resource"], str(item.get("title", "")), repr(rest)
+
+    # Generated ids are allocated in that identity order, so which source gets which
+    # id never depends on the order of the bundle.
+    assigned: dict[int, str] = {}  # list position -> id
+    reserved = set(ids)
+    for pos, item in sorted(bare_items, key=lambda pi: identity(pi[1])):
+        text = item["resource"]
+        candidate, n = text, 1
+        while candidate in reserved:
+            n += 1
+            candidate = f"{text}#{n}"
+        reserved.add(candidate)
+        assigned[pos] = candidate
+    generated_ids: list[str] = []
     warned: set[str] = set()
-    for item in _p3_singleton_list(value):
+    for pos, item in enumerate(_p3_singleton_list(value)):
         if not isinstance(item, dict):
             diagnostics.append(
                 OkfImportDiagnostic(
@@ -3095,6 +3126,7 @@ def _p3_import_sources(
             )
             continue
         source_id = str(item["id"]) if _p3_present(item.get("id")) else ""
+        raw_resource = resource
         resource = resource.strip()
         # A resource is a path only when it is a URI or resolves to a bundle file;
         # anything else is a scope descriptor (§5.1): text, re-exported verbatim.
@@ -3113,13 +3145,18 @@ def _p3_import_sources(
                         "OKF v0.3 does not allow; kept as given, not retargeted",
                     )
                 )
-            if fallback and ("/" in resource or _P3_FILE_EXTENSION_RE.search(resource)):
+            # Whitespace is never path-like: OKF §6 requires spaces in a path to be encoded.
+            if (
+                fallback
+                and not any(ch.isspace() for ch in raw_resource)
+                and ("/" in raw_resource or _P3_FILE_EXTENSION_RE.search(raw_resource))
+            ):
                 diagnostics.append(
                     OkfImportDiagnostic(
                         path=rel,
                         kind="sources",
                         severity="warning",
-                        message=f"sources path {resource!r} is found neither next to the "
+                        message=f"sources path {raw_resource!r} is found neither next to the "
                         "page nor at the bundle root; kept as given",
                     )
                 )
@@ -3133,12 +3170,9 @@ def _p3_import_sources(
         if descriptor and not source_id:
             # An id-less descriptor is its own id unless the page already uses that
             # id (explicitly or derived); then the first free ``<text>#<n>``, n >= 2.
-            ambiguous = bare.count(resource) > 1
-            source_id, n = resource, 1
-            while source_id in taken:
-                n += 1
-                source_id = f"{resource}#{n}"
-            taken.add(source_id)
+            ambiguous = bare.count(raw_resource) > 1
+            source_id = assigned[pos]
+            generated_ids.append(source_id)
         sources.append(
             Source(
                 id=source_id,
@@ -3152,15 +3186,15 @@ def _p3_import_sources(
             if key not in _P3_SOURCE_MAPPED_KEYS and _p3_present(entry)
         }
         if descriptor:
-            extra["resource"] = resource
+            extra["resource"] = raw_resource
         if not extra:
             continue
         if ambiguous:
             # The descriptor stays on its own source; other extras attach to neither.
             extras.append({"id": source_id, "resource": extra.pop("resource")})
         if ambiguous or not source_id or ids.count(source_id) > 1:
-            if not ambiguous or resource not in warned:
-                warned.add(resource)
+            if not ambiguous or raw_resource not in warned:
+                warned.add(raw_resource)
                 diagnostics.append(
                     OkfImportDiagnostic(
                         path=rel,
@@ -3176,7 +3210,7 @@ def _p3_import_sources(
                 extras.append(extra)
             continue
         extras.append({"id": source_id, **extra})
-    return sources, extras
+    return sources, extras, generated_ids
 
 
 def _p3_retain_page_fields(
@@ -3337,7 +3371,7 @@ def _parse_okf_page_profile3(
         )
     description = data.get("description")
     summary = str(description).strip() if _p3_present(description) else None
-    sources, source_extras = _p3_import_sources(
+    sources, source_extras, generated_ids = _p3_import_sources(
         rel, data.get("sources"), inventory, fallback, diagnostics
     )
     retained, review_after = _p3_retain_page_fields(rel, data, inventory, fallback, diagnostics)
@@ -3349,6 +3383,8 @@ def _parse_okf_page_profile3(
     # exact text the page loader returns for this markdown, UTF-8, unnormalised).
     exchange: dict[str, Any] = {"frontmatter": retained} if retained else {}
     exchange["content_sha256"] = hashlib.sha256(body.encode("utf-8")).hexdigest()
+    if generated_ids:
+        exchange["generated_source_ids"] = generated_ids
     markdown = _render_canonical_page_markdown(
         title=title,
         tags=_p3_tags(data.get("tags")),
