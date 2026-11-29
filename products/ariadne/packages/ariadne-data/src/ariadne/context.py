@@ -473,37 +473,34 @@ def _page_links(
 
 
 # the generated line is the one right after the marker comment, whatever it looks like;
-# the shape below is only used once, to adopt an unmarked page of an earlier version
+# an unmarked line is always authored text and is never recognised by its shape
 _LINKS_MARK = "<!-- ariadne:related-pages -->\n"
-_LINK_ITEM = r"\[(?:metric page|table page: (?:(?!\]\().)*?)\]\(\.\./[^)\s]*\)"
 _MARKED_RE = re.compile(rf"^{re.escape(_LINKS_MARK)}[^\n]*(?:\n|\Z)", re.MULTILINE)
 _MARKED_GONE_RE = re.compile(rf"^{re.escape(_LINKS_MARK)}[^\n]*(?:\n\n?|\Z)", re.MULTILINE)
-_LEGACY_RE = re.compile(rf"^Related pages: {_LINK_ITEM}(?:, {_LINK_ITEM})*(?=\n+\Z)", re.MULTILINE)
 
 
 def _relink(text: str, links: str) -> str:
-    """``text`` with its generated link line (marker comment + the line after it)
-    replaced in place by ``links`` (removed when empty). An unmarked page adopts
-    a generated-shaped line directly before the SQL fence once; otherwise the
-    marked line is inserted before the fence. Only that line changes: navigation
+    """``text`` with all its marked slots (marker comment + the line after it)
+    merged into one: the first is replaced in place by ``links``, every later one
+    is removed with the one blank line the generator wrote after it; all are
+    removed when ``links`` is empty. A page without a marker gets ``links`` before
+    the SQL fence (unchanged when empty). Only marked slots change: navigation
     is not executable evidence, so an unchanged link set leaves the bytes identical."""
     if _MARKED_RE.search(text):
-        if not links:  # the line, and the one blank line the generator put after it
-            return _MARKED_GONE_RE.sub("", text, count=1)
-        # only marker + generated line are replaced; whatever separator follows stays
-        return _MARKED_RE.sub(
-            lambda m: links[:-1] if m.group(0).endswith("\n") else links.rstrip("\n"), text, count=1
-        )
+        if links:  # only marker + generated line are replaced; the separator after stays
+            text = _MARKED_RE.sub(
+                lambda m: links[:-1] if m.group(0).endswith("\n") else links.rstrip("\n"),
+                text,
+                count=1,
+            )
+            head = _MARKED_RE.search(text)
+            end = head.end() if head else 0
+            return text[:end] + _MARKED_GONE_RE.sub("", text[end:])
+        return _MARKED_GONE_RE.sub("", text)
     fence = text.find("```sql\n")
-    if fence < 0:
+    if fence < 0 or not links:
         return text
-    head = text[:fence]
-    legacy = _LEGACY_RE.search(head)
-    if legacy:  # the adopted line only; the spacing after it stays as it was
-        head = head[: legacy.start()] + links.rstrip("\n") + head[legacy.end() :]
-    else:
-        head += links
-    return head + text[fence:]
+    return text[:fence] + links + text[fence:]
 
 
 def _refresh_native_computation_page(text: str, name: str, info: dict, sanctioned: str) -> str:
