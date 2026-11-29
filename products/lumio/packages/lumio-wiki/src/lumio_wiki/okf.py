@@ -577,7 +577,9 @@ def _iter_markdown_link_targets(text: str, *, casefold_labels: bool = False):
         if match:
             label = _label(match.group(1))
             destination = match.group(2) if match.group(2) is not None else (match.group(3) or "")
-            definitions[label] = destination.strip()
+            # CommonMark: the first definition of a label wins (Profile 3 only).
+            if not (casefold_labels and label in definitions):
+                definitions[label] = destination.strip()
         else:
             scan_lines.append(line)
     body = "\n".join(scan_lines)
@@ -867,6 +869,7 @@ _P3_VERBATIM_KINDS = frozenset(
     {"dataset", "table", "reference", "metric", "policy", "skill", "answer_example"}
 )
 _P3_ATX_HEADING_RE = re.compile(r"^ {0,3}(#{1,6})(?:[ \t]+(.*?))?(?:[ \t]+#+)?[ \t]*$")
+_P3_SETEXT_UNDERLINE_RE = re.compile(r"^ {0,3}(=+|-+)[ \t]*$")
 _P3_FENCE_RE = re.compile(r"^ {0,3}(`{3,}|~{3,})(.*)$")
 _P3_URI_SCHEME_RE = re.compile(r"^[A-Za-z][A-Za-z0-9+.-]*:")
 # A value ending in a file extension looks like a path (owner decision 2026-11-29).
@@ -874,7 +877,7 @@ _P3_URI_SCHEME_RE = re.compile(r"^[A-Za-z][A-Za-z0-9+.-]*:")
 _P3_FILE_EXTENSION_RE = re.compile(r"\.(?=[A-Za-z0-9]*[A-Za-z])[A-Za-z0-9]+$")
 _P3_DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 _P3_TIMESTAMP_RE = re.compile(
-    r"^\d{4}-\d{2}-\d{2}[Tt ]\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:[Zz]|[+-]\d{2}:\d{2})$"
+    r"^\d{4}-\d{2}-\d{2}[Tt ]\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:[Zz]|[+-](?:[01]\d|2[0-3]):[0-5]\d)$"
 )
 # OKF §5.3 actors: ``producer/version`` or ``scheme:id``.
 _P3_ACTOR_RE = re.compile(r"^(?:[A-Za-z][A-Za-z0-9+._-]*:\S+|[^\s/:]+/[^\s/]+)$")
@@ -1157,11 +1160,13 @@ def _p3_event(
 def _p3_has_sanctioned_computation(body: str) -> bool:
     """True when a fenced block sits in a ``Computation`` section (OKF v0.3 §10.3).
 
-    The section runs to the next ATX heading of the same or a higher level;
-    heading-like lines inside a code fence are not headings.
+    The section runs to the next ATX or Setext heading of the same or a higher
+    level; heading-like lines inside a code fence are not headings, and an
+    underline only counts directly under paragraph text (else it is a break).
     """
     section_level: int | None = None
     fence: str | None = None
+    paragraph: list[str] = []
     for line in body.splitlines():
         if fence is not None:
             stripped = line.strip()
@@ -1173,14 +1178,29 @@ def _p3_has_sanctioned_computation(body: str) -> bool:
             if section_level is not None:
                 return True
             fence = fence_match.group(1)
+            paragraph = []
             continue
+        level: int | None = None
+        title = ""
         heading = _P3_ATX_HEADING_RE.match(line)
+        underline = _P3_SETEXT_UNDERLINE_RE.match(line)
         if heading:
-            level = len(heading.group(1))
-            if section_level is not None and level <= section_level:
-                section_level = None
-            if section_level is None and (heading.group(2) or "").strip().lower() == "computation":
-                section_level = level
+            level, title = len(heading.group(1)), heading.group(2) or ""
+            paragraph = []
+        elif underline and paragraph:
+            level = 1 if underline.group(1)[0] == "=" else 2
+            title = " ".join(part.strip() for part in paragraph)
+            paragraph = []
+        elif line.strip():
+            paragraph.append(line)
+        else:
+            paragraph = []
+        if level is None:
+            continue
+        if section_level is not None and level <= section_level:
+            section_level = None
+        if section_level is None and title.strip().lower() == "computation":
+            section_level = level
     return False
 
 
@@ -1190,7 +1210,15 @@ def _p3_is_checker_resource(value: Any, source_dir: str, included: set[str]) -> 
         return False
     if _P3_URI_SCHEME_RE.match(value):
         parts = urlsplit(value)
-        return parts.scheme.lower() in {"http", "https"} and bool(parts.netloc)
+        try:
+            host = parts.hostname
+        except ValueError:
+            return False
+        return (
+            parts.scheme.lower() in {"http", "https"}
+            and bool(host)
+            and not any(ch.isspace() for ch in value)
+        )
     return _p3_bundle_target(value, source_dir, included) is not None
 
 
@@ -1234,6 +1262,13 @@ def _p3_yaml_value(value: Any) -> str:
     return _yaml_scalar(text)
 
 
+def _p3_yaml_key(key: Any) -> str:
+    """Keep typed scalar keys (``2026`` vs ``"2026"``) distinct; other keys are quoted strings."""
+    if key is None or isinstance(key, (bool, int, float)):
+        return _p3_yaml_value(key)
+    return _yaml_scalar(str(key))
+
+
 def _p3_yaml_block(value: Any, indent: str) -> list[str]:
     """Emit a mapping or list as block YAML with every string and key double-quoted."""
     lines: list[str] = []
@@ -1241,10 +1276,10 @@ def _p3_yaml_block(value: Any, indent: str) -> list[str]:
     if isinstance(value, Mapping):
         for key, item in value.items():
             if isinstance(item, nested) and item:
-                lines.append(f"{indent}{_yaml_scalar(str(key))}:")
+                lines.append(f"{indent}{_p3_yaml_key(key)}:")
                 lines.extend(_p3_yaml_block(item, indent + "  "))
             else:
-                lines.append(f"{indent}{_yaml_scalar(str(key))}: {_p3_yaml_value(item)}")
+                lines.append(f"{indent}{_p3_yaml_key(key)}: {_p3_yaml_value(item)}")
     else:
         for item in value:
             if isinstance(item, nested) and item:
