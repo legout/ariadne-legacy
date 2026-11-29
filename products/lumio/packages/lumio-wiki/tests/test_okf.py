@@ -460,6 +460,22 @@ def test_profile3_exchange_frontmatter_survives_page_loading(tmp_path):
     page = next(page for page in kb.pages if page.path == "overview.md")
     assert page.okf_exchange == {"frontmatter": {"superseded_by": "/new/a.md"}}
 
+    # #263: a stale generated id warns once per entry; a malformed list warns once.
+    for value, count in (
+        ("okf_exchange: {generated_source_ids: [gone]}", 1),
+        ("okf_exchange: {generated_source_ids: [gone, 7]}", 2),
+        ("okf_exchange: {generated_source_ids: oops}", 1),
+    ):
+        path.write_text(
+            content.replace('title: "Lumio Overview"', f'title: "Lumio Overview"\n{value}', 1),
+            encoding="utf-8",
+        )
+        report = load_knowledge_base(kb_dir)[1]
+        warned = [i for i in report.issues if i.file == "overview.md" and i.field == "okf_exchange"]
+        assert (
+            report.is_valid and len(warned) == count and {i.severity for i in warned} == {"warning"}
+        )
+
     for value in ("okf_exchange: oops", "okf_exchange:\n  frontmatter: oops"):
         path.write_text(
             content.replace('title: "Lumio Overview"', f'title: "Lumio Overview"\n{value}', 1),
@@ -1136,7 +1152,8 @@ def test_profile3_paths_keep_their_meaning(tmp_path):
     kb_g = tmp_path / "kb_g"
     kb_g.mkdir()
     (kb_g / "g.md").write_text(import_okf_profile3(big).proposed_pages[0].markdown, "utf-8")
-    kb, _ = load_knowledge_base(kb_g)
+    kb, report_g = load_knowledge_base(kb_g)
+    assert not [i for i in report_g.issues if i.field == "okf_exchange"]  # #263: fresh = silent
     out_g = export_okf_profile3(kb.pages)
     assert not [d for d in out_g.diagnostics if d.path == "g.md" and d.kind == "exchange"]
     sources = _frontmatter(out_g.files["g.md"])[0]["sources"]

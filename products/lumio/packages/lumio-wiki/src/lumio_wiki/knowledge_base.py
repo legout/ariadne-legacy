@@ -3960,13 +3960,24 @@ def _validate_page(
         exchange_problem = "okf_exchange.frontmatter must be a mapping; it is ignored"
     else:
         exchange_problem = None
-    if exchange_problem is not None:
+    exchange_warnings = [exchange_problem] if exchange_problem is not None else []
+    listed = exchange.get("generated_source_ids") if isinstance(exchange, dict) else None
+    if listed is not None and not isinstance(listed, list):
+        exchange_warnings.append("okf_exchange.generated_source_ids must be a list; it is ignored")
+    # A generated id names an id-less descriptor (no URL); a vanished id or one now on a
+    # URL source was reused by a reviewer and its export id would be dropped (#263).
+    by_id = {source.id: source for source in page.sources}
+    for entry in listed if isinstance(listed, list) else []:
+        source = by_id.get(entry) if isinstance(entry, str) else None
+        if source is None or source.url is not None:
+            exchange_warnings.append(
+                f"okf_exchange.generated_source_ids entry {entry!r} is stale (no source "
+                "without URL has this id); remove it so a reused id is exported"
+            )
+    for message in exchange_warnings:
         page_issues.append(
             ValidationIssue(
-                file=relative,
-                field="okf_exchange",
-                message=exchange_problem,
-                severity="warning",
+                file=relative, field="okf_exchange", message=message, severity="warning"
             )
         )
 
