@@ -82,6 +82,7 @@ import tempfile
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from typing import Any
+from urllib.parse import quote
 
 import msgspec
 import msgspec.yaml as yaml
@@ -1834,8 +1835,8 @@ def _repair_page_for_removal(
     source_dir = str(PurePosixPath(source_path).parent) if "/" in source_path else ""
     body_lines = body.splitlines(keepends=True)
     ambiguous: list[str] = []
-    for dest, line_start, line_end in _scan_body_links(body, body_start_line):
-        kind = _classify_retired_link(dest, pages, source_dir, retired_title)
+    for dest, line_start, line_end, link_kind in _scan_body_links(body, body_start_line):
+        kind = _classify_retired_link(dest, pages, source_dir, retired_title, link_kind)
         if kind is None:
             continue
         if kind == "ambiguous":
@@ -1932,12 +1933,14 @@ def _link_target_maps(pages):
     return by_title, by_alias, by_path
 
 
-def _classify_retired_link(dest: str, pages, source_dir: str, retired_title: str) -> str | None:
+def _classify_retired_link(
+    dest: str, pages, source_dir: str, retired_title: str, link_kind: str = "markdown"
+) -> str | None:
     """Classify only the shared resolver's actual target; never guess a repair."""
-    from lumio_wiki.knowledge_base import _destination_stem, _resolve_link_target
+    from lumio_wiki.knowledge_base import _destination_stem, _resolve_scanned_link
 
     by_title, by_alias, by_path = _link_target_maps(pages)
-    target, reason = _resolve_link_target(dest, by_title, by_alias, by_path, source_dir)
+    target, reason = _resolve_scanned_link(dest, link_kind, by_title, by_alias, by_path, source_dir)
     stem = _destination_stem(dest).casefold()
     title_matches = [
         page for key, matches in by_title.items() if key.casefold() == stem for page in matches
@@ -1984,8 +1987,9 @@ def _repair_body_links_for_merge(
     changed = False
     # Split once: repairs shift no characters on their own line, so scan the
     # ORIGINAL body and apply one exact substring replacement per scanned link.
-    for dest, line_start, line_end in _scan_body_links(markdown, body_start_line):
-        kind = _classify_retired_link(dest, pages, source_dir, retired_title)
+    retired_path = next((p.path for p in pages if p.title == retired_title), None)
+    for dest, line_start, line_end, link_kind in _scan_body_links(markdown, body_start_line):
+        kind = _classify_retired_link(dest, pages, source_dir, retired_title, link_kind)
         if kind is None:
             continue
         if kind == "ambiguous":
@@ -1997,10 +2001,13 @@ def _repair_body_links_for_merge(
         # Title/alias resolutions rewrite to the surviving Canonical Title;
         # path resolutions rewrite to a root-absolute surviving path (which
         # resolves from every source directory).
+        if kind == "path" and surviving_path == retired_path:
+            continue  # title-only rename: the file did not move, leave the link as written
         suffix_match = re.search(r"[?#].*", dest)
         suffix = suffix_match.group() if suffix_match else ""
         title_target = surviving_title + suffix
-        rel = (surviving_path if kind == "path" else surviving_title) + suffix
+        # Path links become a KB-rooted, percent-encoded path (valid from any source page).
+        rel = ("/" + quote(surviving_path) if kind == "path" else surviving_title) + suffix
         lo = max(line_start - body_start_line, 0)
         hi = min(line_end - body_start_line, len(body_lines) - 1)
         # Wikilinks always rewrite to the surviving title; Markdown links use
@@ -2402,7 +2409,9 @@ def _pin_outbound_path_targets(
     by_title, by_alias, by_path = _link_target_maps(pages)
     source_dir = str(PurePosixPath(source_path).parent) if "/" in source_path else ""
     lines = markdown.splitlines(keepends=True)
-    for dest, line_start, line_end in _scan_body_links(markdown, 1):
+    for dest, line_start, line_end, link_kind in _scan_body_links(markdown, 1):
+        if link_kind == "wikilink":
+            continue
         target, reason = _resolve_link_target(dest, by_title, by_alias, by_path, source_dir)
         if reason != "ok" or target is None or target.title == exclude_title:
             continue
@@ -2411,7 +2420,7 @@ def _pin_outbound_path_targets(
         if named_target is not None:
             continue
         suffix = re.search(r"[?#].*", dest)
-        target_path = target.path + (suffix.group() if suffix else "")
+        target_path = "/" + quote(target.path) + (suffix.group() if suffix else "")
         if target_path == dest:
             continue
         lo = max(line_start - 1, 0)

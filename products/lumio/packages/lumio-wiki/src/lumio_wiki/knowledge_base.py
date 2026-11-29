@@ -2101,6 +2101,8 @@ def _resolve_link_target(
     by_alias: dict[str, list[CompiledPage]],
     by_path: dict[str, CompiledPage],
     source_dir: str = "",
+    *,
+    wikilink: bool = False,
 ) -> tuple[CompiledPage | None, str]:
     """Resolve a link destination to exactly one Compiled Page.
 
@@ -2110,7 +2112,8 @@ def _resolve_link_target(
     alias, then path-stem match. Exactly one match across all tried keys is
     required; zero or more-than-one is dropped.
     """
-    if _is_external_destination(dest):
+    # URI/scheme rules apply to Markdown destinations only, never wikilink titles.
+    if not wikilink and _is_external_destination(dest):
         return None, "external"
     cleaned = _clean_destination(dest)
     # File-relative first; a ``/``-rooted target resolves from the KB root only.
@@ -2120,10 +2123,26 @@ def _resolve_link_target(
     file_rel = root_rel if cleaned.startswith("/") else _normalize_kb_path(source_dir, cleaned)
     if file_rel is None and root_rel is None:
         return None, "escaping"
+    if cleaned.endswith("/"):
+        # A trailing slash names a directory, which is not a page.
+        return None, "broken"
 
     basename = _destination_basename(dest)
     if basename in RESERVED_ARTIFACT_MARKERS:
         return None, "reserved"
+
+    # A percent-encoded destination naming an existing page FILE wins over
+    # title/alias lookup (decoding is new input; existing precedence is kept).
+    raw_path = dest.split("#", 1)[0].split("?", 1)[0].strip()
+    if (
+        not wikilink
+        and cleaned != raw_path
+        and cleaned.lower().endswith(".md")
+        and file_rel is not None
+    ):
+        file_match = by_path.get(file_rel[: -len(".md")].casefold())
+        if file_match is not None:
+            return file_match, "ok"
 
     stem = _destination_stem(dest)
 
@@ -2196,8 +2215,31 @@ def _resolve_wikilink_target(
     return None, "broken"
 
 
-def _scan_body_links(body: str, body_start_line: int) -> list[tuple[str, int, int]]:
-    """Return ``(destination_or_target, line_start, line_end)`` for each link.
+def _resolve_scanned_link(
+    dest: str,
+    kind: str,
+    by_title: dict[str, list[CompiledPage]],
+    by_alias: dict[str, list[CompiledPage]],
+    by_path: dict[str, CompiledPage],
+    source_dir: str = "",
+) -> tuple[CompiledPage | None, str]:
+    """Resolve one scanned link by its syntax kind (``markdown`` or ``wikilink``)."""
+    if kind == "wikilink":
+        page, reason = _resolve_wikilink_target(dest, by_title, by_alias)
+        if reason != "broken":
+            return page, reason
+        return _resolve_link_target(dest, by_title, by_alias, by_path, source_dir, wikilink=True)
+    page, reason = _resolve_link_target(dest, by_title, by_alias, by_path, source_dir)
+    if reason == "broken" and not (":" in dest or dest.startswith(("/", "."))):
+        # Bare destination: fall back to wikilink-style title/alias resolution.
+        page, reason = _resolve_wikilink_target(dest, by_title, by_alias)
+    return page, reason
+
+
+def _scan_body_links(body: str, body_start_line: int) -> list[tuple[str, int, int, str]]:
+    """Return ``(destination_or_target, line_start, line_end, kind)`` per link.
+
+    ``kind`` is ``"markdown"`` or ``"wikilink"``.
 
     Scans for Markdown links ``[label](dest)`` (excluding images) and
     wikilinks ``[[Target]]`` / ``[[Target|alias]]``. Line numbers are 1-based
@@ -2254,7 +2296,7 @@ def _scan_body_links(body: str, body_start_line: int) -> list[tuple[str, int, in
         body_line = bisect.bisect_right(line_starts, pos)
         return body_start_line + body_line - 1
 
-    found: list[tuple[str, int, int]] = []
+    found: list[tuple[str, int, int, str]] = []
 
     for match in _MARKDOWN_LINK_RE.finditer(body):
         if in_code_span(match.start()):
@@ -2262,7 +2304,7 @@ def _scan_body_links(body: str, body_start_line: int) -> list[tuple[str, int, in
         dest = match.group("dest")
         start_line = char_to_file_line(match.start())
         end_line = char_to_file_line(match.end() - 1)
-        found.append((dest, start_line, max(start_line, end_line)))
+        found.append((dest, start_line, max(start_line, end_line), "markdown"))
 
     for match in _WIKILINK_RE.finditer(body):
         if in_code_span(match.start()):
@@ -2270,7 +2312,7 @@ def _scan_body_links(body: str, body_start_line: int) -> list[tuple[str, int, in
         target = match.group("target")
         start_line = char_to_file_line(match.start())
         end_line = char_to_file_line(match.end() - 1)
-        found.append((target, start_line, max(start_line, end_line)))
+        found.append((target, start_line, max(start_line, end_line), "wikilink"))
 
     return found
 
@@ -2316,23 +2358,10 @@ def _extract_references(
         if not page.body or not page.title:
             continue
         source_dir = _page_dir(page.path)
-        for dest, line_start, line_end in _scan_body_links(page.body, page.body_start_line):
-            # Try Markdown-link resolution first (path-aware), then wikilink
-            # resolution (title/alias only). A bare ``[[Target]]`` has no path
-            # so it is resolved as a wikilink; a ``[label](path.md)`` is
-            # resolved as a Markdown link.
-            if dest and (":" in dest or dest.startswith("/") or dest.startswith(".")):
-                target_page, reason = _resolve_link_target(
-                    dest, by_title, by_alias, by_path, source_dir
-                )
-            else:
-                # Could be a wikilink target or a bare Markdown destination.
-                target_page, reason = _resolve_link_target(
-                    dest, by_title, by_alias, by_path, source_dir
-                )
-                if reason == "broken":
-                    # Fall back to wikilink-style title/alias resolution.
-                    target_page, reason = _resolve_wikilink_target(dest, by_title, by_alias)
+        for dest, line_start, line_end, kind in _scan_body_links(page.body, page.body_start_line):
+            target_page, reason = _resolve_scanned_link(
+                dest, kind, by_title, by_alias, by_path, source_dir
+            )
 
             if target_page is not None:
                 if target_page.title == page.title:

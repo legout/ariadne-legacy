@@ -719,7 +719,7 @@ def _export_okf_profile(
                 continue
             if not resolved.lower().endswith(".md"):
                 continue
-            if resolved in known_paths:
+            if unquote(resolved) in known_paths:
                 continue
             broken_map[page.path] = broken_map.get(page.path, 0) + 1
 

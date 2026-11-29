@@ -897,3 +897,28 @@ def test_legacy_pages_without_entity_id_fall_back_to_titles():
             )
         ]
     }
+
+
+def test_wikilink_title_with_colon_is_not_a_uri_scheme():
+    source = _page("Alpha", body="[[Runbook: On-call]]\n")
+    runbook = _page("Runbook: On-call", path="runbook-on-call.md")
+    kb = _kb([source, runbook])
+
+    assert [r.target_title for r in kb.extracted_references("Alpha")] == ["Runbook: On-call"]
+
+
+def test_percent_encoded_file_destination_wins_over_title_lookup():
+    source = _page("Alpha", path="guides/a.md", body="[e](event%20count.md)\n")
+    local = _page("Local Count", path="guides/event count.md")
+    titled = _page("Event Count", path="elsewhere/other.md")
+    kb = _kb([source, local, titled])
+
+    assert [r.target_title for r in kb.extracted_references("Alpha")] == ["Local Count"]
+
+
+def test_trailing_slash_destination_is_a_directory_not_a_page():
+    source = _page("Alpha", path="computations/x.md", body="[m](../metrics/a.md/)\n")
+    target = _page("A", path="metrics/a.md")
+    kb = _kb([source, target])
+
+    assert kb.extracted_references("Alpha") == []

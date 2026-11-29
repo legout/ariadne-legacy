@@ -3090,10 +3090,10 @@ def test_rename_move_preserves_exact_references_and_alias_disposition(tmp_path, 
     out = capsys.readouterr().out
     assert code == 0, out
     moved = (kb / "reference" / "hydraulic-press.md").read_text(encoding="utf-8")
-    assert "[the blank](concepts/b.md)" in moved
+    assert "[the blank](/concepts/b.md)" in moved
     assert "[the blank](b.md)" not in moved
     guide = (kb / "concepts" / "press-guide.md").read_text(encoding="utf-8")
-    assert "[the press](reference/hydraulic-press.md)" in guide
+    assert "[the press](/reference/hydraulic-press.md)" in guide
     assert "[the press](concepts/hydraulic-press.md)" not in guide
     assert not (kb / "concepts" / "hydraulic-press.md").exists()
     _commit(repo)
@@ -3310,7 +3310,7 @@ def test_move_preserves_resolver_precedence_and_reference_fragments(tmp_path):
     moved = (kb / "reference/a.md").read_text()
     assert "[canonical](b.md#overview)" in moved
     assert "[alias](c.md#overview)" in moved
-    assert "[path detail](concepts/d.md#overview)" in moved
+    assert "[path detail](/concepts/d.md#overview)" in moved
     _commit(repo)
     assert (
         main(
@@ -3366,3 +3366,42 @@ def test_passthrough_ingest_incomplete_rollback_is_bounded(tmp_path, capsys, mon
     assert len(backups) == 1 and backups[0].is_dir()
     assert str(backups[0]) in captured.err
     assert "retained" in captured.err and "Traceback" not in captured.err
+
+
+def test_title_only_rename_leaves_encoded_path_link_and_repairs_wikilink(tmp_path, capsys):
+    """#232: a title-only rename never rewrites an unchanged path link; a wikilink
+    whose title contains a colon is still repaired; a moved source keeps its link."""
+    pages = {
+        "concepts/x.md": _entity_page(
+            "Source X",
+            "entity:source-x",
+            ["press"],
+            body_sections=(
+                "## Overview\n\n[m](../reference/event%20count.md#top) [[Runbook: On-call]]\n"
+            ),
+        ),
+        "reference/event count.md": _entity_page("Event Count", "entity:event-count", ["material"]),
+        "concepts/runbook.md": _entity_page("Runbook: On-call", "entity:runbook", ["material"]),
+    }
+    repo = _init_repo(tmp_path)
+    kb = _write_kb(repo, control=CONTROL_V2_TWO_CATEGORIES, pages=pages)
+    _commit(repo)
+
+    code = main(["rename-page", str(kb), "Runbook: On-call", "--to", "Oncall", "--clear-aliases"])
+    assert code == 0, capsys.readouterr().out
+    text = (kb / "concepts" / "x.md").read_text(encoding="utf-8")
+    assert "[[Oncall]]" in text
+    assert "[m](../reference/event%20count.md#top)" in text
+    _commit(repo)
+
+    code = main(["rename-page", str(kb), "Source X", "--to", "Source Y", "--clear-aliases"])
+    assert code == 0, capsys.readouterr().out
+    assert "[m](../reference/event%20count.md#top)" in (kb / "concepts" / "x.md").read_text(
+        encoding="utf-8"
+    )
+    _commit(repo)
+
+    code = main(["rename-page", str(kb), "Source Y", "--category", "reference"])
+    assert code == 0, capsys.readouterr().out
+    moved = (kb / "reference" / "x.md").read_text(encoding="utf-8")
+    assert "[m](/reference/event%20count.md#top)" in moved

@@ -209,6 +209,20 @@ def test_load_rejects_wrong_extractor_version(tmp_path):
     assert state.extractor_version == EXTRACTOR_VERSION
 
 
+def test_graph_derived_under_previous_extractor_version_is_stale(tmp_path):
+    root = tmp_path / "kb"
+    root.mkdir()
+    kb = _linked_kb(root)
+    index_dir = tmp_path / "idx"
+    kb.materialize_graph(index_dir)
+    artifact = index_dir / GRAPH_ARTIFACT_FILENAME
+    payload = msgpack.unpackb(artifact.read_bytes(), raw=False, strict_map_key=False)
+    payload["extractor_version"] = "1"  # the resolver before #232
+    artifact.write_bytes(_packb(payload, use_bin_type=True))
+
+    assert kb.graph_health(index_dir).graph_fresh is False
+
+
 def test_deserialize_rejects_wrong_graph_version(tmp_path):
     root = tmp_path / "kb"
     root.mkdir()
