@@ -2023,8 +2023,13 @@ def _repair_body_links_for_merge(
         # Wikilinks always rewrite to the surviving title; Markdown links use
         # the resolution-derived destination. Only the scanned destination span
         # changes, so a code-span copy or a shared prefix is never touched.
-        new = title_target if link_kind == "wikilink" else rel
-        edits.append((link.dest_start, link.dest_end, new))
+        if link_kind == "wikilink":
+            edits.append((link.dest_start, link.dest_end, title_target))
+        else:
+            # Replace only the path: the retained ?query/#fragment may hold a
+            # nested wikilink that is its own edit and must not be consumed.
+            end = link.dest_end - len(suffix)
+            edits.append((link.dest_start, end, rel[: len(rel) - len(suffix)]))
         changed = True
     return _apply_span_edits(markdown, edits), changed, ambiguous
 
@@ -2426,7 +2431,9 @@ def _pin_outbound_path_targets(
         target_path = "/" + quote(target.path) + (suffix.group() if suffix else "")
         if target_path == dest:
             continue
-        edits.append((link.dest_start, link.dest_end, target_path))
+        tail = len(suffix.group()) if suffix else 0  # keep the suffix out of the edit span
+        end = link.dest_end - tail
+        edits.append((link.dest_start, end, target_path[: len(target_path) - tail]))
     return _apply_span_edits(markdown, edits)
 
 

@@ -3067,6 +3067,7 @@ def test_rename_move_preserves_exact_references_and_alias_disposition(tmp_path, 
                 "[the blank](b.md).\n"
             ),
         ).replace("tags:\n", "aliases: [press machine]\ntags:\n"),
+        "concepts/beta.md": _entity_page("Beta", "entity:beta", ["material"]),
         "concepts/b.md": _entity_page("Concept Blank", "entity:concept-blank", ["material"]),
         "reference/b.md": _entity_page("Reference Blank", "entity:reference-blank", ["material"]),
         "concepts/press-guide.md": _entity_page(
@@ -3076,6 +3077,8 @@ def test_rename_move_preserves_exact_references_and_alias_disposition(tmp_path, 
             body_sections=(
                 "## Overview\n\n"
                 "The machine is documented at [the press](concepts/hydraulic-press.md).\n"
+                "Nested: [related](beta.md?topic=[[Beta]]) and "
+                "[again](beta.md?topic=[[Beta#rev(2)]]).\n"
             ),
         ),
     }
@@ -3165,6 +3168,27 @@ def test_rename_move_preserves_exact_references_and_alias_disposition(tmp_path, 
         (kb / "reference" / "hydraulic-press.md").read_text(encoding="utf-8").split("---")[1]
     )
     assert data["aliases"] == []
+    _commit(repo)
+
+    # #245: a wikilink nested in a retained ?query/#fragment is repaired too
+    # (the path edit must not swallow it).
+    code = main(
+        [
+            "rename-page",
+            str(kb),
+            "Beta",
+            "--to",
+            "Gamma",
+            "--category",
+            "reference",
+            "--clear-aliases",
+        ]
+    )
+    assert code == 0, capsys.readouterr().out
+    guide = (kb / "concepts" / "press-guide.md").read_text(encoding="utf-8")
+    assert "[related](/reference/beta.md?topic=[[Gamma]])" in guide
+    assert "[again](/reference/beta.md?topic=[[Gamma#rev(2)]])" in guide
+    assert "[[Beta" not in guide
 
 
 def test_strict_manifest_error_is_bounded_cli_error(tmp_path, capsys):
