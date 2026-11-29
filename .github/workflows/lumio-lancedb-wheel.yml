@@ -2,6 +2,12 @@ name: lumio-lancedb-wheel
 
 on:
   pull_request:
+    # Docs no test reads (checked in #247); pushes to main run everything.
+    paths-ignore:
+      - "project/**"
+      - "products/*/project/**"
+      - "docs/**"
+      - "products/ariadne/docs/**"
   push:
     branches: [main]
 
