@@ -453,7 +453,7 @@ R1 refuses actual compound+move directives in the shared candidate view,
 computed before private registration and reused for manifest validation;
 ordinary compound Sources/pins remain additive. R2 uses the existing full
 link resolver's title/alias/path precedence and preserves supported fragments
-and labels in exact repairs (small private helper closure only). R3 requires
+and labels in exact repairs (small private helper closure only). **Amended (owner, 2026-11-29, #232):** for a Markdown link destination the page file the path names wins (relative to the containing page, then the Knowledge Base root); title/alias lookup is the fallback when no such file exists. Wikilinks keep title/alias resolution. The file wins the lookup, but the link is ambiguous (no edge) unless that file's Canonical Title is unique under the existing case-insensitive title matching. R3 requires
 an explicit keep/drop/replacement choice for actual title renames through a
 tri-state SDK argument and mutually exclusive CLI selectors; move-only is
 exempt, unrelated aliases survive unless explicitly replaced, and the contrary
