@@ -3284,6 +3284,9 @@ def test_move_preserves_resolver_precedence_and_reference_fragments(tmp_path):
             "[alias](c.md#overview)\n[path detail](d.md#overview)\n"
             "[title fallback](Alias%20Detail.md#overview)\n[alias fallback](b-detail.md#overview)\n"
             "[shadowed title](Path%20Detail.md#overview)\n"
+            "`[doc](Path%20Detail.md#overview)` then [visit](Path%20Detail.md#overview)\n"
+            "`[doc](d.md#overview)` then [visit](d.md#overview)\n"
+            "[one](d.md#overview) and [two](d.md#overview)\n"
             "[[Hydraulic Press#overview|details]] and [[Hydraulic Press#overview]].\n",
         ),
         "concepts/detail.md": _entity_page("b", "entity:title-target", ["material"]).replace(
@@ -3327,6 +3330,10 @@ def test_move_preserves_resolver_precedence_and_reference_fragments(tmp_path):
     assert "[alias fallback](b-detail.md#overview)" in moved
     assert "[path detail](/concepts/d.md#overview)" in moved
     assert "[shadowed title](/concepts/d.md#overview)" in moved
+    # Only the scanned link is rewritten: code examples stay byte-identical.
+    assert "`[doc](Path%20Detail.md#overview)` then [visit](/concepts/d.md#overview)" in moved
+    assert "`[doc](d.md#overview)` then [visit](/concepts/d.md#overview)" in moved
+    assert "[one](/concepts/d.md#overview) and [two](/concepts/d.md#overview)" in moved
     _commit(repo)
     assert (
         main(

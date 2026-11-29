@@ -1830,12 +1830,13 @@ def _repair_page_for_removal(
 
     # Unwrap exactly-resolved body links against the ORIGINAL body spans, so
     # repeated links on one line are each repaired exactly once.
-    from lumio_wiki.knowledge_base import _scan_body_links
+    from lumio_wiki.knowledge_base import _scan_body_link_spans
 
     source_dir = str(PurePosixPath(source_path).parent) if "/" in source_path else ""
-    body_lines = body.splitlines(keepends=True)
+    edits: list[tuple[int, int, str]] = []
     ambiguous: list[str] = []
-    for dest, line_start, line_end, link_kind in _scan_body_links(body, body_start_line):
+    for link in _scan_body_link_spans(body, body_start_line):
+        dest, line_start, _line_end, link_kind = link[:4]
         kind = _classify_retired_link(dest, pages, source_dir, retired_title, link_kind)
         if kind is None:
             continue
@@ -1845,28 +1846,17 @@ def _repair_page_for_removal(
                 f"page and another page; leaving it unresolved"
             )
             continue
-        lo = max(line_start - body_start_line, 0)
-        hi = min(line_end - body_start_line, len(body_lines) - 1)
-        # Delimiter-bounded patterns (like the Entity Merge repair) so a shared
-        # prefix is never rewritten by accident; group 1 carries the readable
-        # label/alias, and the ``!`` lookbehind keeps images untouched. The
-        # Markdown pattern also matches the optional ``"title"`` tail the
-        # scanner excludes from ``dest``.
-        escaped = re.escape(dest)
-        patterns = (
-            re.compile(r"\[\[" + escaped + r"\]\]"),
-            re.compile(r"\[\[" + escaped + r"\|([^\]]*)\]\]"),
-            re.compile(r"(?<!\!)\[([^\]]*)\]\(" + escaped + r"(?:\s+\"[^\"]*\")?\)"),
-        )
-        for index in range(lo, hi + 1):
-            line = body_lines[index]
-            for pattern in patterns:
-                if pattern.search(line):
-                    replacement = dest if pattern.groups == 0 else lambda m: m.group(1)
-                    body_lines[index] = pattern.sub(replacement, line, count=1)
-                    changed = True
-                    break
-    body = "".join(body_lines)
+        # Unwrap exactly the scanned link (readable label/alias; images and
+        # the optional ``"title"`` tail are covered by the scanner's span).
+        text = body[link.start : link.end]
+        if link_kind == "wikilink":
+            _, _, alias = text[2:-2].partition("|")
+            replacement = alias if "|" in text else dest
+        else:
+            replacement = text[1 : text.index("](")]
+        edits.append((link.start, link.end, replacement))
+        changed = True
+    body = _apply_span_edits(body, edits)
 
     if not changed:
         return markdown, False, ambiguous
@@ -1966,6 +1956,13 @@ def _classify_retired_link(
     return how
 
 
+def _apply_span_edits(text: str, edits: list[tuple[int, int, str]]) -> str:
+    """Apply ``(start, end, replacement)`` edits from the scanner's exact character spans."""
+    for start, end, new in sorted(edits, reverse=True):
+        text = text[:start] + new + text[end:]
+    return text
+
+
 def _repair_body_links_for_merge(
     markdown: str,
     source_path: str,
@@ -1987,16 +1984,17 @@ def _repair_body_links_for_merge(
     guessed, reported verbatim, and blocks staging. Returns
     ``(rewritten_markdown, changed, ambiguous)``.
     """
-    from lumio_wiki.knowledge_base import _scan_body_links
+    from lumio_wiki.knowledge_base import _scan_body_link_spans
 
     source_dir = str(PurePosixPath(source_path).parent) if "/" in source_path else ""
-    body_lines = markdown.splitlines(keepends=True)
+    edits: list[tuple[int, int, str]] = []
     ambiguous: list[str] = []
     changed = False
     # Split once: repairs shift no characters on their own line, so scan the
     # ORIGINAL body and apply one exact substring replacement per scanned link.
     retired_path = next((p.path for p in pages if p.title == retired_title), None)
-    for dest, line_start, line_end, link_kind in _scan_body_links(markdown, body_start_line):
+    for link in _scan_body_link_spans(markdown, body_start_line):
+        dest, line_start, _line_end, link_kind = link[:4]
         kind = _classify_retired_link(dest, pages, source_dir, retired_title, link_kind)
         if kind is None:
             continue
@@ -2016,26 +2014,13 @@ def _repair_body_links_for_merge(
         title_target = surviving_title + suffix
         # Path links become a KB-rooted, percent-encoded path (valid from any source page).
         rel = ("/" + quote(surviving_path) if kind == "path" else surviving_title) + suffix
-        lo = max(line_start - body_start_line, 0)
-        hi = min(line_end - body_start_line, len(body_lines) - 1)
         # Wikilinks always rewrite to the surviving title; Markdown links use
-        # the resolution-derived destination. Delimiter-bounded patterns so a
-        # shared prefix (``[[beta`` inside ``[[beta2]]``) is never rewritten
-        # by accident.
-        replacements = (
-            (f"[[{dest}]]", f"[[{title_target}]]"),
-            (f"[[{dest}|", f"[[{title_target}|"),
-            (f"]({dest})", f"]({rel})"),
-            (f"]({dest} ", f"]({rel} "),
-        )
-        for index in range(lo, hi + 1):
-            line = body_lines[index]
-            for old, new in replacements:
-                if old in line:
-                    body_lines[index] = line.replace(old, new, 1)
-                    changed = True
-                    break
-    return "".join(body_lines), changed, ambiguous
+        # the resolution-derived destination. Only the scanned destination span
+        # changes, so a code-span copy or a shared prefix is never touched.
+        new = title_target if link_kind == "wikilink" else rel
+        edits.append((link.dest_start, link.dest_end, new))
+        changed = True
+    return _apply_span_edits(markdown, edits), changed, ambiguous
 
 
 class MutationCandidate(msgspec.Struct, frozen=True):
@@ -2413,13 +2398,14 @@ def _pin_outbound_path_targets(
     resolve to a different target from ``new_path``'s directory (a shadowing
     file), and ambiguous or escaping destinations are never guessed.
     """
-    from lumio_wiki.knowledge_base import _resolve_link_match, _scan_body_links
+    from lumio_wiki.knowledge_base import _resolve_link_match, _scan_body_link_spans
 
     by_title, by_alias, by_path = _link_target_maps(pages)
     source_dir = str(PurePosixPath(source_path).parent) if "/" in source_path else ""
     new_dir = str(PurePosixPath(new_path).parent) if "/" in new_path else ""
-    lines = markdown.splitlines(keepends=True)
-    for dest, line_start, line_end, link_kind in _scan_body_links(markdown, 1):
+    edits: list[tuple[int, int, str]] = []
+    for link in _scan_body_link_spans(markdown, 1):
+        dest, _line_start, _line_end, link_kind = link[:4]
         if link_kind == "wikilink":
             continue
         target, reason, how = _resolve_link_match(dest, by_title, by_alias, by_path, source_dir)
@@ -2427,26 +2413,15 @@ def _pin_outbound_path_targets(
             continue
         if how != "path":
             # A title/alias winner is kept unless a file in the new directory would win.
-            after, _reason, _how = _resolve_link_match(
-                dest, by_title, by_alias, by_path, new_dir
-            )
+            after, _reason, _how = _resolve_link_match(dest, by_title, by_alias, by_path, new_dir)
             if after is target:
                 continue
         suffix = re.search(r"[?#].*", dest)
         target_path = "/" + quote(target.path) + (suffix.group() if suffix else "")
         if target_path == dest:
             continue
-        lo = max(line_start - 1, 0)
-        hi = max(min(line_end, len(lines)), lo)
-        for index in range(lo, hi):
-            line = lines[index]
-            for old, new in (
-                (f"]({dest})", f"]({target_path})"),
-                (f"]({dest} ", f"]({target_path} "),
-            ):
-                if old in line:
-                    lines[index] = line.replace(old, new, 1)
-    return "".join(lines)
+        edits.append((link.dest_start, link.dest_end, target_path))
+    return _apply_span_edits(markdown, edits)
 
 
 def assemble_page_rename_candidate(
