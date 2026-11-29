@@ -1534,13 +1534,17 @@ def test_generated_computation_links_are_file_relative_identity_matched_and_audi
 
 def test_generated_link_slot_leaves_authored_related_pages_prose_alone(tmp_path):
     """Issue #219: an authored paragraph opening with ``Related pages: `` above
-    the generated line is preserved byte for byte; one generated line remains."""
+    the generated line, and a note plus an extra blank line between that line
+    and the SQL fence, are preserved byte for byte; the one generated line is
+    found wherever it stands, refreshed in place, and removed when empty."""
     from ariadne import context
 
     root = _link_fixture(tmp_path)
     page = context.finalize_native_candidate(root)[0][0]["content"]
     note = "Related pages: see the operating manual for exceptions.\n\n"
+    owner = "\nSee owner notes.\n\n"  # an extra blank line, then a note, before the fence
     authored = page.replace("Related pages: [metric", note + "Related pages: [metric", 1)
+    authored = authored.replace("\n\n```sql", "\n\n" + owner + "```sql", 1)
     comp = root / "knowledge" / "computations" / "m--d-2en.md"
     comp.parent.mkdir(parents=True)
     comp.write_text(authored, encoding="utf-8")
@@ -1550,6 +1554,18 @@ def test_generated_link_slot_leaves_authored_related_pages_prose_alone(tmp_path)
     assert spec["content"] == authored.replace("a%20b.md", "c.md")
     assert spec["content"].count(note) == 1
     assert spec["content"].count("Related pages: [metric") == 1
+    assert spec["content"].count(owner) == 1
+    # an empty link set removes the stale generated line, nothing else
+    comp.write_text(spec["content"], encoding="utf-8")
+    (root / "knowledge" / "metrics" / "c.md").unlink()
+    for table in (root / "knowledge" / "tables").iterdir():
+        table.unlink()
+    (spec,) = context.finalize_native_candidate(root)[0]
+    generated = (
+        "Related pages: [metric page](../metrics/a%20b.md),"
+        " [table page: events.events](../tables/events.md)\n\n"
+    )
+    assert spec["content"] == authored.replace(generated, "", 1)
 
 
 def test_generated_links_reach_only_targets_of_the_pages_own_visibility(tmp_path):

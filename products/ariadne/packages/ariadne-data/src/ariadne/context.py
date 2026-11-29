@@ -472,16 +472,20 @@ def _page_links(
     return "Related pages: " + ", ".join(links) + "\n\n" if links else ""
 
 
-# the generated slot is the link line directly before the sanctioned SQL fence
-_LINKS_RE = re.compile(r"^Related pages: [^\n]*\n\n(?=```sql\n)", re.MULTILINE)
+# the generated line, recognised by its shape wherever it stands: only
+# ``_page_links`` items (generated labels, file-relative targets), then a blank line
+_LINK_ITEM = r"\[(?:metric page|table page: [^\]\n]*)\]\(\.\./[^)\s]*\)"
+_LINKS_RE = re.compile(rf"^Related pages: {_LINK_ITEM}(?:, {_LINK_ITEM})*\n\n", re.MULTILINE)
 
 
 def _relink(text: str, links: str) -> str:
-    """``text`` with its generated link line replaced by ``links`` (inserted
-    before the SQL fence when absent). Only that line changes: navigation is not
+    """``text`` with its generated link line replaced in place by ``links``
+    (removed when empty; inserted before the SQL fence when absent; any second
+    generated line dropped). Only that line changes: navigation is not
     executable evidence, so an unchanged link set leaves the bytes identical."""
     if _LINKS_RE.search(text):
-        return _LINKS_RE.sub(lambda _m: links, text, count=1)  # authored prose stays
+        first = iter([links])
+        return _LINKS_RE.sub(lambda _m: next(first, ""), text)  # authored prose stays
     fence = text.find("```sql\n")
     return text if fence < 0 or not links else text[:fence] + links + text[fence:]
 
