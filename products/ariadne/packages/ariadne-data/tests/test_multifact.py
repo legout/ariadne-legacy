@@ -496,8 +496,37 @@ def test_duplicate_metric_names_fail_rather_than_overwrite(tmp_path):
     staging = _staging(
         tmp_path / "st", {"orders.yml": ORDERS_SOURCE_YML, "orders_copy.yml": ORDERS_SOURCE_YML}
     )
-    with pytest.raises(GraphError, match="duplicate model 'orders'"):
+    with pytest.raises(GraphError, match="duplicate model 'orders'") as error:
         load_graph(staging / "semantic_layer")
+    assert "orders.yml" in str(error.value) and "orders_copy.yml" in str(error.value)
+    assert "rename" in str(error.value)
+
+
+@pytest.mark.parametrize(
+    "first,second",
+    [
+        # a full identity differing only by ASCII case
+        (("sales", "orders", "total"), ("SALES", "Orders", "Total")),
+        # the same folded identity with the `::` in a different place
+        (("Sales", "EU::Orders", "Total"), ("Sales::eu", "Orders", "total")),
+    ],
+)
+def test_case_insensitive_project_rejects_folded_identity_clash(tmp_path, first, second):
+    # #212: one project namespace up to ASCII case, refused before indexing,
+    # naming both declarations
+    def model(model, dataset, metric):
+        def change(doc):
+            doc["name"] = model
+            orders = _dataset(doc, "orders")
+            orders["name"] = dataset
+            orders["metrics"] = [{"name": metric, "expression": {"sql": "SUM(amount)"}}]
+
+        return _edit(ORDERS_SOURCE_YML, change)
+
+    staging = _staging(tmp_path, {"a.yml": model(*first), "b.yml": model(*second)})
+    with pytest.raises(GraphError, match="duplicate") as error:
+        load_graph(staging / "semantic_layer")
+    assert "a.yml" in str(error.value) and "b.yml" in str(error.value)
 
 
 def test_legacy_envelope_and_unknown_ariadne_key_are_refused(tmp_path):
@@ -646,6 +675,46 @@ def test_case_insensitive_field_namespace_rejects_collision(tmp_path, kind):
     model = _edit(DOMAIN_YML, change)
     with pytest.raises(GraphError):
         load_graph(_staging(tmp_path, {"sales.yml": model}) / "semantic_layer")
+
+
+@pytest.mark.parametrize(
+    "names,ok",
+    [
+        (["Amount", "AMOUNT"], False),
+        # owner 2026-11-29: only ASCII A-Z fold, as in DuckDB
+        (["Straße", "strasse"], True),
+        (["Äpfel", "äpfel"], True),
+    ],
+)
+def test_case_insensitive_namespace_folds_ascii_only(tmp_path, names, ok):
+    def change(doc):
+        _dataset(doc, "orders")["fields"] += [
+            {"name": n, "expression": {"sql": "amount"}} for n in names
+        ]
+
+    staging = _staging(tmp_path, {"sales.yml": _edit(DOMAIN_YML, change)})
+    if ok:
+        assert set(names) <= set(load_graph(staging / "semantic_layer").datasets["orders"].fields)
+    else:
+        with pytest.raises(GraphError, match="duplicate"):
+            load_graph(staging / "semantic_layer")
+
+
+@pytest.mark.parametrize(
+    "ref,ok", [("straße", True), ("STRAßE", True), ("STRASSE", False), ("strasse", False)]
+)
+def test_case_insensitive_lookup_folds_ascii_only(tmp_path, ref, ok):
+    def change(doc):
+        orders = _dataset(doc, "orders")
+        orders["fields"].append({"name": "Straße", "expression": {"sql": "amount"}})
+        orders["metrics"][0]["expression"]["sql"] = f"SUM({ref})"
+
+    staging = _staging(tmp_path, {"sales.yml": _edit(DOMAIN_YML, change)})
+    if ok:
+        load_graph(staging / "semantic_layer")
+    else:
+        with pytest.raises(GraphError, match="not a declared field"):
+            load_graph(staging / "semantic_layer")
 
 
 def test_case_insensitive_metric_lookup_preserves_declared_identity(tmp_path):
@@ -1527,6 +1596,79 @@ def test_f5_base_and_same_fact_derived_metric_both_return(tmp_path):
     # each metric alone keeps its own single-output shape
     alone = plan_query(graph, {"metrics": ["double_total"]}, con)
     assert con.execute(alone.sql).fetchall() == [(1400.0,)]
+
+    # #212: a quoted AGG target is exact and keeps its quoting (dataset `Select`
+    # is a keyword); a differently cased quoted name refuses
+    def quoted(sql: str, name: str):
+        def change(doc):
+            _dataset(doc, "orders")["name"] = "Select"
+            doc["relationships"][0]["to"] = "Select"
+            for member in _ariadne(doc)["conformed_dimensions"][0]["members"]:
+                member["dataset"] = member["dataset"].replace("orders", "Select")
+            doc["metrics"][0]["expression"]["sql"] = sql
+
+        staged = _staging(tmp_path / name, {"sales.yml": _edit(DERIVED_YML, change)})
+        return load_graph(staged / "semantic_layer")
+
+    exact = quoted('AGG("Select".orders_total) * 2', "exact")
+    plan = plan_query(exact, {"metrics": ["double_total"]}, con)
+    assert con.execute(plan.sql).fetchall() == [(1400.0,)]
+    with pytest.raises(GraphError, match="does not name a dataset-scoped metric"):
+        quoted('AGG("select".orders_total) * 2', "folded")
+
+
+def test_dataset_metric_quoted_source_column_keeps_its_identifier(tmp_path):
+    # SUM(source."TRUE") sums the column named TRUE (7), never the literal TRUE (1)
+    registry = tmp_path / "ariadne.yaml"
+    con = sqlite3.connect(tmp_path / "t.db")
+    con.executescript('CREATE TABLE t (id INTEGER, "TRUE" INTEGER); INSERT INTO t VALUES (1, 7);')
+    con.close()
+    registry.write_text("sources:\n  - name: demo\n    type: sqlite\n    path: t.db\n")
+
+    def change(doc):
+        orders = _dataset(doc, "orders")
+        orders["source"] = "demo.main.t"
+        orders["primary_key"] = ["order_id"]
+        orders["fields"] = [{"name": "order_id", "expression": {"sql": "id"}}]
+        orders["metrics"] = [{"name": "t", "expression": {"sql": 'SUM(source."TRUE")'}}]
+
+    staging = _staging(tmp_path / "st", {"o.yml": _edit(ORDERS_SOURCE_YML, change)})
+    graph = load_graph(staging / "semantic_layer")
+    duck = _duck_connection(registry)
+    assert duck.execute(plan_query(graph, {"metrics": ["t"]}, duck).sql).fetchall() == [(7,)]
+
+
+def test_field_naming_a_passthrough_siblings_source_column_is_not_a_chain(tmp_path):
+    # `Amount: "amount"` passes source column amount through; `Net: amount * 2` reads
+    # that source column (orders 100 + 200 + 400 = 700, doubled 1400), not a field
+    registry = build_source_fixture(tmp_path / "src")
+
+    def change(doc, net):
+        orders = _dataset(doc, "orders")
+        orders["fields"] = [f for f in orders["fields"] if f["name"] != "amount"] + [
+            {"name": "Amount", "expression": {"sql": '"amount"'}},
+            {"name": "Net", "expression": {"sql": net}},
+        ]
+        orders["metrics"][0]["expression"]["sql"] = "SUM(Net)"
+
+    staging = _staging(
+        tmp_path / "ok", {"o.yml": _edit(ORDERS_SOURCE_YML, lambda d: change(d, "amount * 2"))}
+    )
+    graph = load_graph(staging / "semantic_layer")
+    con = _duck_connection(registry)
+    plan = plan_query(graph, {"metrics": ["orders_total"]}, con)
+    assert con.execute(plan.sql).fetchall() == [(1400.0,)]
+
+    # a reference to a computed sibling stays a refused field chain (spec 0039 §5.3.1)
+    def chain(doc):
+        change(doc, "amount * 2")
+        _dataset(doc, "orders")["fields"].append(
+            {"name": "Gross", "expression": {"sql": "net + 1"}}
+        )
+
+    bad = _staging(tmp_path / "bad", {"o.yml": _edit(ORDERS_SOURCE_YML, chain)})
+    with pytest.raises(GraphError, match="references field 'net'"):
+        load_graph(bad / "semantic_layer")
 
 
 # --- Task 3 (issue #28): scoped filters, parameters, segments, detail -------

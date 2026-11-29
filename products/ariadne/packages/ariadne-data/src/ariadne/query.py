@@ -665,11 +665,7 @@ class _QueryRuntimeSession(_DiscoverySession):
             except ValueError as exc:
                 # the planner's exact unknown/ambiguous-metric refusal contract,
                 # kept ahead of the live operations the SDK preflight must precede
-                matches = sorted(
-                    identity
-                    for identity, meta in self._metrics.items()
-                    if "::" not in name and name in (meta["short"], meta["key"])
-                )
+                _, matches = self._metric_candidates(name)
                 code = "ambiguous_metric" if matches else "unknown_metric"
                 message = str(exc) if matches else f"unknown metric(s) {[name]}"
                 raise PlannerError(

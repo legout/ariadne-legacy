@@ -269,18 +269,28 @@ class ParsedModel:
     conformed: tuple[Any, ...] = field(default_factory=tuple)
 
 
+_ASCII_FOLD = str.maketrans("ABCDEFGHIJKLMNOPQRSTUVWXYZ", "abcdefghijklmnopqrstuvwxyz")
+
+
+def fold(name: str) -> str:
+    """The comparison key of an unquoted name: ASCII ``A``-``Z`` fold to
+    ``a``-``z``, every other character compares exactly, as DuckDB does
+    (owner decision 2026-11-29, ADR-0028, #212)."""
+    return name.translate(_ASCII_FOLD)
+
+
 def resolve_name(name: str, declared: Any, *, quoted: bool = False) -> str | None:
     """The declared spelling ``name`` refers to, or ``None`` (ADR-0028, #212).
 
-    An unquoted (regular) identifier resolves case-insensitively (``str.casefold``);
-    a quoted one only to the identically spelled name. Case-only collisions are
-    refused at load, so at most one declared name folds to ``name``."""
+    An unquoted (regular) identifier resolves ASCII-case-insensitively
+    (:func:`fold`); a quoted one only to the identically spelled name. Folded
+    collisions are refused at load, so at most one declared name folds to ``name``."""
     if name in declared:
         return name
     if quoted:
         return None
-    key = name.casefold()
-    return next((item for item in declared if item.casefold() == key), None)
+    key = fold(name)
+    return next((item for item in declared if fold(item) == key), None)
 
 
 def _identifier(node: Any, part: str) -> tuple[str, bool]:
@@ -296,11 +306,11 @@ def _names_unique(items: list, label: str, where: str) -> None:
     collide (ADR-0028, #212)."""
     seen: dict[str, str] = {}
     for item in items:
-        first = seen.get(item.casefold())
+        first = seen.get(fold(item))
         if first is not None:
             same = "" if first == item else f" (same name as '{first}' up to case)"
             raise OssieError(f"{where}: duplicate {label} '{item}'{same}")
-        seen[item.casefold()] = item
+        seen[fold(item)] = item
 
 
 def _lower_field(entry: dict, siblings: dict[str, tuple[str, Any]], where: str) -> ParsedField:
@@ -318,9 +328,12 @@ def _lower_field(entry: dict, siblings: dict[str, tuple[str, Any]], where: str) 
         sibling = resolve_name(ref, siblings, quoted=quoted)
         if sibling is None or sibling == name:
             continue
-        other_sql, _ = siblings[sibling]
-        if resolve_name(ref, [other_sql.strip()], quoted=quoted):
-            continue  # passthrough field: the name IS the source column
+        other = parse_sql(siblings[sibling][0], f"{where} field '{sibling}'")
+        if isinstance(other, exp.Column) and not other.table:
+            # passthrough sibling (``Amount: "amount"``): ``ref`` names the same
+            # source column, never a computed field (spec 0039 §5.3.1)
+            if resolve_name(ref, [other.name], quoted=quoted):
+                continue
         raise OssieError(
             f"{where} field '{name}': references field '{column.name}'; a field expression "
             "may reference source columns only (Ossie 0.3 name resolution) — write the "
@@ -371,7 +384,8 @@ def _lower_dataset_metric(
         declared = resolve_name(ref, field_trees, quoted=quoted)
         if column.table:
             if _is_source(column) and not source_is_field:
-                replacement = exp.column(column.name)
+                # drop only the qualifier: the column identifier keeps its quoting
+                replacement = exp.Column(this=column.args["this"].copy())
             else:
                 raise OssieError(
                     f"{context}: reference '{column.table}.{column.name}' — a dataset-scoped "
@@ -432,8 +446,14 @@ def _lower_model_metric(
                 raise OssieError(
                     f"{context}: AGG({key}) does not name a dataset-scoped metric of this model"
                 )
-            # store the declared spelling so the compilers match keys exactly
-            call.set("this", exp.column(declared, table=home))
+            # store the declared spelling (quoting kept) so the compilers match keys exactly
+            call.set(
+                "this",
+                exp.column(
+                    exp.to_identifier(declared, quoted=name_quoted),
+                    table=exp.to_identifier(home, quoted=table_quoted),
+                ),
+            )
             key = f"{home}.{declared}"
             if key not in deps:
                 deps.append(key)
@@ -683,6 +703,49 @@ def ai_guidance(model: ParsedModel, key: str) -> dict:
     if fields:
         out["fields"] = fields
     return out
+
+
+def check_project(models: list[tuple[str, ParsedModel]]) -> None:
+    """One project namespace over ``(file, model)`` pairs: model names, dataset
+    names and full metric identities are unique up to ASCII case (:func:`fold`;
+    ADR-0028, #212). A clash names both declarations."""
+    seen: dict[tuple[str, str], tuple[str, str]] = {}
+
+    def claim(kind: str, name: str, where: str) -> None:
+        first = seen.setdefault((kind, fold(name)), (name, where))
+        if first[1] != where or first[0] != name:
+            same = "" if first[0] == name else f" (the same name as '{first[0]}' up to case)"
+            raise OssieError(
+                f"duplicate {kind} '{name}' in {where}{same}; already declared as "
+                f"'{first[0]}' in {first[1]} — rename one of them"
+            )
+
+    for file, model in models:
+        claim("model", model.name, file)
+        for dataset in model.datasets:
+            claim("dataset", dataset, f"{file} model '{model.name}'")
+        for key in model.metrics:
+            claim("metric identity", metric_identity(model.name, key), f"{file}")
+
+
+def resolve_metric_name(
+    name: str, metrics: dict[str, tuple[str, str]]
+) -> tuple[str | None, list[str]]:
+    """``(identity, candidates)`` of a requested metric name over
+    ``{identity: (short, key)}`` (spec 0039 §6.4): a full identity resolves to
+    its declared spelling, a bare name to the one metric whose short name or
+    dataset-qualified key it names (unquoted, so ASCII-case-insensitive;
+    ADR-0028, #212). ``identity`` is ``None`` when unknown (no candidates) or
+    ambiguous (the matching identities)."""
+    identity = resolve_name(name, metrics)
+    if identity is not None:
+        return identity, []
+    if "::" in name:
+        return None, []
+    matches = sorted(i for i, names in metrics.items() if resolve_name(name, names) is not None)
+    if len(matches) == 1:
+        return matches[0], []
+    return None, matches
 
 
 def metric_identity(model: str, key: str) -> str:

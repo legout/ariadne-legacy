@@ -776,6 +776,12 @@ def test_source_change_postgres_variable_requires_calculation_approval(
     # an unknown filter field named like the unresolvable source keeps the planner's refusal
     code, out, err = _cli_json(cli, capsys, "query", "event_count", "--filter", "pg = 1", *base)
     assert code == 1 and json.loads(err)["error"]["code"] == "unknown_filter", err
+    # #212: query_metrics' Context preflight resolves another ASCII case like the loader,
+    # so the same request reaches the planner's refusal, not an unknown metric
+    code, out, err = _cli_json(cli, capsys, "query", "EVENT_COUNT", "--filter", "pg = 1", *base)
+    assert code == 1 and json.loads(err)["error"]["code"] == "unknown_filter", err
+    code, out, err = _cli_json(cli, capsys, "query", "EVENTS::Events.Event_Count", *base)
+    assert code == 0 and json.loads(out)["rows"] == [{"event_count": 3}], err
 
     code, out, err = _cli_json(cli, capsys, "metrics", *base)
     assert code == 0 and "pg_count" in out, err

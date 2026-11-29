@@ -288,6 +288,24 @@ def test_a_metric_owned_by_one_dataset_but_referencing_another_is_unconvertible(
     assert "owned by dataset 'orders'" in "; ".join(conv.problems["retail_sales.yml"])
 
 
+def test_converted_models_share_one_project_namespace():
+    """#212: two files that each convert cleanly but declare the same dataset (up to
+    ASCII case) are one invalid project: nothing is written, both files named."""
+    other = LEGACY_RETAIL_SALES.replace("name: retail_sales", "name: other_sales").replace(
+        "- name: orders", "- name: ORDERS"
+    )
+    conv = migrate.convert_documents(
+        {
+            "semantic_layer/models/retail_sales.yml": LEGACY_RETAIL_SALES,
+            "semantic_layer/models/other_sales.yml": other,
+        }
+    )
+    assert conv.files == {}
+    problems = "; ".join(p for ps in conv.problems.values() for p in ps)
+    assert "duplicate dataset" in problems, problems
+    assert "retail_sales.yml" in problems and "other_sales.yml" in problems, problems
+
+
 def test_a_lone_yaml_suffix_model_is_migrated_in_place(tmp_path):
     """sales.yaml is rewritten at the same path; no stray .yml appears beside it."""
     project = _legacy_project(tmp_path, LEGACY_RETAIL_SALES)

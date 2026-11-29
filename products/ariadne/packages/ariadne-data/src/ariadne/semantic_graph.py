@@ -182,24 +182,22 @@ def load_graph(semantic_dir: str | Path) -> SemanticGraph:
     raw_conformed: list[tuple[object, str]] = []
     files: list[str] = []
 
+    loaded: list[tuple[str, ossie.ParsedModel]] = []
     for path in sorted((*models_dir.glob("*.yml"), *models_dir.glob("*.yaml"))):
         files.append(f"models/{path.name}")
         try:
-            parsed = ossie.parse_model(ossie.read_document(path), path.name)
+            loaded.append((path.name, ossie.parse_model(ossie.read_document(path), path.name)))
         except ossie.OssieError as exc:
             raise GraphError(str(exc)) from exc
+    try:  # one project namespace before anything is indexed (ADR-0028, #212)
+        ossie.check_project(loaded)
+    except ossie.OssieError as exc:
+        raise GraphError(str(exc)) from exc
+    for file, parsed in loaded:
         name = parsed.name
-        if ossie.resolve_name(name, models) is not None:
-            raise GraphError(f"{path.name}: duplicate model '{name}'")
         models[name] = parsed
-        where = f"{path.name} model '{name}'"
+        where = f"{file} model '{name}'"
         for dataset in parsed.datasets.values():
-            clash = ossie.resolve_name(dataset.name, datasets)
-            if clash is not None:
-                raise GraphError(
-                    f"{where}: duplicate dataset '{dataset.name}' (already declared "
-                    f"by model '{datasets[clash].model}')"
-                )
             datasets[dataset.name] = DatasetNode(
                 name=dataset.name,
                 model=name,
@@ -636,17 +634,6 @@ def resolve_metric(graph: SemanticGraph, name: str) -> tuple[str | None, list[st
     one metric matches across the project. ``identity`` is ``None`` when the
     name is unknown (``candidates`` empty) or ambiguous (``candidates`` lists
     the matching full identities)."""
-    identity = ossie.resolve_name(name, graph.metrics)
-    if identity is not None:
-        return identity, []
-    if "::" in name:
-        return None, []
-    # #212: an unquoted name matches its declared spelling case-insensitively
-    matches = sorted(
-        identity
-        for identity, node in graph.metrics.items()
-        if ossie.resolve_name(name, (node.short, node.key)) is not None
+    return ossie.resolve_metric_name(
+        name, {identity: (node.short, node.key) for identity, node in graph.metrics.items()}
     )
-    if len(matches) == 1:
-        return matches[0], []
-    return None, matches
