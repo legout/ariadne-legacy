@@ -1958,7 +1958,13 @@ def _classify_retired_link(
 
 def _apply_span_edits(text: str, edits: list[tuple[int, int, str]]) -> str:
     """Apply ``(start, end, replacement)`` edits from the scanner's exact character spans."""
-    for start, end, new in sorted(edits, reverse=True):
+    # An edit inside an outer edit's span is consumed by it (the outer rewrite
+    # replaces that text); applying both would corrupt the outer's end offset.
+    kept: list[tuple[int, int, str]] = []
+    for edit in sorted(edits, key=lambda e: (e[0], -e[1])):
+        if not kept or edit[0] >= kept[-1][1]:
+            kept.append(edit)
+    for start, end, new in reversed(kept):
         text = text[:start] + new + text[end:]
     return text
 
@@ -2511,15 +2517,15 @@ def assemble_page_rename_candidate(
             effective.append(resolved_title)
         data["aliases"] = effective
     frontmatter = yaml.encode(data).decode("utf-8").strip()
-    renamed_markdown = f"---\n{frontmatter}\n---\n{body}"
+    # Links are scanned and edited in the BODY only: frontmatter is never rewritten here.
     if moving:
         # a moved page's path-resolved OUTBOUND links keep their pre-move
         # targets — rewritten to the resolved target's root-absolute path so
         # the new directory (even with a same-basename different Entity)
         # cannot silently misroute them. Mirrors the shared path-resolution
         # convention (source-dir-relative first, then global; never guessed).
-        renamed_markdown = _pin_outbound_path_targets(
-            renamed_markdown,
+        body = _pin_outbound_path_targets(
+            body,
             page.path,
             kb.pages,
             exclude_title=resolved_title,
@@ -2527,18 +2533,16 @@ def assemble_page_rename_candidate(
         )
     if renaming or moving:
         # Resolve own references in their original directory before the move.
-        _own_data, _own_body, own_body_start = parse_frontmatter(
-            renamed_markdown, Path(new_relative)
-        )
-        renamed_markdown, _changed, _ambiguous = _repair_body_links_for_merge(
-            renamed_markdown,
+        body, _changed, _ambiguous = _repair_body_links_for_merge(
+            body,
             page.path,
-            own_body_start,
+            body_start,
             resolved_title,
             resolved_new_title,
             new_relative,
             kb.pages,
         )
+    renamed_markdown = f"---\n{frontmatter}\n---\n{body}"
     proposed_pages: list[ProposedPage] = [
         ProposedPage(
             relative_path=new_relative,
@@ -2561,11 +2565,11 @@ def assemble_page_rename_candidate(
                 markdown = (Path(kb.root) / other.path).read_text(encoding="utf-8")
             except OSError:
                 continue
-            _other_data, _other_body, other_body_start = parse_frontmatter(
+            _other_data, other_body, other_body_start = parse_frontmatter(
                 markdown, Path(other.path)
             )
-            repaired, changed, ambiguous = _repair_body_links_for_merge(
-                markdown,
+            repaired_body, changed, ambiguous = _repair_body_links_for_merge(
+                other_body,
                 other.path,
                 other_body_start,
                 resolved_title,
@@ -2574,6 +2578,7 @@ def assemble_page_rename_candidate(
                 kb.pages,
             )
             ambiguous_links.extend(ambiguous)
+            repaired = markdown[: len(markdown) - len(other_body)] + repaired_body
             if changed and repaired != markdown:
                 proposed_pages.append(
                     ProposedPage(relative_path=other.path, title=other.title, markdown=repaired)

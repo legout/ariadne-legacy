@@ -3353,6 +3353,24 @@ def test_move_preserves_resolver_precedence_and_reference_fragments(tmp_path):
     assert "[[Shop Press#overview]]" in renamed
 
 
+def test_move_edits_only_page_bodies_never_frontmatter(tmp_path):
+    """A move repairs body links; another page's folded YAML summary stays byte-identical."""
+    summary = 'summary: >-\n  See [documentation](b.md\n  "tip") now\n'
+    pages = {
+        "concepts/a.md": _entity_page("Alpha", "entity:alpha", ["material"]).replace(
+            "tags:\n", summary + "tags:\n"
+        ),
+        "concepts/b.md": _entity_page("Beta", "entity:beta", ["material"]),
+    }
+    repo = _init_repo(tmp_path)
+    kb = _write_kb(repo, control=CONTROL_V2_TWO_CATEGORIES, pages=pages)
+    _commit(repo)
+    before = (kb / "concepts/a.md").read_bytes()
+    assert main(["rename-page", str(kb), "Beta", "--category", "reference"]) == 0
+    assert (kb / "reference/b.md").exists()
+    assert (kb / "concepts/a.md").read_bytes() == before
+
+
 def test_passthrough_ingest_incomplete_rollback_is_bounded(tmp_path, capsys, monkeypatch):
     """R5: the real non-managed ingest caller discloses incomplete compensation."""
     from lumio_wiki import git_authoring
