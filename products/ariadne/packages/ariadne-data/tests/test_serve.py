@@ -514,6 +514,14 @@ def test_governed_get_metric_carries_context_with_policy_bodies(facade):
     bodies = context["policies"]  # closure order is not part of the contract
     assert any(GOTCHA_1 in body for body in bodies)  # order-status-billing body
     assert any(GOTCHA_2 in body for body in bodies)  # emea-currency-cutover body
+    # #212: another ASCII case of the unquoted identity is the same governed answer,
+    # bound to the declared identity's unchanged Context
+    folded = asyncio.run(facade.get_metric("ORDERS::Gross_Margin", ["region"]))
+    # get_metric row order is not part of the contract
+    assert sorted(folded["rows"], key=lambda row: row["region"]) == sorted(
+        result["rows"], key=lambda row: row["region"]
+    )
+    assert folded["context"] == context
 
 
 def test_governed_answer_refuses_before_sql_when_required_context_is_missing(served, monkeypatch):

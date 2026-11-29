@@ -122,9 +122,11 @@ class _DiscoverySession:
         # dimensions. Bare names resolve through ``_resolve``.
         self._metrics: dict[str, Any] = {}
         paths = sorted((*models.glob("*.yml"), *models.glob("*.yaml"))) if models.is_dir() else []
+        loaded: list[tuple[str, ossie.ParsedModel]] = []
         for path in paths:
             try:
                 parsed = ossie.parse_model(ossie.read_document(path), path.name)
+                loaded.append((path.name, parsed))
                 for key, metric in parsed.metrics.items():
                     datasets = (
                         [parsed.datasets[metric.owner]]
@@ -148,25 +150,33 @@ class _DiscoverySession:
                     raise  # QueryRuntime retains the native construction failure.
                 self._catalog_error = f"{path}: {type(exc).__name__}: {exc}"
                 break  # never return a partially read catalog as available
+        if self._catalog_error is None:
+            try:  # the loader's project namespace, graph.yml or not (ADR-0028, #212)
+                ossie.check_project(loaded)
+            except ossie.OssieError as exc:
+                if not report_read_errors:
+                    raise
+                self._metrics = {}
+                self._catalog_error = f"{models}: {type(exc).__name__}: {exc}"
         if not self._metrics and self._catalog_error is None:
             if admission_record is None:
                 raise RuntimeError(f"no governed metrics found under {models}")
             self._context_only = True  # a managed catalog-less admission serves discovery
 
+    def _metric_candidates(self, name: str) -> tuple[str | None, list[str]]:
+        """The loader's resolution (``ossie.resolve_metric_name``) over this catalog."""
+        return ossie.resolve_metric_name(
+            name, {i: (meta["short"], meta["key"]) for i, meta in self._metrics.items()}
+        )
+
     def _resolve(self, name: str) -> str:
         """The metric identity (``<model>::<key>``) a requested name resolves
-        to (spec 0039 §6.4): a full identity exactly; a short name when it is
-        unique across the project. Unknown and ambiguous names refuse; an
+        to (spec 0039 §6.4), in its declared spelling: a full identity; a short
+        name or key when it is unique across the project. Unknown and ambiguous names refuse; an
         ambiguous one lists the full identities."""
-        if name in self._metrics:
-            return name
-        matches = sorted(
-            identity
-            for identity, meta in self._metrics.items()
-            if "::" not in name and name in (meta["short"], meta["key"])
-        )
-        if len(matches) == 1:
-            return matches[0]
+        identity, matches = self._metric_candidates(name)
+        if identity is not None:
+            return identity
         if matches:
             raise ValueError(
                 f"ambiguous metric name {name!r}; use one of the full identities: "

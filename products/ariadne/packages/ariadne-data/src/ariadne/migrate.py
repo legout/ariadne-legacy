@@ -487,15 +487,21 @@ def convert_documents(files: dict[str, str]) -> Conversion:
     if conv.problems:
         conv.files = {}
         return conv
+    parsed: list[tuple[str, ossie.ParsedModel]] = []
     for model in models:
         doc = docs[model.target]
         # the converted documents must satisfy the pinned schema and the
         # strict name-resolution rules, else the conversion is incomplete
         try:
-            ossie.parse_model(ossie.validate_document(doc, Path(model.target).name), model.target)
+            target = Path(model.target).name
+            parsed.append((target, ossie.parse_model(ossie.validate_document(doc, target), target)))
         except ossie.OssieError as exc:
             conv.problem(model.file, str(exc))
         conv.files[model.target] = _dump(doc)
+    try:  # ... and share one project namespace (ADR-0028, #212)
+        ossie.check_project(parsed)
+    except ossie.OssieError as exc:
+        conv.problem("semantic_layer/models", str(exc))
     if conv.problems:
         conv.files = {}
     return conv
