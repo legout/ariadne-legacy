@@ -475,9 +475,10 @@ def _page_links(
 # the generated line is the one right after the marker comment, whatever it looks like;
 # the shape below is only used once, to adopt an unmarked page of an earlier version
 _LINKS_MARK = "<!-- ariadne:related-pages -->\n"
-_LINK_ITEM = r"\[(?:metric page|table page: .*?)\]\(\.\./[^)\s]*\)"
-_MARKED_RE = re.compile(rf"^{re.escape(_LINKS_MARK)}[^\n]*\n\n?", re.MULTILINE)
-_LEGACY_RE = re.compile(rf"^Related pages: {_LINK_ITEM}(?:, {_LINK_ITEM})*\n+\Z", re.MULTILINE)
+_LINK_ITEM = r"\[(?:metric page|table page: (?:(?!\]\().)*?)\]\(\.\./[^)\s]*\)"
+_MARKED_RE = re.compile(rf"^{re.escape(_LINKS_MARK)}[^\n]*(?:\n|\Z)", re.MULTILINE)
+_MARKED_GONE_RE = re.compile(rf"^{re.escape(_LINKS_MARK)}[^\n]*(?:\n\n?|\Z)", re.MULTILINE)
+_LEGACY_RE = re.compile(rf"^Related pages: {_LINK_ITEM}(?:, {_LINK_ITEM})*(?=\n+\Z)", re.MULTILINE)
 
 
 def _relink(text: str, links: str) -> str:
@@ -487,14 +488,21 @@ def _relink(text: str, links: str) -> str:
     marked line is inserted before the fence. Only that line changes: navigation
     is not executable evidence, so an unchanged link set leaves the bytes identical."""
     if _MARKED_RE.search(text):
-        first = iter([links])
-        return _MARKED_RE.sub(lambda _m: next(first, ""), text)  # authored prose stays
+        if not links:  # the line, and the one blank line the generator put after it
+            return _MARKED_GONE_RE.sub("", text, count=1)
+        # only marker + generated line are replaced; whatever separator follows stays
+        return _MARKED_RE.sub(
+            lambda m: links[:-1] if m.group(0).endswith("\n") else links.rstrip("\n"), text, count=1
+        )
     fence = text.find("```sql\n")
     if fence < 0:
         return text
     head = text[:fence]
     legacy = _LEGACY_RE.search(head)
-    head = head[: legacy.start()] + links if legacy else head + links
+    if legacy:  # the adopted line only; the spacing after it stays as it was
+        head = head[: legacy.start()] + links.rstrip("\n") + head[legacy.end() :]
+    else:
+        head += links
     return head + text[fence:]
 
 

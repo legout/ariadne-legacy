@@ -1606,6 +1606,28 @@ def test_generated_link_slot_leaves_authored_related_pages_prose_alone(tmp_path)
     comp.write_text(elsewhere, encoding="utf-8")
     (spec,) = context.finalize_native_candidate(root)[0]
     assert spec["content"] == elsewhere.replace("```sql", mark + gen + "```sql", 1)
+    # (e) line boundary: prose directly after the generated line (no blank line) and a
+    # slot at the very end without a final newline are kept as they stand, never doubled
+    line = "Related pages: [metric page](../metrics/a%20b.md)"
+    tight = "head\n" + mark + line + "\nprose\n```sql\n"
+    assert context._relink(tight, mark + line + "\n\n") == tight
+    tail = "head\n" + mark + line
+    assert context._relink(tail, mark + line + "\n\n") == tail
+    swapped = context._relink(tail, mark + "Related pages: X\n\n")
+    assert swapped == "head\n" + mark + "Related pages: X"
+    # (f) a pre-marker line is adopted only when the WHOLE line is the generator's list,
+    # and the blank lines after it stay; any other text on the line is authored
+    mixed = (
+        "Related pages: [table page: events.events](../tables/events.md);"
+        " compare [owner guidance](../policies/guide.md)\n\n"
+    )
+    page2 = "head\n\n" + mixed + "```sql\nselect 1\n```\n"
+    inserted = page2.replace("```sql", mark + line + "\n\n```sql", 1)
+    assert context._relink(page2, mark + line + "\n\n") == inserted
+    spaced = "head\n\n" + line + "\n\n\n```sql\nselect 1\n```\n"
+    assert context._relink(spaced, mark + "Related pages: X\n\n") == (
+        "head\n\n" + mark + "Related pages: X\n\n\n```sql\nselect 1\n```\n"
+    )
 
 
 def test_generated_links_reach_only_targets_of_the_pages_own_visibility(tmp_path):
