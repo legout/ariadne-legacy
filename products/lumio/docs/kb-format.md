@@ -212,8 +212,10 @@ Knowledge Base root is rejected and never read; normalisation is lexical only.
 A target naming an existing page file always reaches that file, even when
 another page's title or alias equals the target; title/alias lookup is only the
 fallback when no such file exists. A target ending in `/` names a directory and
-never a page. Wikilinks `[[Title]]` keep title/alias resolution. If the named file's
-Canonical Title is shared with another page, the link is ambiguous: no edge.
+never a page. Wikilinks `[[Title]]` keep title/alias resolution. The file wins
+the lookup, but the link is ambiguous (no edge) unless the named file's Canonical
+Title is unique under the Knowledge Base's case-insensitive title matching, so a
+file titled `Beta` beside a page titled `BETA` is ambiguous.
 
 ## Knowledge Base Control File (v2)
 
