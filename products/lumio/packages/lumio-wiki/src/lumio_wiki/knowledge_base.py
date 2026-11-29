@@ -2258,7 +2258,25 @@ def _resolve_scanned_link(
     return _resolve_link_match(dest, by_title, by_alias, by_path, source_dir)
 
 
+class _BodyLink(NamedTuple):
+    """One scanned link: text, file lines, kind, and exact character spans in ``body``."""
+
+    dest: str
+    line_start: int
+    line_end: int
+    kind: str
+    start: int  # whole link, ``body[start:end]``
+    end: int
+    dest_start: int  # destination / wikilink target, ``body[dest_start:dest_end]``
+    dest_end: int
+
+
 def _scan_body_links(body: str, body_start_line: int) -> list[tuple[str, int, int, str]]:
+    """Return ``(destination_or_target, line_start, line_end, kind)`` per link."""
+    return [link[:4] for link in _scan_body_link_spans(body, body_start_line)]
+
+
+def _scan_body_link_spans(body: str, body_start_line: int) -> list[_BodyLink]:
     """Return ``(destination_or_target, line_start, line_end, kind)`` per link.
 
     ``kind`` is ``"markdown"`` or ``"wikilink"``.
@@ -2318,7 +2336,7 @@ def _scan_body_links(body: str, body_start_line: int) -> list[tuple[str, int, in
         body_line = bisect.bisect_right(line_starts, pos)
         return body_start_line + body_line - 1
 
-    found: list[tuple[str, int, int, str]] = []
+    found: list[_BodyLink] = []
 
     for match in _MARKDOWN_LINK_RE.finditer(body):
         if in_code_span(match.start()):
@@ -2326,7 +2344,18 @@ def _scan_body_links(body: str, body_start_line: int) -> list[tuple[str, int, in
         dest = match.group("dest")
         start_line = char_to_file_line(match.start())
         end_line = char_to_file_line(match.end() - 1)
-        found.append((dest, start_line, max(start_line, end_line), "markdown"))
+        found.append(
+            _BodyLink(
+                dest,
+                start_line,
+                max(start_line, end_line),
+                "markdown",
+                match.start(),
+                match.end(),
+                match.start("dest"),
+                match.end("dest"),
+            )
+        )
 
     for match in _WIKILINK_RE.finditer(body):
         if in_code_span(match.start()):
@@ -2334,7 +2363,18 @@ def _scan_body_links(body: str, body_start_line: int) -> list[tuple[str, int, in
         target = match.group("target")
         start_line = char_to_file_line(match.start())
         end_line = char_to_file_line(match.end() - 1)
-        found.append((target, start_line, max(start_line, end_line), "wikilink"))
+        found.append(
+            _BodyLink(
+                target,
+                start_line,
+                max(start_line, end_line),
+                "wikilink",
+                match.start(),
+                match.end(),
+                match.start("target"),
+                match.end("target"),
+            )
+        )
 
     return found
 

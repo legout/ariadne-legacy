@@ -3284,6 +3284,9 @@ def test_move_preserves_resolver_precedence_and_reference_fragments(tmp_path):
             "[alias](c.md#overview)\n[path detail](d.md#overview)\n"
             "[title fallback](Alias%20Detail.md#overview)\n[alias fallback](b-detail.md#overview)\n"
             "[shadowed title](Path%20Detail.md#overview)\n"
+            "`[doc](Path%20Detail.md#overview)` then [visit](Path%20Detail.md#overview)\n"
+            "`[doc](d.md#overview)` then [visit](d.md#overview)\n"
+            "[one](d.md#overview) and [two](d.md#overview)\n"
             "[[Hydraulic Press#overview|details]] and [[Hydraulic Press#overview]].\n",
         ),
         "concepts/detail.md": _entity_page("b", "entity:title-target", ["material"]).replace(
@@ -3327,6 +3330,10 @@ def test_move_preserves_resolver_precedence_and_reference_fragments(tmp_path):
     assert "[alias fallback](b-detail.md#overview)" in moved
     assert "[path detail](/concepts/d.md#overview)" in moved
     assert "[shadowed title](/concepts/d.md#overview)" in moved
+    # Only the scanned link is rewritten: code examples stay byte-identical.
+    assert "`[doc](Path%20Detail.md#overview)` then [visit](/concepts/d.md#overview)" in moved
+    assert "`[doc](d.md#overview)` then [visit](/concepts/d.md#overview)" in moved
+    assert "[one](/concepts/d.md#overview) and [two](/concepts/d.md#overview)" in moved
     _commit(repo)
     assert (
         main(
@@ -3344,6 +3351,24 @@ def test_move_preserves_resolver_precedence_and_reference_fragments(tmp_path):
     renamed = (kb / "reference/a.md").read_text()
     assert "[[Shop Press#overview|details]]" in renamed
     assert "[[Shop Press#overview]]" in renamed
+
+
+def test_move_edits_only_page_bodies_never_frontmatter(tmp_path):
+    """A move repairs body links; another page's folded YAML summary stays byte-identical."""
+    summary = 'summary: >-\n  See [documentation](b.md\n  "tip") now\n'
+    pages = {
+        "concepts/a.md": _entity_page("Alpha", "entity:alpha", ["material"]).replace(
+            "tags:\n", summary + "tags:\n"
+        ),
+        "concepts/b.md": _entity_page("Beta", "entity:beta", ["material"]),
+    }
+    repo = _init_repo(tmp_path)
+    kb = _write_kb(repo, control=CONTROL_V2_TWO_CATEGORIES, pages=pages)
+    _commit(repo)
+    before = (kb / "concepts/a.md").read_bytes()
+    assert main(["rename-page", str(kb), "Beta", "--category", "reference"]) == 0
+    assert (kb / "reference/b.md").exists()
+    assert (kb / "concepts/a.md").read_bytes() == before
 
 
 def test_passthrough_ingest_incomplete_rollback_is_bounded(tmp_path, capsys, monkeypatch):
