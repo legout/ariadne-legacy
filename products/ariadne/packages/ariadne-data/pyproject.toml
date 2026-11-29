@@ -48,6 +48,7 @@ documents = [
 dev = [
     "pytest>=8.0",
     "ruff>=0.6",
+    "pytest-xdist>=3.8.0",
     "mcp==2.2.0",  # dev gains the mcp extra so the test suite covers the adapter
     "liteparse>=2.4.0",
     "markitdown[docx]>=0.1.6",

@@ -84,6 +84,7 @@ dev = [
     { name = "markitdown", extra = ["docx"] },
     { name = "mcp" },
     { name = "pytest" },
+    { name = "pytest-xdist" },
     { name = "ruff" },
 ]
 documents = [
@@ -117,6 +118,7 @@ requires-dist = [
     { name = "openai", specifier = ">=1.40" },
     { name = "openpyxl", marker = "extra == 'spreadsheets'", specifier = ">=3.1,<4" },
     { name = "pytest", marker = "extra == 'dev'", specifier = ">=8.0" },
+    { name = "pytest-xdist", marker = "extra == 'dev'", specifier = ">=3.8.0" },
     { name = "pyyaml", specifier = ">=6.0" },
     { name = "ruff", marker = "extra == 'dev'", specifier = ">=0.6" },
     { name = "sqlglot", specifier = ">=25.0" },

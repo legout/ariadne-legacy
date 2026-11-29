@@ -96,7 +96,7 @@ jobs:
           "import duckdb; duckdb.sql('INSTALL httpfs')"
       - name: Core native test selection (pair-installed, member config)
         run: |
-          /tmp/core-pair/bin/python -m pytest -q \
+          /tmp/core-pair/bin/python -m pytest -q -n 4 \
             --ignore=tests/test_s3_lakehouse.py \
             --ignore=tests/test_s3_storage_access.py \
             "$GITHUB_WORKSPACE/integration/tests/lumio_metric_mvp.py" \
