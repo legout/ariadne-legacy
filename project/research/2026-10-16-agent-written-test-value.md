@@ -64,3 +64,4 @@ No test inventory, deletion percentage, runtime saving or repository-specific fa
 - **S2 — Proxy metrics depend on setting:** [Do Coverage and Mutation Scores of LLM-Generated Test Suites Correlate with Their Effectiveness? (Replicability Study)](https://arxiv.org/abs/2607.22880v1), submitted 2026-07-24; abstract inspected.
 - **S3 — Practical, targeted generated tests:** [Meta: LLMs Are the Key to Mutation Testing and Better Compliance](https://engineering.fb.com/2025/09/30/security/llms-are-the-key-to-mutation-testing-and-better-compliance/), 2025-09-30; relevant design/trial passages inspected.
 - **S4 — Deterministic outcome grading and brittle paths:** [Anthropic: Demystifying evals for AI agents](https://www.anthropic.com/engineering/demystifying-evals-for-ai-agents), especially “Evaluating coding agents” and “Step 5: Design graders thoughtfully”; relevant passages inspected.
+<!-- probe -->
