@@ -2859,6 +2859,8 @@ def _p3_import_sources(
             continue
         source_id = str(item["id"]) if _p3_present(item.get("id")) else ""
         url = _p3_import_path(rel, "sources", resource.strip(), inventory, fallback, diagnostics)
+        if url is None:
+            continue  # leaves the bundle root: the whole entry is dropped (warned)
         sources.append(
             Source(
                 id=source_id,
