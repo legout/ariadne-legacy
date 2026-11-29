@@ -1281,7 +1281,7 @@ def test_published_pages_form_a_discovery_graph_through_markdown_links(tmp_path,
 
     project = complete_bundle_project(tmp_path)
     api = AuthoringProject(project)
-    link = "\nGoverned by [All events count](policies/all-events-count.md).\n"
+    link = "\nGoverned by [All events count](../policies/all-events-count.md).\n"
     metric = NATIVE_METRIC_PAGE + link
     review = _validated_ready(api, project, [{"path": NATIVE_METRIC_REL, "content": metric}])
     assert admit(project, review) == 0
@@ -1289,7 +1289,7 @@ def test_published_pages_form_a_discovery_graph_through_markdown_links(tmp_path,
 
     snapshot = open_knowledge_base(PublishedFilesystemLocation(project.parent / "published"))
     computation = next(p for p in snapshot.pages if "computations/" in str(p.path))
-    assert "(metrics/event-count.md)" in computation.body
+    assert "(../metrics/event-count.md)" in computation.body
     related = snapshot.related_pages("event_count", scope="discovery", direction="both")
     assert "All events count" in related
     assert any("sanctioned SQL" in title for title in related)

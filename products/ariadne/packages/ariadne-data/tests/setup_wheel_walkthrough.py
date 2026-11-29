@@ -284,9 +284,9 @@ def main():
                     "event_count",
                     "references/event-rule.md",
                     "Count all events.",
-                    "\nGoverned by [Event rule](references/event-rule.md) and "
-                    "[All events count](policies/all-events-count.md); data: "
-                    "[events](tables/events.md).\n",
+                    "\nGoverned by [Event rule](../references/event-rule.md) and "
+                    "[All events count](../policies/all-events-count.md); data: "
+                    "[events](../tables/events.md).\n",
                 ),
             },
         ]

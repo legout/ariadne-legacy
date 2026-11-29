@@ -286,13 +286,13 @@ def finalize_native_candidate(staging: Path) -> tuple[list[dict], list[str]]:
         state, refusal = _native_computation_state(raw, name, info, sanctioned)
         if refusal is not None:
             errors.append(refusal)
+        updated = raw
         if state == "stale" and sanctioned is not None:
-            specs.append(
-                {
-                    "path": f"knowledge/computations/{rel_name}",
-                    "content": _refresh_native_computation_page(raw, name, info, sanctioned),
-                }
-            )
+            updated = _refresh_native_computation_page(raw, name, info, sanctioned)
+        if state in ("stale", "current"):  # core-generated: keep its link line current
+            updated = _relink(updated, _page_links(identity, info, metric_pages, table_pages))
+        if updated != raw and sanctioned is not None:
+            specs.append({"path": f"knowledge/computations/{rel_name}", "content": updated})
     return specs, errors
 
 
@@ -391,41 +391,74 @@ def _native_computation_state(
 
 
 def _link_targets(staging: Path) -> tuple[dict[str, str], dict[str, str]]:
-    """``(metric identity -> page file, source name -> page file)`` of the
-    candidate's authored metric and table pages (``metric_ref`` / canonical
-    table ``core_ref``), the targets of a generated Computation page's links."""
+    """``(metric identity -> page path, qualified physical table -> page path)``
+    of the candidate's PUBLIC metric and table pages, found by their profile
+    anchors (``metric_ref`` / canonical table ``core_ref``) anywhere under
+    ``knowledge/``. Paths are KB-relative (``metrics/x.md``). A page not visible
+    to the generated page's audience (public) is never a target (spec 0035 §4)."""
     from lumio_wiki import (  # pyright: ignore[reportMissingImports] — SDK now mandatory
         parse_frontmatter,
     )
 
     from ariadne.sources import parse_resource
 
+    kb = staging / "knowledge"
     metrics: dict[str, str] = {}
     tables: dict[str, str] = {}
-    for sub, found in (("metrics", metrics), ("tables", tables)):
-        for page in sorted((staging / "knowledge" / sub).glob("*.md")):
-            try:
-                full, _b, _s = parse_frontmatter(page.read_text(encoding="utf-8"), page.name)
-                profile = full["ariadne_profile"]
-                if sub == "metrics":
-                    ref = profile["metric_ref"]
-                    key = f"{ref['model']}::{ref['metric']}"
-                else:
-                    ref = profile["core_ref"]
-                    key = parse_resource(ref["id"])[1][0] if ref["kind"] == "resource" else ""
-            except Exception:  # noqa: BLE001 — a page without the anchor is simply no link target
+    for page in sorted(kb.rglob("*.md")) if kb.is_dir() else []:
+        try:
+            full, _b, _s = parse_frontmatter(page.read_text(encoding="utf-8"), page)
+            if full.get("visibility") != "public":
                 continue
-            if key:
-                found.setdefault(key, f"{sub}/{page.name}")
+            profile = full["ariadne_profile"]
+            rel = page.relative_to(kb).as_posix()
+            if profile["kind"] == "metric":
+                ref = profile["metric_ref"]
+                metrics.setdefault(f"{ref['model']}::{ref['metric']}", rel)
+            elif profile["kind"] == "table" and profile["core_ref"]["kind"] == "resource":
+                source, catalog, schema, table = parse_resource(profile["core_ref"]["id"])[1]
+                # the execution catalog's qualified name (query.py
+                # _catalog_resource_map): attach <source>.<schema>.<table>,
+                # file view <source>.<table>
+                name = f"{source}.{schema}.{table}" if catalog else f"{source}.{table}"
+                tables.setdefault(name, rel)
+        except Exception:  # noqa: BLE001 — a page without the anchor is simply no link target
+            continue
     return metrics, tables
 
 
 def _page_links(identity: str, info: dict, metrics: dict[str, str], tables: dict[str, str]) -> str:
-    """The Markdown links of one generated Computation page: only to pages
-    that exist in the candidate, never a broken target."""
-    links = [f"[metric page]({metrics[identity]})"] if identity in metrics else []
-    links += [f"[table page: {s}]({tables[s]})" for s in info["dataset_sources"] if s in tables]
+    """The generated ``Related pages:`` line of one Computation page: FILE-RELATIVE
+    Markdown links (from ``knowledge/computations/``, percent-encoded) to pages
+    that exist and are public; empty when there are none."""
+    from urllib.parse import quote
+
+    from ariadne.query import _qualified_source_refs
+
+    def link(label: str, target: str) -> str:
+        return f"[{label}](../{quote(target)})"
+
+    links = [link("metric page", metrics[identity])] if identity in metrics else []
+    seen: set[str] = set()
+    for source in info["dataset_sources"]:
+        for ref in _qualified_source_refs(source):
+            if ref in tables and ref not in seen:
+                seen.add(ref)
+                links.append(link(f"table page: {ref}", tables[ref]))
     return "Related pages: " + ", ".join(links) + "\n\n" if links else ""
+
+
+_LINKS_RE = re.compile(r"^Related pages: [^\n]*\n\n", re.MULTILINE)
+
+
+def _relink(text: str, links: str) -> str:
+    """``text`` with its generated link line replaced by ``links`` (inserted
+    before the SQL fence when absent). Only that line changes: navigation is not
+    executable evidence, so an unchanged link set leaves the bytes identical."""
+    if _LINKS_RE.search(text):
+        return _LINKS_RE.sub(lambda _m: links, text, count=1)
+    fence = text.find("```sql\n")
+    return text if fence < 0 or not links else text[:fence] + links + text[fence:]
 
 
 def _refresh_native_computation_page(text: str, name: str, info: dict, sanctioned: str) -> str:

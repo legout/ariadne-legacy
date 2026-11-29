@@ -1464,6 +1464,72 @@ def test_an_over_long_computation_page_name_is_bounded_and_validates(tmp_path):
     assert page is not None and identity.encode() in page
 
 
+def _link_fixture(tmp_path, *, metric_visibility="public", metric_dir="metrics"):
+    """A model over events.events plus anchored pages: the metric, the table of
+    events.events and a NAMESAKE table of source other (all by profile anchor)."""
+    models = tmp_path / "semantic_layer" / "models"
+    models.mkdir(parents=True)
+    (models / "m.yml").write_text(
+        "version: 0.3.0.dev0\nname: m\ndatasets:\n- name: d\n  source: events.events\n"
+        "  primary_key: [id]\n  fields:\n  - name: id\n    expression:\n      sql: id\n"
+        "metrics:\n- name: n\n  expression:\n    sql: COUNT(d.id)\n",
+        encoding="utf-8",
+    )
+
+    def uri(source):
+        raw = json.dumps([source, None, "events", "events"], separators=(",", ":"))
+        return "ariadne://table/" + base64.urlsafe_b64encode(raw.encode()).decode().rstrip("=")
+
+    def page(rel, visibility, profile):
+        path = tmp_path / "knowledge" / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(
+            f"---\nvisibility: {visibility}\nariadne_profile:\n{profile}---\n# x\n",
+            encoding="utf-8",
+        )
+
+    metric_anchor = "  kind: metric\n  metric_ref:\n    model: m\n    metric: n\n"
+    page(f"{metric_dir}/a b.md", metric_visibility, metric_anchor)
+    for source in ("events", "other"):
+        page(
+            f"tables/{source}.md",
+            "public",
+            f'  kind: table\n  core_ref:\n    kind: resource\n    id: "{uri(source)}"\n',
+        )
+    return tmp_path
+
+
+def test_generated_computation_links_are_file_relative_identity_matched_and_audience_safe(tmp_path):
+    """Issue #219: the Computation page links its metric and ITS physical table
+    (never a namesake table of another source) file-relative and percent-encoded;
+    a refresh keeps the bytes of an unchanged link set and updates only the link
+    line; a target hidden from the page's audience is never linked."""
+    from ariadne import context
+
+    root = _link_fixture(tmp_path)
+    specs, errors = context.finalize_native_candidate(root)
+    assert errors == []
+    (spec,) = specs
+    page = spec["content"]
+    assert "Related pages: [metric page](../metrics/a%20b.md), " in page
+    assert "[table page: events.events](../tables/events.md)" in page
+    assert "other" not in page.split("```sql")[0].split("Related pages:")[1]
+    # unchanged model: byte-identical, no write
+    comp = root / "knowledge" / "computations" / "m--d-2en.md"
+    comp.parent.mkdir(parents=True)
+    comp.write_text(page, encoding="utf-8")
+    assert context.finalize_native_candidate(root) == ([], [])
+    # the metric page moves: only the link line changes
+    (root / "knowledge" / "metrics" / "a b.md").rename(root / "knowledge" / "metrics" / "c.md")
+    (spec,) = context.finalize_native_candidate(root)[0]
+    assert spec["content"] == page.replace("a%20b.md", "c.md")
+    # a metric hidden from the page's audience is not linked
+    hidden = _link_fixture(tmp_path / "h", metric_visibility="internal")
+    (spec,) = context.finalize_native_candidate(hidden)[0]
+    assert "metrics/" not in spec["content"]
+    assert "(../tables/events.md)" in spec["content"]
+
+
 def test_a_new_page_never_takes_a_path_an_anchored_page_holds(tmp_path):
     """A page anchored to beta::volume sits at the path alpha::volume would get:
     finalize refuses the generated write, naming both identities, and leaves it."""
