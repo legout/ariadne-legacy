@@ -2104,80 +2104,87 @@ def _resolve_link_target(
     *,
     wikilink: bool = False,
 ) -> tuple[CompiledPage | None, str]:
+    """Resolve a link destination to exactly one Compiled Page (see ``_resolve_link_match``)."""
+    page, reason, _how = _resolve_link_match(
+        dest, by_title, by_alias, by_path, source_dir, wikilink=wikilink
+    )
+    return page, reason
+
+
+def _resolve_link_match(
+    dest: str,
+    by_title: dict[str, list[CompiledPage]],
+    by_alias: dict[str, list[CompiledPage]],
+    by_path: dict[str, CompiledPage],
+    source_dir: str = "",
+    *,
+    wikilink: bool = False,
+) -> tuple[CompiledPage | None, str, str]:
     """Resolve a link destination to exactly one Compiled Page.
 
-    Returns ``(page, reason)`` where ``reason`` is ``"ok"`` on a unique match,
-    or one of ``"broken"``, ``"ambiguous"``, ``"reserved"`` describing why no
-    traversable target was produced. Canonical title is tried first, then
-    alias, then path-stem match. Exactly one match across all tried keys is
-    required; zero or more-than-one is dropped.
+    Returns ``(page, reason, how)``: ``reason`` is ``"ok"`` on a unique match,
+    else ``"broken"``, ``"ambiguous"``, ``"reserved"``, ``"external"`` or
+    ``"escaping"``; ``how`` names the lookup that won (``"path"``,
+    ``"title"``, ``"alias"``, or ``""``). A Markdown destination naming a page
+    file resolves to that file first (relative to the containing page, then the
+    Knowledge Base root; ``/``-rooted from the root only); title/alias is only
+    the fallback when no such file exists (owner, 2026-11-29, #232). Wikilink
+    targets keep title, alias, then path precedence.
     """
     # URI/scheme rules apply to Markdown destinations only, never wikilink titles.
     if not wikilink and _is_external_destination(dest):
-        return None, "external"
+        return None, "external", ""
     cleaned = _clean_destination(dest)
-    # File-relative first; a ``/``-rooted target resolves from the KB root only.
     # The root-relative string is the compatibility fallback; it may be None
     # (``../x``) without the file-relative resolution escaping.
     root_rel = _normalize_kb_path("", cleaned)
     file_rel = root_rel if cleaned.startswith("/") else _normalize_kb_path(source_dir, cleaned)
     if file_rel is None and root_rel is None:
-        return None, "escaping"
+        return None, "escaping", ""
     if cleaned.endswith("/"):
-        # A trailing slash names a directory, which is not a page.
-        return None, "broken"
+        # A trailing slash names a directory, which is never a page.
+        return None, "broken", ""
 
     basename = _destination_basename(dest)
     if basename in RESERVED_ARTIFACT_MARKERS:
-        return None, "reserved"
+        return None, "reserved", ""
 
-    # A percent-encoded destination naming an existing page FILE wins over
-    # title/alias lookup (decoding is new input; existing precedence is kept).
-    raw_path = dest.split("#", 1)[0].split("?", 1)[0].strip()
-    if (
-        not wikilink
-        and cleaned != raw_path
-        and cleaned.lower().endswith(".md")
-        and file_rel is not None
-    ):
-        file_match = by_path.get(file_rel[: -len(".md")].casefold())
-        if file_match is not None:
-            return file_match, "ok"
+    def path_match() -> CompiledPage | None:
+        for rel in dict.fromkeys((file_rel, root_rel)):
+            if rel is None:
+                continue
+            if rel.lower().endswith(".md"):
+                rel = rel[: -len(".md")]
+            page = by_path.get(rel.casefold())
+            if page is not None:
+                return page
+        return None
+
+    def path_win(page: CompiledPage) -> tuple[CompiledPage | None, str, str]:
+        # An edge names its target by Canonical Title; a shared title cannot identify it.
+        if len(by_title.get(page.title, ())) > 1:
+            return None, "ambiguous", "path"
+        return page, "ok", "path"
+
+    names_file = not wikilink and cleaned.lower().endswith(".md")
+    if names_file and (page := path_match()) is not None:
+        return path_win(page)
 
     stem = _destination_stem(dest)
+    for how, index in (("title", by_title), ("alias", by_alias)):
+        folded = stem.casefold()
+        matches = [p for key, pages in index.items() if key.casefold() == folded for p in pages]
+        if len(matches) == 1:
+            return matches[0], "ok", how
+        if len(matches) > 1:
+            return None, "ambiguous", how
 
-    # 1. Canonical title match (case-insensitive on the stem when it looks
-    #    like a title rather than a path).
-    title_matches: list[CompiledPage] = []
-    for key, pages in by_title.items():
-        if key.casefold() == stem.casefold():
-            title_matches.extend(pages)
-    if len(title_matches) == 1:
-        return title_matches[0], "ok"
-    if len(title_matches) > 1:
-        return None, "ambiguous"
-
-    # 2. Alias match.
-    alias_matches: list[CompiledPage] = []
-    for key, pages in by_alias.items():
-        if key.casefold() == stem.casefold():
-            alias_matches.extend(pages)
-    if len(alias_matches) == 1:
-        return alias_matches[0], "ok"
-    if len(alias_matches) > 1:
-        return None, "ambiguous"
-
-    # 3. Path match: the containing page's directory wins, then the KB root.
-    for rel in (file_rel, root_rel):
-        if rel is None:
-            continue
-        if rel.lower().endswith(".md"):
-            rel = rel[: -len(".md")]
-        path_match = by_path.get(rel.casefold())
-        if path_match is not None:
-            return path_match, "ok"
-
-    return None, "broken"
+    if not names_file and (page := path_match()) is not None:
+        return path_win(page)
+    if not wikilink and not (":" in dest or dest.startswith(("/", "."))):
+        # Bare destination: fall back to wikilink-style title/alias resolution.
+        return _resolve_wikilink_match(dest, by_title, by_alias)
+    return None, "broken", ""
 
 
 def _resolve_wikilink_target(
@@ -2185,34 +2192,31 @@ def _resolve_wikilink_target(
     by_title: dict[str, list[CompiledPage]],
     by_alias: dict[str, list[CompiledPage]],
 ) -> tuple[CompiledPage | None, str]:
-    """Resolve a wikilink target to exactly one Compiled Page.
+    """Resolve a wikilink target to exactly one Compiled Page."""
+    page, reason, _how = _resolve_wikilink_match(target, by_title, by_alias)
+    return page, reason
+
+
+def _resolve_wikilink_match(
+    target: str,
+    by_title: dict[str, list[CompiledPage]],
+    by_alias: dict[str, list[CompiledPage]],
+) -> tuple[CompiledPage | None, str, str]:
+    """Resolve a wikilink target; return ``(page, reason, how)``.
 
     Wikilinks target by canonical title or alias (never by file path). The
     same single-match collision rule as other Knowledge Base lookup applies.
     """
     folded = target.strip().casefold()
     if not folded:
-        return None, "broken"
-
-    title_matches: list[CompiledPage] = []
-    for key, pages in by_title.items():
-        if key.casefold() == folded:
-            title_matches.extend(pages)
-    if len(title_matches) == 1:
-        return title_matches[0], "ok"
-    if len(title_matches) > 1:
-        return None, "ambiguous"
-
-    alias_matches: list[CompiledPage] = []
-    for key, pages in by_alias.items():
-        if key.casefold() == folded:
-            alias_matches.extend(pages)
-    if len(alias_matches) == 1:
-        return alias_matches[0], "ok"
-    if len(alias_matches) > 1:
-        return None, "ambiguous"
-
-    return None, "broken"
+        return None, "broken", ""
+    for how, index in (("title", by_title), ("alias", by_alias)):
+        matches = [p for key, pages in index.items() if key.casefold() == folded for p in pages]
+        if len(matches) == 1:
+            return matches[0], "ok", how
+        if len(matches) > 1:
+            return None, "ambiguous", how
+    return None, "broken", ""
 
 
 def _resolve_scanned_link(
@@ -2222,18 +2226,14 @@ def _resolve_scanned_link(
     by_alias: dict[str, list[CompiledPage]],
     by_path: dict[str, CompiledPage],
     source_dir: str = "",
-) -> tuple[CompiledPage | None, str]:
-    """Resolve one scanned link by its syntax kind (``markdown`` or ``wikilink``)."""
+) -> tuple[CompiledPage | None, str, str]:
+    """Resolve one scanned link by its syntax kind; return ``(page, reason, how)``."""
     if kind == "wikilink":
-        page, reason = _resolve_wikilink_target(dest, by_title, by_alias)
-        if reason != "broken":
-            return page, reason
-        return _resolve_link_target(dest, by_title, by_alias, by_path, source_dir, wikilink=True)
-    page, reason = _resolve_link_target(dest, by_title, by_alias, by_path, source_dir)
-    if reason == "broken" and not (":" in dest or dest.startswith(("/", "."))):
-        # Bare destination: fall back to wikilink-style title/alias resolution.
-        page, reason = _resolve_wikilink_target(dest, by_title, by_alias)
-    return page, reason
+        match = _resolve_wikilink_match(dest, by_title, by_alias)
+        if match[1] != "broken":
+            return match
+        return _resolve_link_match(dest, by_title, by_alias, by_path, source_dir, wikilink=True)
+    return _resolve_link_match(dest, by_title, by_alias, by_path, source_dir)
 
 
 def _scan_body_links(body: str, body_start_line: int) -> list[tuple[str, int, int, str]]:
@@ -2359,7 +2359,7 @@ def _extract_references(
             continue
         source_dir = _page_dir(page.path)
         for dest, line_start, line_end, kind in _scan_body_links(page.body, page.body_start_line):
-            target_page, reason = _resolve_scanned_link(
+            target_page, reason, _how = _resolve_scanned_link(
                 dest, kind, by_title, by_alias, by_path, source_dir
             )
 

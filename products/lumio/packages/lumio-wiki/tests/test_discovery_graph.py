@@ -915,6 +915,14 @@ def test_percent_encoded_file_destination_wins_over_title_lookup():
 
     assert [r.target_title for r in kb.extracted_references("Alpha")] == ["Local Count"]
 
+    # Owner rule (2026-11-29): the named page file wins over a title even unencoded.
+    plain = _page("Source", path="concepts/source.md", body="[p](b.md)\n")
+    file_b = _page("Path B", path="concepts/b.md")
+    titled_b = _page("b", path="elsewhere/detail.md")
+    kb = _kb([plain, file_b, titled_b])
+
+    assert [r.target_title for r in kb.extracted_references("Source")] == ["Path B"]
+
 
 def test_trailing_slash_destination_is_a_directory_not_a_page():
     source = _page("Alpha", path="computations/x.md", body="[m](../metrics/a.md/)\n")
@@ -922,3 +930,10 @@ def test_trailing_slash_destination_is_a_directory_not_a_page():
     kb = _kb([source, target])
 
     assert kb.extracted_references("Alpha") == []
+
+    # Not through the bare-title fallback either.
+    collection = _page("Beta", path="b.md", body="[c](api/v1/)\n")
+    titled = _page("api/v1/", path="api-v1.md")
+    kb = _kb([collection, titled])
+
+    assert kb.extracted_references("Beta") == []

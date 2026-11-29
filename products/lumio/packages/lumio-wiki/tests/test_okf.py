@@ -85,7 +85,12 @@ def test_okf_percent_encoded_link_to_included_target_is_not_broken():
         )
 
     pages = [
-        page("X", "computations/x.md", "[m](../metrics/event%20count.md#top) [g](../gone.md)\n"),
+        page(
+            "X",
+            "computations/x.md",
+            "[m](../metrics/event%20count.md#top) [g](../gone.md)\n"
+            "[n](..%2Fmetrics/event%20count.md#top)\n",
+        ),
         page("Event Count", "metrics/event count.md"),
     ]
     for export in (export_okf_profile1, export_okf_profile2):

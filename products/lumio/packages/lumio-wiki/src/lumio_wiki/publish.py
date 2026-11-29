@@ -1936,26 +1936,28 @@ def _link_target_maps(pages):
 def _classify_retired_link(
     dest: str, pages, source_dir: str, retired_title: str, link_kind: str = "markdown"
 ) -> str | None:
-    """Classify only the shared resolver's actual target; never guess a repair."""
+    """Classify only the shared resolver's actual target; never guess a repair.
+
+    Returns the lookup that actually won (``title``/``alias``/``path``),
+    ``ambiguous``, or ``None`` when the link does not reach the retired page.
+    """
     from lumio_wiki.knowledge_base import _destination_stem, _resolve_scanned_link
 
     by_title, by_alias, by_path = _link_target_maps(pages)
-    target, reason = _resolve_scanned_link(dest, link_kind, by_title, by_alias, by_path, source_dir)
-    stem = _destination_stem(dest).casefold()
-    title_matches = [
-        page for key, matches in by_title.items() if key.casefold() == stem for page in matches
-    ]
-    alias_matches = [
-        page for key, matches in by_alias.items() if key.casefold() == stem for page in matches
-    ]
+    target, reason, how = _resolve_scanned_link(
+        dest, link_kind, by_title, by_alias, by_path, source_dir
+    )
+    if reason == "ambiguous" and how == "path":
+        # The named file's Canonical Title is shared: report only if the retired page is one.
+        return "ambiguous" if len(by_title.get(retired_title, ())) > 1 else None
     if reason == "ambiguous":
-        matches = title_matches or alias_matches
+        stem = _destination_stem(dest).casefold()
+        index = by_alias if how == "alias" else by_title
+        matches = [p for key, ms in index.items() if key.casefold() == stem for p in ms]
         return "ambiguous" if any(page.title == retired_title for page in matches) else None
     if target is None or target.title != retired_title:
         return None
-    if title_matches:
-        return "title"
-    return "alias" if alias_matches else "path"
+    return how
 
 
 def _repair_body_links_for_merge(
@@ -2404,7 +2406,7 @@ def _pin_outbound_path_targets(
     title/alias resolutions are left alone, and ambiguous or escaping
     destinations are never guessed.
     """
-    from lumio_wiki.knowledge_base import _resolve_link_target, _scan_body_links
+    from lumio_wiki.knowledge_base import _resolve_link_match, _scan_body_links
 
     by_title, by_alias, by_path = _link_target_maps(pages)
     source_dir = str(PurePosixPath(source_path).parent) if "/" in source_path else ""
@@ -2412,12 +2414,11 @@ def _pin_outbound_path_targets(
     for dest, line_start, line_end, link_kind in _scan_body_links(markdown, 1):
         if link_kind == "wikilink":
             continue
-        target, reason = _resolve_link_target(dest, by_title, by_alias, by_path, source_dir)
+        target, reason, how = _resolve_link_match(dest, by_title, by_alias, by_path, source_dir)
         if reason != "ok" or target is None or target.title == exclude_title:
             continue
         # Title/alias resolutions do not depend on the moving page's directory.
-        named_target, _reason = _resolve_link_target(dest, by_title, by_alias, {}, source_dir)
-        if named_target is not None:
+        if how != "path":
             continue
         suffix = re.search(r"[?#].*", dest)
         target_path = "/" + quote(target.path) + (suffix.group() if suffix else "")
