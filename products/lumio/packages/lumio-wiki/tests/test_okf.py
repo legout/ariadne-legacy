@@ -947,6 +947,8 @@ def test_profile3_paths_keep_their_meaning(tmp_path):
         " author: 'human:ann'}\n"
         "  - {resource: catalog}\n"
         "  - {resource: refs/absent.md}\n"
+        "  - {resource: application.properties}\n"
+        "  - {resource: 'two words.md'}\n"
         "---\n# C\n\nSee the catalog.[^catalog]\n\n[^catalog]: Catalog\n",
         encoding="utf-8",
     )
@@ -971,8 +973,12 @@ def test_profile3_paths_keep_their_meaning(tmp_path):
     assert not [d for d in result.diagnostics if d.path == "a.md" and d.kind == "sources"]
     # Owner decision 2026-11-29: a missing path-like resource of a <=0.2 bundle warns.
     absent = [d for d in result.diagnostics if d.path == "c.md" and d.kind == "sources"]
-    assert len(absent) == 1 and "refs/absent.md" in absent[0].message
-    assert absent[0].severity == "warning"
+    # #254: no length cap on the extension; a value with whitespace is never a path.
+    assert len(absent) == 2 and {d.severity for d in absent} == {"warning"}
+    assert sorted(d.message.split("'")[1] for d in absent) == [
+        "application.properties",
+        "refs/absent.md",
+    ]
     assert len([d for d in result.diagnostics if d.path == "d.md" and d.kind == "sources"]) == 1
 
     kb_dir = tmp_path / "kb"
@@ -982,21 +988,25 @@ def test_profile3_paths_keep_their_meaning(tmp_path):
         target.write_text(page.markdown, encoding="utf-8")
     kb, _ = load_knowledge_base(kb_dir)
     sources = _frontmatter(export_okf_profile3(kb.pages).files["a.md"])[0]["sources"]
-    resources = {s["id"]: s["resource"] for s in sources}
+    resources = {s["id"]: s["resource"] for s in sources if "id" in s}
     assert resources["p"] == "literal%2520name.md"
     assert resources["q"] == "all queries in BigQuery project X"
     # A value that is not a bundle file is text: kept verbatim, also without id/title.
     assert resources["w"] == "sales_*"
     assert "all tables in project Y" in [s["resource"] for s in sources]
+    # #254: an originally id-less source never shows the id Lumio generated.
+    assert [s for s in sources if s["resource"] == "all tables in project Y"] == [
+        {"title": "", "resource": "all tables in project Y"}
+    ]
     page_c = next(p for p in kb.pages if p.path == "c.md")
-    # Three bundle sources plus the import provenance source, all distinct.
-    assert len({s.id for s in page_c.sources}) == len(page_c.sources) == 4
+    # Five bundle sources plus the import provenance source, all distinct.
+    assert len({s.id for s in page_c.sources}) == len(page_c.sources) == 6
     # The body citation [^catalog] matches only the explicit source.
     assert [s.url for s in page_c.sources if s.id == "catalog"] == ["https://example.org/c"]
     exported = export_okf_profile3(kb.pages)
     assert not [d for d in exported.diagnostics if d.path == "c.md" and d.kind == "sources"]
     sources = _frontmatter(exported.files["c.md"])[0]["sources"]
-    assert [s for s in sources if s["id"] == "catalog"] == [
+    assert [s for s in sources if s.get("id") == "catalog"] == [
         {
             "id": "catalog",
             "title": "Catalog",
@@ -1004,17 +1014,56 @@ def test_profile3_paths_keep_their_meaning(tmp_path):
             "author": "human:ann",
         }
     ]
-    bundle_sources = [s for s in sources if not s["id"].startswith("okf-profile3:")]
+    bundle_sources = [s for s in sources if not s.get("id", "").startswith("okf-profile3:")]
     assert sorted(s["resource"] for s in bundle_sources) == [
+        "application.properties",
         "catalog",
         "https://example.org/c",
         "refs/absent.md",
+        "two words.md",
+    ]
+    assert [s["resource"] for s in bundle_sources if "id" not in s] == [
+        "catalog",
+        "refs/absent.md",
+        "application.properties",
+        "two words.md",
     ]
     sources = _frontmatter(exported.files["d.md"])[0]["sources"]
-    sources = [s for s in sources if not s["id"].startswith("okf-profile3:")]
+    sources = [s for s in sources if not s.get("id", "").startswith("okf-profile3:")]
     assert [s["resource"] for s in sources] == ["dup", "dup"]
-    assert len({s["id"] for s in sources}) == 2
+    assert all("id" not in s and "generated_id" not in s for s in sources)
     assert all("x-note" not in s for s in sources)
+    assert "generated_id" not in exported.files["c.md"]
+
+    # #254: the allocation of generated ids does not depend on the bundle order, an
+    # explicit id that reads catalog#2 is never taken, and a bundle cannot set the key.
+    def allocation(name, descriptors):
+        sub = tmp_path / name
+        sub.mkdir()
+        (sub / "index.md").write_text('---\nokf_version: "0.2"\n---\n', encoding="utf-8")
+        entries = "".join(f"  - {{resource: '{text}'}}\n" for text in descriptors)
+        (sub / "e.md").write_text(
+            "---\ntype: reference\ntitle: E\ntags: [ops]\nsources:\n"
+            "  - {id: catalog, title: T, resource: 'https://example.org/e',"
+            " generated_id: true}\n" + entries + "---\n# E\n",
+            encoding="utf-8",
+        )
+        page = import_okf_profile3(sub).proposed_pages[0]
+        records = _frontmatter(page.markdown)[0]["okf_exchange"]["frontmatter"]["sources"]
+        return {r["resource"]: r["id"] for r in records if "resource" in r}, page
+
+    forward, page_e = allocation("order1", ["catalog", "catalog#2"])
+    assert forward == allocation("order2", ["catalog#2", "catalog"])[0]
+    assert len(set(forward.values())) == 2 and "catalog" not in forward.values()
+    kb_e = tmp_path / "kb_e"
+    kb_e.mkdir()
+    (kb_e / "e.md").write_text(page_e.markdown, encoding="utf-8")
+    kb, _ = load_knowledge_base(kb_e)
+    sources = _frontmatter(export_okf_profile3(kb.pages).files["e.md"])[0]["sources"]
+    assert [s for s in sources if s.get("id") == "catalog"] == [
+        {"id": "catalog", "title": "T", "resource": "https://example.org/e"}
+    ]
+    assert sorted(s["resource"] for s in sources if "id" not in s) == ["catalog", "catalog#2"]
 
     # Lumio's own id-only Source exports its id as the scope and survives a round trip.
     from lumio_wiki.records import CompiledPage, Source

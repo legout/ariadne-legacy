@@ -870,7 +870,7 @@ _P3_ATX_HEADING_RE = re.compile(r"^ {0,3}(#{1,6})(?:[ \t]+(.*?))?(?:[ \t]+#+)?[ 
 _P3_FENCE_RE = re.compile(r"^ {0,3}(`{3,}|~{3,})(.*)$")
 _P3_URI_SCHEME_RE = re.compile(r"^[A-Za-z][A-Za-z0-9+.-]*:")
 # A value ending in a file extension looks like a path (owner decision 2026-11-29).
-_P3_FILE_EXTENSION_RE = re.compile(r"\.[A-Za-z][A-Za-z0-9]{0,7}$")
+_P3_FILE_EXTENSION_RE = re.compile(r"\.[A-Za-z][A-Za-z0-9]*$")
 _P3_DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 _P3_TIMESTAMP_RE = re.compile(
     r"^\d{4}-\d{2}-\d{2}[Tt ]\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:[Zz]|[+-]\d{2}:\d{2})$"
@@ -1374,8 +1374,12 @@ def _render_compiled_page_profile3(
                 source_resource = descriptor
             if not source_resource:
                 continue
-            lines.append(f"  - id: {_yaml_scalar(source.id)}")
-            lines.append(f"    title: {_yaml_scalar(source.title)}")
+            # A source Lumio gave its id at import is re-exported without one.
+            if entry.get("generated_id") is True:
+                lines.append(f"  - title: {_yaml_scalar(source.title)}")
+            else:
+                lines.append(f"  - id: {_yaml_scalar(source.id)}")
+                lines.append(f"    title: {_yaml_scalar(source.title)}")
             lines.append(f"    resource: {_yaml_scalar(source_resource)}")
             extras = _p3_extras(entry, _P3_SOURCE_MAPPED_KEYS)
             author = extras.get("author")
@@ -2939,7 +2943,8 @@ _P3_SERIALIZER_PAGE_KEYS = frozenset(
     }
 )
 # Source-entry keys mapped onto the canonical Source; the rest is retained.
-_P3_SOURCE_MAPPED_KEYS = frozenset({"id", "title", "resource", "url"})
+# ``generated_id`` is Lumio bookkeeping: a bundle cannot set it and export never writes it.
+_P3_SOURCE_MAPPED_KEYS = frozenset({"id", "title", "resource", "url", "generated_id"})
 # x-lumio-profile keys the serializer writes; other nested keys are retained data.
 _P3_EXTENSION_OWNED_KEYS = frozenset(
     {
@@ -3070,7 +3075,19 @@ def _p3_import_sources(
         and not _p3_present(item.get("id"))
         and isinstance(item.get("resource"), str)
     ]
-    taken = set(ids)
+    # Generated ids are allocated per distinct text in sorted order, so which
+    # descriptor gets which id never depends on the order of the bundle.
+    pool: dict[str, list[str]] = {}
+    reserved = set(ids)
+    for text in sorted(set(bare)):
+        pool[text] = []
+        for _ in range(bare.count(text)):
+            candidate, n = text, 1
+            while candidate in reserved:
+                n += 1
+                candidate = f"{text}#{n}"
+            reserved.add(candidate)
+            pool[text].append(candidate)
     warned: set[str] = set()
     for item in _p3_singleton_list(value):
         if not isinstance(item, dict):
@@ -3113,7 +3130,12 @@ def _p3_import_sources(
                         "OKF v0.3 does not allow; kept as given, not retargeted",
                     )
                 )
-            if fallback and ("/" in resource or _P3_FILE_EXTENSION_RE.search(resource)):
+            # Whitespace is never path-like: OKF §6 requires spaces in a path to be encoded.
+            if (
+                fallback
+                and not any(ch.isspace() for ch in resource)
+                and ("/" in resource or _P3_FILE_EXTENSION_RE.search(resource))
+            ):
                 diagnostics.append(
                     OkfImportDiagnostic(
                         path=rel,
@@ -3130,15 +3152,12 @@ def _p3_import_sources(
             if url is None:
                 continue  # leaves the bundle root: the whole entry is dropped (warned)
         ambiguous = False
+        generated = descriptor and not source_id
         if descriptor and not source_id:
             # An id-less descriptor is its own id unless the page already uses that
             # id (explicitly or derived); then the first free ``<text>#<n>``, n >= 2.
             ambiguous = bare.count(resource) > 1
-            source_id, n = resource, 1
-            while source_id in taken:
-                n += 1
-                source_id = f"{resource}#{n}"
-            taken.add(source_id)
+            source_id = pool[resource].pop(0)
         sources.append(
             Source(
                 id=source_id,
@@ -3153,11 +3172,16 @@ def _p3_import_sources(
         }
         if descriptor:
             extra["resource"] = resource
+            if generated:
+                extra["generated_id"] = True
         if not extra:
             continue
         if ambiguous:
             # The descriptor stays on its own source; other extras attach to neither.
-            extras.append({"id": source_id, "resource": extra.pop("resource")})
+            extras.append(
+                {"id": source_id, "resource": extra.pop("resource"), "generated_id": True}
+            )
+            extra.pop("generated_id", None)
         if ambiguous or not source_id or ids.count(source_id) > 1:
             if not ambiguous or resource not in warned:
                 warned.add(resource)
