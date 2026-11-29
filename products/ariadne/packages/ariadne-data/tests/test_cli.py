@@ -382,6 +382,24 @@ def test_get_metric_serializes_temporal_values_as_iso(served, tmp_path, capsys):
     assert dates and all(re.fullmatch(r"\d{4}-\d{2}-\d{2}", value) for value in dates)
 
 
+@pytest.mark.parametrize(
+    "argv", [("query", "gross_margin", "--by", "region"), ("query", "nonexistent"), ("datasets",)]
+)
+def test_read_commands_close_the_connection_they_own(served, tmp_path, monkeypatch, argv):
+    opened = []
+    real = QueryRuntime.open_project.__func__
+
+    def spy(cls, *args, **kwargs):
+        opened.append(real(cls, *args, **kwargs))
+        return opened[-1]
+
+    monkeypatch.setattr(QueryRuntime, "open_project", classmethod(spy))
+    run_cli(served, tmp_path / "staging", *argv)  # success and refusal alike
+    assert len(opened) == 1
+    with pytest.raises(Exception, match="closed"):
+        opened[0].con.execute("SELECT 1")
+
+
 def test_get_metric_unknown_metric_error_shape(served, tmp_path, capsys):
     code = run_cli(served, tmp_path / "staging", "query", "nonexistent")
     assert code == 1

@@ -378,15 +378,18 @@ def _query(args: argparse.Namespace) -> dict:
         deadline_budget=DeadlineBudget(limits["execution_seconds"]),
         discovery=discovery if discovery._managed is not None else None,
     )
-    try:  # an unresolvable name falls through to get_metric's own refusal
-        cross_fact = len(runtime._metric_datasets(runtime._resolve(args.metric))) > 1
-    except ValueError:
-        cross_fact = False
-    solo = not cross_fact
-    if filters or cross_fact:  # the planner is chosen by what the metric needs
-        request = {"metrics": [args.metric], "dimensions": args.by, "filters": filters}
-        return asyncio.run(runtime.query_metrics(request, solo=solo))
-    return asyncio.run(runtime.get_metric(args.metric, args.by or None))
+    try:
+        try:  # an unresolvable name falls through to get_metric's own refusal
+            cross_fact = len(runtime._metric_datasets(runtime._resolve(args.metric))) > 1
+        except ValueError:
+            cross_fact = False
+        solo = not cross_fact
+        if filters or cross_fact:  # the planner is chosen by what the metric needs
+            request = {"metrics": [args.metric], "dimensions": args.by, "filters": filters}
+            return asyncio.run(runtime.query_metrics(request, solo=solo))
+        return asyncio.run(runtime.get_metric(args.metric, args.by or None))
+    finally:
+        runtime.close()
 
 
 def _dispatch(args: argparse.Namespace, stdin: Any) -> int:
@@ -494,7 +497,10 @@ def _dispatch(args: argparse.Namespace, stdin: Any) -> int:
             deadline_budget=DeadlineBudget(limits["execution_seconds"]),
             discovery=discovery if discovery._managed is not None else None,
         )
-        return _emit(asyncio.run(runtime.query_detail(request)), args)
+        try:
+            return _emit(asyncio.run(runtime.query_detail(request)), args)
+        finally:
+            runtime.close()
     discovery = DiscoveryRuntime.open_project(args.project)
     if command == "metrics":
         return _emit(asyncio.run(discovery.list_metrics()), args)
@@ -505,7 +511,10 @@ def _dispatch(args: argparse.Namespace, stdin: Any) -> int:
             deadline_budget=DeadlineBudget(limits["execution_seconds"]),
             discovery=discovery if discovery._managed is not None else None,
         )
-        return _emit(asyncio.run(runtime.list_datasets()), args)
+        try:
+            return _emit(asyncio.run(runtime.list_datasets()), args)
+        finally:
+            runtime.close()
     if command == "search":
         report = asyncio.run(discovery.discover(args.text, limit=args.limit))
         if args.json:

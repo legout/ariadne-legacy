@@ -846,6 +846,9 @@ def test_query_result_limits(case, served, admitted_project, tmp_path, monkeypat
             def _metric_datasets(self, name):
                 return [object()]
 
+            def close(self):
+                pass
+
         runtime = FailingRuntime()
         monkeypatch.setattr(cli.QueryRuntime, "open_project", lambda *args, **kwargs: runtime)
         capsys.readouterr()

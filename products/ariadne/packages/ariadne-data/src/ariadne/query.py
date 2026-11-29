@@ -141,6 +141,9 @@ _IDENTIFIER_PATH_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-
 class _QueryRuntimeSession(_DiscoverySession):
     """Internal query session created by the project-bound ``QueryRuntime`` factory."""
 
+    def close(self) -> None:
+        self._execution.close()
+
     def __init__(
         self,
         semantic_dir: str | Path,
@@ -1587,7 +1590,7 @@ class DeferredQueryRuntime:
 
     def close(self) -> None:
         if self._runtime is not None:
-            self._runtime.con.close()
+            self._runtime.close()
 
 
 def _compiled(compile_: Callable[[], str]) -> tuple[str, ...]:
