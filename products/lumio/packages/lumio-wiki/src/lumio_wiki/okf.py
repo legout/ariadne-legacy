@@ -3073,14 +3073,15 @@ def _p3_import_sources(
         if isinstance(item, dict) and _p3_present(item.get("id"))
     ]
     # Id-less descriptors: one text used twice is one ambiguity case.
+    # Keyed by list position: YAML aliases make two occurrences one object.
     bare_items = [
-        item
-        for item in _p3_singleton_list(value)
+        (pos, item)
+        for pos, item in enumerate(_p3_singleton_list(value))
         if isinstance(item, dict)
         and not _p3_present(item.get("id"))
         and isinstance(item.get("resource"), str)
     ]
-    bare = [item["resource"] for item in bare_items]
+    bare = [item["resource"] for _, item in bare_items]
 
     def identity(item: dict[str, Any]) -> tuple[str, str, str]:
         # Text, then title, then the other retained fields in key order: ties between
@@ -3090,19 +3091,19 @@ def _p3_import_sources(
 
     # Generated ids are allocated in that identity order, so which source gets which
     # id never depends on the order of the bundle.
-    assigned: dict[int, str] = {}
+    assigned: dict[int, str] = {}  # list position -> id
     reserved = set(ids)
-    for item in sorted(bare_items, key=identity):
+    for pos, item in sorted(bare_items, key=lambda pi: identity(pi[1])):
         text = item["resource"]
         candidate, n = text, 1
         while candidate in reserved:
             n += 1
             candidate = f"{text}#{n}"
         reserved.add(candidate)
-        assigned[id(item)] = candidate
+        assigned[pos] = candidate
     generated_ids: list[str] = []
     warned: set[str] = set()
-    for item in _p3_singleton_list(value):
+    for pos, item in enumerate(_p3_singleton_list(value)):
         if not isinstance(item, dict):
             diagnostics.append(
                 OkfImportDiagnostic(
@@ -3170,7 +3171,7 @@ def _p3_import_sources(
             # An id-less descriptor is its own id unless the page already uses that
             # id (explicitly or derived); then the first free ``<text>#<n>``, n >= 2.
             ambiguous = bare.count(raw_resource) > 1
-            source_id = assigned[id(item)]
+            source_id = assigned[pos]
             generated_ids.append(source_id)
         sources.append(
             Source(

@@ -965,6 +965,12 @@ def test_profile3_paths_keep_their_meaning(tmp_path):
         "---\n# D\n",
         encoding="utf-8",
     )
+    # The same mapping twice through a YAML alias is two occurrences, not one source.
+    (bundle / "e.md").write_text(
+        "---\ntype: reference\ntitle: E\ntags: [ops]\nsources: [&s {resource: dup}, *s]\n"
+        "---\n# E\n",
+        encoding="utf-8",
+    )
     result = import_okf_profile3(bundle)
     by_path = {p.relative_path: _frontmatter(p.markdown)[0] for p in result.proposed_pages}
     exchange = {path: front["okf_exchange"]["frontmatter"] for path, front in by_path.items()}
@@ -989,6 +995,7 @@ def test_profile3_paths_keep_their_meaning(tmp_path):
         "refs/absent.md",
     ]
     assert len([d for d in result.diagnostics if d.path == "d.md" and d.kind == "sources"]) == 1
+    assert len([d for d in result.diagnostics if d.path == "e.md" and d.kind == "sources"]) == 1
 
     kb_dir = tmp_path / "kb"
     for page in result.proposed_pages:
@@ -1044,6 +1051,30 @@ def test_profile3_paths_keep_their_meaning(tmp_path):
     assert [s["resource"] for s in sources] == ["dup", "dup"]
     assert all("id" not in s for s in sources)
     assert all("x-note" not in s for s in sources)
+    assert "generated_id" not in exported.files["d.md"]
+    page_e = next(p for p in kb.pages if p.path == "e.md")
+    assert sorted(s.id for s in page_e.sources if not s.id.startswith("okf-profile3:")) == [
+        "dup",
+        "dup#2",
+    ]
+    assert not [d for d in exported.diagnostics if d.path == "e.md" and d.kind == "sources"]
+    sources = _frontmatter(exported.files["e.md"])[0]["sources"]
+    sources = [s for s in sources if not s.get("id", "").startswith("okf-profile3:")]
+    assert [s["resource"] for s in sources] == ["dup", "dup"]
+    assert all("id" not in s for s in sources)
+    # The id-less resources keep their bundle order in the export.
+    id_less = [s["resource"] for s in bundle_sources if "id" not in s]
+    assert id_less == [
+        "catalog",
+        "refs/absent.md",
+        "application.properties",
+        "two words.md",
+        "https://example.org/x",
+        "guide.txt",
+        "archive.7z",
+        "release-1.2",
+        " application.properties ",
+    ]
     assert "generated_source_ids" not in exported.files["c.md"]
     assert "generated_id" not in exported.files["c.md"]
 
