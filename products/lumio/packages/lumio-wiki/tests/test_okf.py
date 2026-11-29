@@ -696,6 +696,33 @@ def test_profile3_root_map_reaches_review_through_mapping_and_write(tmp_path):
     assert not [d for d in exported.diagnostics if d.kind == "exchange"]
     assert len(_frontmatter(exported.files["index.md"])[0]) - 3 == len(merged)
 
+    # Reviewed data at the depth bound (32 lists) never makes a small addition
+    # fail; typed mapping keys conflict (true is not 1) and the reviewed key stays.
+    deep = "[" * 32 + "x" + "]" * 32
+    control_path.write_text(
+        text.replace(
+            "okf_exchange: null",
+            f"okf_exchange:\n  bundle:\n    x-deep: {deep}\n    x-codes: {{true: approved}}\n",
+        ),
+        encoding="utf-8",
+    )
+    (bundle / "index.md").write_text(
+        '---\nokf_version: "0.3"\nx-color: blue\nx-codes: {1: approved}\n---\n',
+        encoding="utf-8",
+    )
+    kb, _ = load_knowledge_base(repo)
+    assert kb.control is not None and kb.control.okf_exchange is not None
+    mapping = map_external_import_categories(import_okf_profile3(bundle), kb)
+    assert not [d for d in mapping.diagnostics if d.kind == "exchange"]
+    proposed = mapping.extension_control_file
+    assert proposed is not None and proposed.okf_exchange is not None
+    merged = proposed.okf_exchange["bundle"]
+    assert merged["x-color"] == "blue"
+    assert merged["x-deep"] == kb.control.okf_exchange["bundle"]["x-deep"]
+    assert list(merged["x-codes"]) == [True] and list(merged["x-codes"])[0] is True
+    conflicts = [d.message for d in mapping.diagnostics if d.kind == "bundle"]
+    assert len(conflicts) == 1 and "'x-codes'" in conflicts[0]
+
 
 def test_profile3_import_bounds_exchange_data(tmp_path):
     import time
@@ -913,6 +940,23 @@ def test_profile3_paths_keep_their_meaning(tmp_path):
         "---\n# B\n\n[r](run.md)\n",
         encoding="utf-8",
     )
+    # An id-less descriptor never takes an id another source of the page has.
+    (bundle / "c.md").write_text(
+        "---\ntype: reference\ntitle: C\ntags: [ops]\nsources:\n"
+        "  - {id: catalog, title: Catalog, resource: 'https://example.org/c',"
+        " author: 'human:ann'}\n"
+        "  - {resource: catalog}\n"
+        "  - {resource: refs/absent.md}\n"
+        "---\n# C\n\nSee the catalog.[^catalog]\n\n[^catalog]: Catalog\n",
+        encoding="utf-8",
+    )
+    # Two id-less sources with the same descriptor: one ambiguity case.
+    (bundle / "d.md").write_text(
+        "---\ntype: reference\ntitle: D\ntags: [ops]\nsources:\n"
+        "  - {resource: dup, x-note: one}\n  - {resource: dup, x-note: two}\n"
+        "---\n# D\n",
+        encoding="utf-8",
+    )
     result = import_okf_profile3(bundle)
     by_path = {p.relative_path: _frontmatter(p.markdown)[0] for p in result.proposed_pages}
     exchange = {path: front["okf_exchange"]["frontmatter"] for path, front in by_path.items()}
@@ -925,6 +969,11 @@ def test_profile3_paths_keep_their_meaning(tmp_path):
     assert ("sub/b.md", "broken-link", "warning") in notes
     assert ("a.md", "broken-link", "warning") not in notes
     assert not [d for d in result.diagnostics if d.path == "a.md" and d.kind == "sources"]
+    # Owner decision 2026-11-29: a missing path-like resource of a <=0.2 bundle warns.
+    absent = [d for d in result.diagnostics if d.path == "c.md" and d.kind == "sources"]
+    assert len(absent) == 1 and "refs/absent.md" in absent[0].message
+    assert absent[0].severity == "warning"
+    assert len([d for d in result.diagnostics if d.path == "d.md" and d.kind == "sources"]) == 1
 
     kb_dir = tmp_path / "kb"
     for page in result.proposed_pages:
@@ -939,6 +988,33 @@ def test_profile3_paths_keep_their_meaning(tmp_path):
     # A value that is not a bundle file is text: kept verbatim, also without id/title.
     assert resources["w"] == "sales_*"
     assert "all tables in project Y" in [s["resource"] for s in sources]
+    page_c = next(p for p in kb.pages if p.path == "c.md")
+    # Three bundle sources plus the import provenance source, all distinct.
+    assert len({s.id for s in page_c.sources}) == len(page_c.sources) == 4
+    # The body citation [^catalog] matches only the explicit source.
+    assert [s.url for s in page_c.sources if s.id == "catalog"] == ["https://example.org/c"]
+    exported = export_okf_profile3(kb.pages)
+    assert not [d for d in exported.diagnostics if d.path == "c.md" and d.kind == "sources"]
+    sources = _frontmatter(exported.files["c.md"])[0]["sources"]
+    assert [s for s in sources if s["id"] == "catalog"] == [
+        {
+            "id": "catalog",
+            "title": "Catalog",
+            "resource": "https://example.org/c",
+            "author": "human:ann",
+        }
+    ]
+    bundle_sources = [s for s in sources if not s["id"].startswith("okf-profile3:")]
+    assert sorted(s["resource"] for s in bundle_sources) == [
+        "catalog",
+        "https://example.org/c",
+        "refs/absent.md",
+    ]
+    sources = _frontmatter(exported.files["d.md"])[0]["sources"]
+    sources = [s for s in sources if not s["id"].startswith("okf-profile3:")]
+    assert [s["resource"] for s in sources] == ["dup", "dup"]
+    assert len({s["id"] for s in sources}) == 2
+    assert all("x-note" not in s for s in sources)
 
     # Lumio's own id-only Source exports its id as the scope and survives a round trip.
     from lumio_wiki.records import CompiledPage, Source

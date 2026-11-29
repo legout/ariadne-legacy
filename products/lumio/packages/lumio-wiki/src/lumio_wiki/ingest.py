@@ -1070,7 +1070,14 @@ def map_external_import_categories(
                 added[key] = value
         # The merged root map is one document: what does not fit the budget is not
         # added (and reported); existing reviewed data is never dropped to make room.
-        spent = _p3_node_count(current, P3_EXCHANGE_MAX_NODES)
+        # Each existing value is counted from its own depth origin, as incoming ones are.
+        spent = 0
+        for value in current.values():
+            count = _p3_node_count(value, P3_EXCHANGE_MAX_NODES)
+            if count is None:
+                spent = P3_EXCHANGE_MAX_NODES
+                break
+            spent += count + 1  # the key itself is a node
         merged = _p3_bounded(
             added,
             lambda key: diagnostics.append(
@@ -1081,7 +1088,7 @@ def map_external_import_categories(
                     message=_p3_bound_message(key),
                 )
             ),
-            used=P3_EXCHANGE_MAX_NODES if spent is None else spent - 1,
+            used=spent,
             keep=current,
         )
         if merged.keys() != current.keys():

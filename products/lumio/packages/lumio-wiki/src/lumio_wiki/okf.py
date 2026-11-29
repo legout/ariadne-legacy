@@ -869,6 +869,8 @@ _P3_VERBATIM_KINDS = frozenset(
 _P3_ATX_HEADING_RE = re.compile(r"^ {0,3}(#{1,6})(?:[ \t]+(.*?))?(?:[ \t]+#+)?[ \t]*$")
 _P3_FENCE_RE = re.compile(r"^ {0,3}(`{3,}|~{3,})(.*)$")
 _P3_URI_SCHEME_RE = re.compile(r"^[A-Za-z][A-Za-z0-9+.-]*:")
+# A value ending in a file extension looks like a path (owner decision 2026-11-29).
+_P3_FILE_EXTENSION_RE = re.compile(r"\.[A-Za-z][A-Za-z0-9]{0,7}$")
 _P3_DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 _P3_TIMESTAMP_RE = re.compile(
     r"^\d{4}-\d{2}-\d{2}[Tt ]\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:[Zz]|[+-]\d{2}:\d{2})$"
@@ -934,8 +936,12 @@ def _p3_bounded(
 def _p3_same_value(left: Any, right: Any) -> bool:
     """Typed YAML equality: ``true`` is not ``1``, ``1`` is not ``1.0`` or ``"1"``."""
     if isinstance(left, Mapping) and isinstance(right, Mapping):
-        return left.keys() == right.keys() and all(
-            _p3_same_value(left[key], right[key]) for key in left
+        # Keys are typed too: {true: x} and {1: x} are equal to Python, not to YAML.
+        right_keys = {(type(key), key): key for key in right}
+        return len(left) == len(right) and all(
+            (type(key), key) in right_keys
+            and _p3_same_value(left[key], right[right_keys[(type(key), key)]])
+            for key in left
         )
     if isinstance(left, (list, tuple)) and isinstance(right, (list, tuple)):
         return len(left) == len(right) and all(map(_p3_same_value, left, right))
@@ -3056,6 +3062,16 @@ def _p3_import_sources(
         for item in _p3_singleton_list(value)
         if isinstance(item, dict) and _p3_present(item.get("id"))
     ]
+    # Id-less descriptors: one text used twice is one ambiguity case.
+    bare = [
+        item["resource"].strip()
+        for item in _p3_singleton_list(value)
+        if isinstance(item, dict)
+        and not _p3_present(item.get("id"))
+        and isinstance(item.get("resource"), str)
+    ]
+    taken = set(ids)
+    warned: set[str] = set()
     for item in _p3_singleton_list(value):
         if not isinstance(item, dict):
             diagnostics.append(
@@ -3097,14 +3113,32 @@ def _p3_import_sources(
                         "OKF v0.3 does not allow; kept as given, not retargeted",
                     )
                 )
-            # ADR-0034 Source row: an id-less scope descriptor is its own id.
-            source_id = source_id or resource
+            if fallback and ("/" in resource or _P3_FILE_EXTENSION_RE.search(resource)):
+                diagnostics.append(
+                    OkfImportDiagnostic(
+                        path=rel,
+                        kind="sources",
+                        severity="warning",
+                        message=f"sources path {resource!r} is found neither next to the "
+                        "page nor at the bundle root; kept as given",
+                    )
+                )
             url = None
         else:
             descriptor = False
             url = _p3_import_path(rel, "sources", resource, inventory, fallback, diagnostics)
             if url is None:
                 continue  # leaves the bundle root: the whole entry is dropped (warned)
+        ambiguous = False
+        if descriptor and not source_id:
+            # An id-less descriptor is its own id unless the page already uses that
+            # id (explicitly or derived); then the first free ``<text>#<n>``, n >= 2.
+            ambiguous = bare.count(resource) > 1
+            source_id, n = resource, 1
+            while source_id in taken:
+                n += 1
+                source_id = f"{resource}#{n}"
+            taken.add(source_id)
         sources.append(
             Source(
                 id=source_id,
@@ -3121,19 +3155,25 @@ def _p3_import_sources(
             extra["resource"] = resource
         if not extra:
             continue
-        if not source_id or ids.count(source_id) > 1:
-            diagnostics.append(
-                OkfImportDiagnostic(
-                    path=rel,
-                    kind="sources",
-                    severity="warning",
-                    message=(
-                        "source metadata cannot be attached to one entry (missing or "
-                        "duplicate id); retained unattached for review"
-                    ),
+        if ambiguous:
+            # The descriptor stays on its own source; other extras attach to neither.
+            extras.append({"id": source_id, "resource": extra.pop("resource")})
+        if ambiguous or not source_id or ids.count(source_id) > 1:
+            if not ambiguous or resource not in warned:
+                warned.add(resource)
+                diagnostics.append(
+                    OkfImportDiagnostic(
+                        path=rel,
+                        kind="sources",
+                        severity="warning",
+                        message=(
+                            "source metadata cannot be attached to one entry (missing or "
+                            "duplicate id); retained unattached for review"
+                        ),
+                    )
                 )
-            )
-            extras.append(extra)
+            if extra:
+                extras.append(extra)
             continue
         extras.append({"id": source_id, **extra})
     return sources, extras
