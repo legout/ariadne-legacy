@@ -577,7 +577,9 @@ def _iter_markdown_link_targets(text: str, *, casefold_labels: bool = False):
         if match:
             label = _label(match.group(1))
             destination = match.group(2) if match.group(2) is not None else (match.group(3) or "")
-            definitions[label] = destination.strip()
+            # CommonMark: the first definition of a label wins (Profile 3 only).
+            if not (casefold_labels and label in definitions):
+                definitions[label] = destination.strip()
         else:
             scan_lines.append(line)
     body = "\n".join(scan_lines)
@@ -867,6 +869,7 @@ _P3_VERBATIM_KINDS = frozenset(
     {"dataset", "table", "reference", "metric", "policy", "skill", "answer_example"}
 )
 _P3_ATX_HEADING_RE = re.compile(r"^ {0,3}(#{1,6})(?:[ \t]+(.*?))?(?:[ \t]+#+)?[ \t]*$")
+_P3_BAD_URI_RE = re.compile(r"[\s<>\"\\^`{|}]|%(?![0-9A-Fa-f]{2})")
 _P3_FENCE_RE = re.compile(r"^ {0,3}(`{3,}|~{3,})(.*)$")
 _P3_URI_SCHEME_RE = re.compile(r"^[A-Za-z][A-Za-z0-9+.-]*:")
 # A value ending in a file extension looks like a path (owner decision 2026-11-29).
@@ -874,7 +877,7 @@ _P3_URI_SCHEME_RE = re.compile(r"^[A-Za-z][A-Za-z0-9+.-]*:")
 _P3_FILE_EXTENSION_RE = re.compile(r"\.(?=[A-Za-z0-9]*[A-Za-z])[A-Za-z0-9]+$")
 _P3_DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 _P3_TIMESTAMP_RE = re.compile(
-    r"^\d{4}-\d{2}-\d{2}[Tt ]\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:[Zz]|[+-]\d{2}:\d{2})$"
+    r"^\d{4}-\d{2}-\d{2}[Tt ]\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:[Zz]|[+-](?:[01]\d|2[0-3]):[0-5]\d)$"
 )
 # OKF §5.3 actors: ``producer/version`` or ``scheme:id``.
 _P3_ACTOR_RE = re.compile(r"^(?:[A-Za-z][A-Za-z0-9+._-]*:\S+|[^\s/:]+/[^\s/]+)$")
@@ -1189,8 +1192,14 @@ def _p3_is_checker_resource(value: Any, source_dir: str, included: set[str]) -> 
     if not isinstance(value, str) or not value:
         return False
     if _P3_URI_SCHEME_RE.match(value):
-        parts = urlsplit(value)
-        return parts.scheme.lower() in {"http", "https"} and bool(parts.netloc)
+        if not value.isascii() or _P3_BAD_URI_RE.search(value):
+            return False
+        try:  # urlsplit, hostname and port raise on a malformed IPv6 literal or port
+            parts = urlsplit(value)
+            host, _ = parts.hostname, parts.port
+        except ValueError:
+            return False
+        return parts.scheme.lower() in {"http", "https"} and bool(host)
     return _p3_bundle_target(value, source_dir, included) is not None
 
 
@@ -1234,6 +1243,13 @@ def _p3_yaml_value(value: Any) -> str:
     return _yaml_scalar(text)
 
 
+def _p3_yaml_key(key: Any) -> str:
+    """Keep typed scalar keys (``2026`` vs ``"2026"``) distinct; other keys are quoted strings."""
+    if key is None or isinstance(key, (bool, int, float)):
+        return _p3_yaml_value(key)
+    return _yaml_scalar(str(key))
+
+
 def _p3_yaml_block(value: Any, indent: str) -> list[str]:
     """Emit a mapping or list as block YAML with every string and key double-quoted."""
     lines: list[str] = []
@@ -1241,10 +1257,10 @@ def _p3_yaml_block(value: Any, indent: str) -> list[str]:
     if isinstance(value, Mapping):
         for key, item in value.items():
             if isinstance(item, nested) and item:
-                lines.append(f"{indent}{_yaml_scalar(str(key))}:")
+                lines.append(f"{indent}{_p3_yaml_key(key)}:")
                 lines.extend(_p3_yaml_block(item, indent + "  "))
             else:
-                lines.append(f"{indent}{_yaml_scalar(str(key))}: {_p3_yaml_value(item)}")
+                lines.append(f"{indent}{_p3_yaml_key(key)}: {_p3_yaml_value(item)}")
     else:
         for item in value:
             if isinstance(item, nested) and item:

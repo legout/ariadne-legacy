@@ -171,6 +171,16 @@ def test_profile3_export_row1():
             body="\nSee [B][docs].\n\n[DOCS]: concepts/b.md\n",
         )
     )
+    pages.append(
+        CompiledPage(
+            path="e.md",
+            title="E",
+            claims=[
+                Claim(id="claim:e-b", predicate="related_to", object="entity:b", status="accepted")
+            ],
+            body="\nSee [B][DOCS].\n\n[DOCS]: concepts/b.md\n[docs]: archive.md\n",
+        )
+    )
     exported = export_okf_profile3(pages, bundle={"title": "Ops"})
     root, _ = _frontmatter(exported.files["index.md"])
     assert root["okf_version"] == "0.3"
@@ -202,6 +212,8 @@ def test_profile3_export_row1():
     assert "\n".join(c_lines[closing + 1 :]) == "# C\n"
     # A case-insensitively matched reference-style link already links B.
     assert "See also" not in exported.files["d.md"]
+    # CommonMark: the FIRST of two definitions differing only by case wins.
+    assert "See also" not in exported.files["e.md"]
 
 
 def test_profile3_export_row3_retains_verification_history():
@@ -264,15 +276,20 @@ def test_profile3_export_row3_retains_verification_history():
                     {"by": "Ann Smith", "at": "2026-06-01"},
                     {"by": "human:bo", "at": "2026-06-01T10:00"},
                     {"by": "human:cy", "at": "June 3"},
+                    {"by": "human:di", "at": "2026-06-02T10:15:00+01:60"},
+                    {"by": "human:ed", "at": "2026-06-02T10:15:00+05:30"},
                 ]
             },
         ),
     )
     exported = export_okf_profile3([mixed])
     front, _ = _frontmatter(exported.files["a.md"])
-    assert front["verified"] == [{"by": "Ann Smith", "at": "2026-06-01"}]
+    assert front["verified"] == [
+        {"by": "Ann Smith", "at": "2026-06-01"},
+        {"by": "human:ed", "at": "2026-06-02T10:15:00+05:30"},
+    ]
     assert [d.kind for d in exported.diagnostics].count("actor") == 1
-    assert [d.kind for d in exported.diagnostics].count("verified") == 2
+    assert [d.kind for d in exported.diagnostics].count("verified") == 3
 
 
 def test_profile3_export_row4_only_explicit_included_forwarding():
@@ -369,6 +386,28 @@ def test_profile3_export_row6_computation_requires_checker():
     assert exported_type({**duckdb, "attester": url}, sibling) == "computation"
     fenced_heading = "\n```md\n## Computation\n```\n\n" + fence
     assert exported_type({**duckdb, "attester": url}, fenced_heading) == "computation"
+    # Heading recognition stays ATX-only; comment-like text is no heading either.
+    comment = "\nComputation\n<!-- editorial note\n-->\n---\n\n" + fence
+    assert exported_type({**duckdb, "attester": url}, comment) == "computation"
+    inline = "\n## Computation\n\nText `<!--` here.\n\n## Notes\n\nMore `-->` text.\n\n" + fence
+    assert exported_type({**duckdb, "attester": url}, inline) == "computation"
+    # Only a valid ASCII http(s) URI is a checker; no input may abort the export.
+    valid = ("https://example.org:8443/c", "https://[::1]/c", "https://u:p@example.org/c%20x",
+             "https://xn--bcher-kva.example/c", "https://example.org./c", "https://example.org",
+             "http://localhost")  # fmt: skip
+    for good in valid:
+        assert exported_type({**duckdb, "attester": good}, "\n## Computation\n\n" + fence) == (
+            "Attested Computation"
+        ), good
+    invalid = ("https://example.org:port/check", "https://example.org/check%xy",
+               "https://[::1/check", "https://bücher.example/check")  # fmt: skip
+    for bad in invalid:
+        assert exported_type({**duckdb, "attester": bad}, "\n## Computation\n\n" + fence) == (
+            "computation"
+        ), bad
+    # A checker URL must be a valid http(s) URI; an in-bundle path to an included file still works.
+    spaced = {**duckdb, "attester": "https://data team/check"}
+    assert exported_type(spaced, "\n## Computation\n\n" + fence) == "computation"
     # Pending never attests, even with a checker and a sanctioned fence.
     pending_full = {**duckdb, "attester": url, "attestation": "pending"}
     assert exported_type(pending_full, "\n## Computation\n\n" + fence) == "computation"
@@ -1378,6 +1417,7 @@ def test_profile3_export_root_foreign_metadata_stays_typed():
     bundle = {
         "x-vendor": {"ids": ["1e3", "0o15"], "flag": "yes", "since": "2026-01-01", "rank": 7},
         "x-live": True,
+        "x-keys": {2026: 1, "2026": 2},
         "1e3": "0o15",
         "tier": "human-reviewed",
         "lifecycle": "approved",
@@ -1391,6 +1431,8 @@ def test_profile3_export_root_foreign_metadata_stays_typed():
         "rank": 7,
     }
     assert root["x-live"] is True and root["1e3"] == "0o15"
+    assert root["x-keys"] == {2026: 1, "2026": 2}
+    assert "  2026: 1" in text and '  "2026": 2' in text
     assert "tier" not in root and "lifecycle" not in root
     # YAML 1.2 core would resolve these plain scalars to numbers/booleans: they
     # must be quoted, keys included, while real numbers/booleans stay plain.
