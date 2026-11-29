@@ -298,7 +298,11 @@ staged artifacts: there is no staged route or automatic artifact import.
    `log.md` or computations pages: they are system-generated. Dataset sources
    may SELECT/join only granted registry identities — never raw file paths or
    table functions. Draft from measured evidence; ask the owner where documents
-   and distributions do not establish a rule.
+   and distributions do not establish a rule. Authored pages link what they
+   depend on with file-relative Markdown links from the page's own directory
+   (a metric page its Reference, Policies and table page, e.g.
+   `../policies/x.md`; a table links its dataset page); links are navigation,
+   not authority.
 6. **mapping hypotheses: read first, measure, then save automatically** —
    before rediscovering an identifier relationship, read what the draft already
    holds: `authoring_resolve_term` returns existing representations, mapping

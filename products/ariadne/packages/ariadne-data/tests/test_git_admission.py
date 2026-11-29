@@ -44,6 +44,8 @@ from ariadne.authoring import AuthoringProject  # noqa: E402
 from ariadne.query import QueryRuntime  # noqa: E402
 from ariadne.validate import candidate_scope_digest  # noqa: E402
 from tests.test_git_authoring import (  # noqa: E402
+    MODEL_YML,
+    NATIVE_METRIC_PAGE,
     NATIVE_METRIC_REL,
     NATIVE_POLICY_PAGE,
     NATIVE_POLICY_REL,
@@ -659,6 +661,69 @@ def test_open_project_requires_admission_and_has_no_plain_root_constructor(tmp_p
         QueryRuntime(project / "semantic_layer", project / "context_layer", None)
 
 
+def test_graphless_multi_dataset_snapshot_serves_only_one_dataset_plans(tmp_path):
+    """#208: without graph.yml the runtime serves a request only while everything it
+    needs lives in ONE dataset; a second dataset in the plan refuses not_admitted."""
+    from ariadne.planner import PlannerError
+    from ariadne.semantic_graph import load_graph
+
+    project = complete_bundle_project(tmp_path)
+    review = _validated_ready(AuthoringProject(project), project, _policy_edit("Body."))
+    assert admit(project, review) == 0
+    runtime = QueryRuntime.open_project(project)
+    models = tmp_path / "two" / "models"
+    models.mkdir(parents=True)
+    (models / "events.yml").write_text(
+        MODEL_YML.replace(
+            "    description: Count of all events\n",
+            "    description: Count of all events\n"
+            "- name: tags\n  source: events.events\n  primary_key:\n  - id\n"
+            "  fields:\n  - name: id\n    expression:\n      sql: id\n"
+            "  - name: tag\n    expression:\n      sql: label\n    dimension: {}\n"
+            "  metrics:\n  - name: tag_count\n    expression:\n      sql: COUNT(*)\n"
+            "    description: n\n"
+            "relationships:\n- name: tag_of\n  from: events\n  to: tags\n"
+            "  from_columns:\n  - id\n  to_columns:\n  - id\n"
+            "metrics:\n- name: both\n  description: cross-fact\n  expression:\n"
+            "    sql: AGG(events.event_count) + AGG(tags.tag_count)\n",
+        ),
+        encoding="utf-8",
+    )
+    # what discovery loads from a graphless snapshot of a two-dataset model
+    runtime._solo_graph = load_graph(models.parent)
+    assert runtime._graph is None
+    # the substituted metric has no published Context binding: stub only its preflight
+    real_preflight = runtime._sdk_metric_contexts
+    runtime._sdk_metric_contexts = lambda request: (
+        {} if "both" in request["metrics"] else real_preflight(request)
+    )
+
+    def refusal(request):
+        with pytest.raises(PlannerError) as refused:
+            asyncio.run(runtime.query_metrics(request, solo=True))
+        return refused.value.code
+
+    in_ab = {"field": "label", "op": "in", "value": ["a", "b"]}
+    own = {"metrics": ["event_count"], "filters": [in_ab]}
+    assert asyncio.run(runtime.query_metrics(own, solo=True))["rows"] == [{"event_count": 2}]
+    assert refusal({"metrics": ["both"]}) == "not_admitted"
+    with pytest.raises(PlannerError) as bare:  # without the keyword nothing serves graphless
+        asyncio.run(runtime.query_metrics({"metrics": ["both"]}))
+    assert bare.value.code == "not_admitted"
+    assert refusal({"metrics": ["event_count"], "dimensions": ["tag"]}) == "not_admitted"
+    related = {"metrics": ["event_count"], "filters": [{"field": "tag", "op": "=", "value": "a"}]}
+    assert refusal(related) == "not_admitted"
+    # width is decided from the metric first: a bad filter field cannot change it
+    typo = {"field": "regoin", "op": "=", "value": "NA"}
+    assert refusal({"metrics": ["both"], "filters": [typo]}) == "not_admitted"
+    assert refusal({"metrics": ["both"], "dimensions": ["nope"]}) == "not_admitted"
+    with pytest.raises(PlannerError) as single:  # one dataset: normal validation keeps its code
+        asyncio.run(
+            runtime.query_metrics({"metrics": ["event_count"], "filters": [typo]}, solo=True)
+        )
+    assert single.value.code == "unknown_filter"
+
+
 def test_managed_sources_resolve_through_operator_identity_not_snapshot_paths(
     tmp_path, monkeypatch
 ):
@@ -1270,3 +1335,31 @@ def test_post_rename_publication_failure_preserves_the_serving_admission(
     assert not (fresh / admission_module.CURRENT_REL).exists()
     with pytest.raises(ValueError, match="no valid admission"):
         QueryRuntime.open_project(fresh)
+
+
+def test_published_pages_form_a_discovery_graph_through_markdown_links(tmp_path, capsys):
+    """Issue #219: the generated Computation page links its metric page and an
+    authored metric page links its Policy, so the PUBLISHED version has Lumio
+    discovery edges and the metric's related pages include the Policy."""
+    from lumio_wiki.location import PublishedFilesystemLocation, open_knowledge_base
+
+    project = complete_bundle_project(tmp_path)
+    api = AuthoringProject(project)
+    link = "\nGoverned by [All events count](../policies/all-events-count.md).\n"
+    metric = NATIVE_METRIC_PAGE + link
+    review = _validated_ready(api, project, [{"path": NATIVE_METRIC_REL, "content": metric}])
+    assert admit(project, review) == 0
+    capsys.readouterr()
+
+    snapshot = open_knowledge_base(PublishedFilesystemLocation(project.parent / "published"))
+    computation = next(p for p in snapshot.pages if "computations/" in str(p.path))
+    assert "(../metrics/event-count.md)" in computation.body
+    related = snapshot.related_pages("event_count", scope="discovery", direction="both")
+    assert "All events count" in related
+    assert any("sanctioned SQL" in title for title in related)
+    # the edges themselves, read through Lumio's extracted references
+    def targets(title):
+        return {r.target_title for r in snapshot.extracted_references(title)}
+
+    assert "All events count" in targets("event_count")  # governing Reference
+    assert targets(computation.title) == {"event_count"}  # metric edge; no table page is published
