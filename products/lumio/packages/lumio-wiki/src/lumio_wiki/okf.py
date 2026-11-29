@@ -131,7 +131,7 @@ class OkfBrokenBodyLink(msgspec.Struct, frozen=True):
 class OkfExportDiagnostic(msgspec.Struct, frozen=True):
     """A non-blocking Profile 3 export note: a value kept out of standard OKF fields.
 
-    ``kind`` names the field family (``generated``, ``verified``, ``actor``);
+    ``kind`` names the field family (``generated``, ``verified``, ``actor``, ``license``);
     the message never carries page body content.
     """
 
@@ -161,13 +161,17 @@ class OkfProfile1Export(msgspec.Struct, frozen=True):
     public_page_count: int = 0
     excluded_relationships: list[OkfExcludedRelationship] = msgspec.field(default_factory=list)
     broken_body_links: list[OkfBrokenBodyLink] = msgspec.field(default_factory=list)
-    diagnostics: list[OkfExportDiagnostic] = msgspec.field(default_factory=list)
 
 
 # Profile 2 uses the same logical directory-tree transport shape with different
 # profile identification and OKF field mappings.
 OkfProfile2Export = OkfProfile1Export
-OkfProfile3Export = OkfProfile1Export
+
+
+class OkfProfile3Export(OkfProfile1Export, frozen=True):
+    """The Profile 3 export: the Profile 1/2 fields plus non-blocking ``diagnostics``."""
+
+    diagnostics: list[OkfExportDiagnostic] = msgspec.field(default_factory=list)
 
 
 # YAML double-quoted escape sequences for the backslash, quote, and ASCII control
@@ -769,7 +773,9 @@ def _export_okf_profile(
             broken_map[page.path] = broken_map.get(page.path, 0) + 1
 
     if profile_version == OKF_PROFILE3_VERSION:
-        files.update(_render_nav_indexes_profile3(authorized, bundle or {}, known_paths))
+        files.update(
+            _render_nav_indexes_profile3(authorized, bundle or {}, known_paths, diagnostics)
+        )
     else:
         files.update(_render_nav_indexes(authorized, profile_version=profile_version))
 
@@ -803,7 +809,7 @@ def _export_okf_profile(
             OKF_V0_1_PIN,
         )
     profile, version, okf_version, okf_pin = metadata
-    return OkfProfile1Export(
+    result = OkfProfile1Export(
         profile=profile,
         profile_version=version,
         okf_version=okf_version,
@@ -812,8 +818,10 @@ def _export_okf_profile(
         public_page_count=len(authorized),
         excluded_relationships=excluded,
         broken_body_links=broken,
-        diagnostics=diagnostics,
     )
+    if p3:
+        return OkfProfile3Export(**msgspec.structs.asdict(result), diagnostics=diagnostics)
+    return result
 
 
 def export_okf_profile1(pages: Sequence[CompiledPage]) -> OkfProfile1Export:
@@ -863,9 +871,13 @@ _P3_TIMESTAMP_RE = re.compile(
 )
 # OKF §5.3 actors: ``producer/version`` or ``scheme:id``.
 _P3_ACTOR_RE = re.compile(r"^(?:[A-Za-z][A-Za-z0-9+._-]*:\S+|[^\s/:]+/[^\s/]+)$")
-# shortcut: a license is a path only with a slash or a text-file suffix, else an SPDX
-# expression; upgrade when the reviewed license field states its kind explicitly.
-_P3_LICENSE_PATH_RE = re.compile(r"/|\.(?:md|markdown|txt|rst|html?)$", re.IGNORECASE)
+# OKF §8.1: ``license`` is an SPDX expression or a path to a license file in the bundle.
+_P3_SPDX_TOKEN_RE = re.compile(r"\(|\)|[^\s()]+")
+_P3_SPDX_ID_RE = re.compile(
+    r"^(?:(?:DocumentRef-[A-Za-z0-9.-]+:)?LicenseRef-[A-Za-z0-9.-]+|[A-Za-z0-9.-]+\+?)$"
+)
+# Conventional license file stems are file names, never SPDX ids (``Unlicense`` is one).
+_P3_LICENSE_FILE_STEMS = frozenset({"license", "licence", "copying", "notice"})
 # Root-index keys the serializer owns; a reviewed bundle mapping cannot override them.
 _P3_RESERVED_ROOT_KEYS = frozenset({"type", "okf_version", OKF_PROFILE3_EXTENSION_KEY, "lumio"})
 
@@ -910,6 +922,58 @@ def _p3_bundle_target(pointer: str, source_dir: str, included: set[str]) -> str 
         parts.append(part)
     target = "/".join(parts)
     return target if target in included else None
+
+
+def _p3_is_spdx_expression(value: str) -> bool:
+    """True when ``value`` parses as an SPDX license expression (SPDX Annex D syntax)."""
+    tokens = _P3_SPDX_TOKEN_RE.findall(value)
+    pos = 0
+
+    def simple() -> bool:
+        nonlocal pos
+        if pos < len(tokens) and tokens[pos] not in {"AND", "OR", "WITH", "(", ")"}:
+            if _P3_SPDX_ID_RE.match(tokens[pos]):
+                pos += 1
+                return True
+        return False
+
+    def term() -> bool:
+        nonlocal pos
+        if pos < len(tokens) and tokens[pos] == "(":
+            pos += 1
+            if not expression() or pos >= len(tokens) or tokens[pos] != ")":
+                return False
+            pos += 1
+            return True
+        if not simple():
+            return False
+        if pos < len(tokens) and tokens[pos] == "WITH":
+            pos += 1
+            return simple()
+        return True
+
+    def expression() -> bool:
+        nonlocal pos
+        if not term():
+            return False
+        while pos < len(tokens) and tokens[pos] in {"AND", "OR"}:
+            pos += 1
+            if not term():
+                return False
+        return True
+
+    return expression() and pos == len(tokens)
+
+
+def _p3_license(value: str, known_paths: set[str]) -> str | None:
+    """Classify a bundle license: URI, included file path, SPDX expression, else None."""
+    if value.startswith("//") or _P3_URI_SCHEME_RE.match(value):
+        return value
+    if (target := _p3_bundle_target(value, "", known_paths)) is not None:
+        return _markdown_link_destination(target)
+    if value.split(".", 1)[0].casefold() in _P3_LICENSE_FILE_STEMS:
+        return None
+    return value if _p3_is_spdx_expression(value) else None
 
 
 def _p3_valid_instant(value: Any) -> bool:
@@ -1207,7 +1271,10 @@ def _render_compiled_page_profile3(
 
 
 def _render_nav_indexes_profile3(
-    pages: list[CompiledPage], bundle: Mapping[str, Any], known_paths: set[str]
+    pages: list[CompiledPage],
+    bundle: Mapping[str, Any],
+    known_paths: set[str],
+    diagnostics: list[OkfExportDiagnostic],
 ) -> dict[str, str]:
     """Regenerate Profile 3 indexes: root carries frontmatter, subdirectories none."""
     pages_by_dir, index_dirs = _index_structure(pages)
@@ -1225,12 +1292,18 @@ def _render_nav_indexes_profile3(
             value = bundle.get(key)
             if not isinstance(value, str) or not value:
                 continue
-            if key == "license" and not _P3_URI_SCHEME_RE.match(value):
-                if _P3_LICENSE_PATH_RE.search(value):
-                    target = _p3_bundle_target(value, "", known_paths)
-                    if target is None:
-                        continue
-                    value = _markdown_link_destination(target)
+            if key == "license":
+                if (license_value := _p3_license(value, known_paths)) is None:
+                    diagnostics.append(
+                        OkfExportDiagnostic(
+                            path=NAV_INDEX_BASENAME,
+                            kind="license",
+                            message="bundle license is neither an SPDX expression "
+                            "nor an included file; omitted",
+                        )
+                    )
+                    continue
+                value = license_value
             lines.append(f"{key}: {_yaml_scalar(value)}")
         # Retained foreign root keys from the reviewed bundle mapping, sorted for determinism.
         foreign = {
@@ -1271,7 +1344,9 @@ def export_okf_profile3(
     optional ``title``, ``description`` and ``license`` plus retained foreign root
     keys; absent keys are omitted. Pure and deterministic like Profiles 1 and 2.
     """
-    return _export_okf_profile(pages, profile_version=OKF_PROFILE3_VERSION, bundle=bundle)
+    result = _export_okf_profile(pages, profile_version=OKF_PROFILE3_VERSION, bundle=bundle)
+    assert isinstance(result, OkfProfile3Export)
+    return result
 
 
 # ---------------------------------------------------------------------------

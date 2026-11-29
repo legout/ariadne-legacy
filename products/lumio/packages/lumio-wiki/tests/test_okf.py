@@ -101,9 +101,16 @@ def _frontmatter(markdown):
 
 
 def test_profile3_profile2_bytes_unchanged():
-    from lumio_wiki.okf import export_okf_profile2
+    import msgspec
+    from lumio_wiki.okf import export_okf_profile1, export_okf_profile2, export_okf_profile3
 
     pages = _profile3_pages()
+    # ADR-0034: the Profile 1/2 result schema is unchanged; only Profile 3 reports diagnostics.
+    for exporter in (export_okf_profile1, export_okf_profile2):
+        result = exporter(pages)
+        assert "diagnostics" not in result.__struct_fields__
+        assert b'"diagnostics"' not in msgspec.json.encode(result)
+    assert "diagnostics" in export_okf_profile3(pages).__struct_fields__
     # SHA-256 of every Profile 2 output file at the approved base revision.
     assert {
         path: sha256(text.encode()).hexdigest()
@@ -379,15 +386,30 @@ def test_profile3_export_file_relative_encoded_paths():
         "scope:finance warehouse",
     ]
     assert _frontmatter(files["index.md"])[0]["license"] == "caf%C3%A9%20%23%3F.md"
-    for license_value, expected in (
-        ("MIT OR Apache-2.0", "MIT OR Apache-2.0"),
-        ("../LICENSE.md", None),
-        ("LICENSE.md", None),
+    lic = CompiledPage(path="LICENSE", title="License", body="\n# License\n")
+    for license_value, pages, expected in (
+        ("MIT OR Apache-2.0", [odd], "MIT OR Apache-2.0"),
+        (
+            "(MIT AND GPL-2.0+) OR Apache-2.0 WITH LLVM-exception",
+            [odd],
+            "(MIT AND GPL-2.0+) OR Apache-2.0 WITH LLVM-exception",
+        ),
+        ("LicenseRef-project.md", [odd], "LicenseRef-project.md"),
+        ("DocumentRef-spdx.x:LicenseRef-a.b", [odd], "DocumentRef-spdx.x:LicenseRef-a.b"),
+        ("Unlicense", [odd], "Unlicense"),
+        ("https://example.org/license", [odd], "https://example.org/license"),
+        ("LICENSE", [odd, lic], "LICENSE"),
+        ("LICENSE", [odd], None),
+        ("../LICENSE.md", [odd], None),
+        ("LICENSE.md", [odd], None),
+        ("copying.txt", [odd], None),
+        ("MIT OR", [odd], None),
     ):
-        root, _ = _frontmatter(
-            export_okf_profile3([odd], bundle={"license": license_value}).files["index.md"]
-        )
-        assert root.get("license") == expected
+        exported = export_okf_profile3(pages, bundle={"license": license_value})
+        root, _ = _frontmatter(exported.files["index.md"])
+        assert root.get("license") == expected, license_value
+        notes = [d.path for d in exported.diagnostics if d.kind == "license"]
+        assert notes == ([] if expected else ["index.md"]), license_value
 
 
 def test_profile3_exchange_frontmatter_survives_page_loading(tmp_path):
