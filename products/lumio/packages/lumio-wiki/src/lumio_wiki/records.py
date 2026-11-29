@@ -227,7 +227,7 @@ class Ontology(msgspec.Struct, frozen=True):
 # The version of the internal-link extractor that produced an
 # ``ExtractedReference``. Bumped only when the
 # extraction algorithm changes in a way that would alter the derived set.
-EXTRACTOR_VERSION = "1"
+EXTRACTOR_VERSION = "2"
 
 
 class ExtractedReference(msgspec.Struct, frozen=True):
@@ -379,6 +379,9 @@ class CompiledPage(msgspec.Struct, frozen=True):
     # plain page form; a structurally invalid envelope parses to None and its
     # named-path diagnostics reach the ValidationReport instead.
     ariadne_profile: AriadneProfile | None = None
+    # Optional passive OKF exchange metadata (ADR-0034): ``frontmatter`` holds
+    # reviewed exchange keys (e.g. ``superseded_by``); data, never authority.
+    okf_exchange: dict | None = None
 
 
 class ValidationIssue(msgspec.Struct, frozen=True):

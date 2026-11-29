@@ -25,13 +25,13 @@ from __future__ import annotations
 import hashlib
 import posixpath
 import re
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from datetime import date as _date_cls
 from datetime import datetime as _datetime_cls
 from enum import StrEnum
 from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, Any
-from urllib.parse import unquote
+from urllib.parse import unquote, urlsplit
 
 import msgspec
 
@@ -77,6 +77,16 @@ OKF_V0_2_VERSION = "v0.2"
 OKF_V0_2_BUNDLE_VERSION = "0.2"
 OKF_V0_2_PIN = "3fcbb9f828c2f23d109c855ee403c3a4c81f3a96"
 
+# Profile 3 identification, pinned to OKF v0.3 at upstream commit
+# 527e81aff55992be21507e97004286789126f88c (ADR-0034). Profile 3 replaces the
+# bare ``lumio`` extension with the single top-level ``x-lumio-profile`` key.
+OKF_PROFILE3_NAME = "Lumio OKF Exchange Profile 3"
+OKF_PROFILE3_VERSION = 3
+OKF_V0_3_VERSION = "v0.3"
+OKF_V0_3_BUNDLE_VERSION = "0.3"
+OKF_V0_3_PIN = "527e81aff55992be21507e97004286789126f88c"
+OKF_PROFILE3_EXTENSION_KEY = "x-lumio-profile"
+
 # Fixed OKF ``type`` values synthesized at the exchange boundary. They describe
 # the exchange document and never expand canonical Compiled Page metadata.
 OKF_TYPE_COMPILED_PAGE = "Lumio Compiled Page"
@@ -87,6 +97,7 @@ OKF_TYPE_ATTESTED_COMPUTATION = "Attested Computation"
 # Any other (or omitted) value preserves the current public Markdown export.
 OKF_PROFILE1_QUERY = "okf-1"
 OKF_PROFILE2_QUERY = "okf-2"
+OKF_PROFILE3_QUERY = "okf-3"
 
 
 class OkfExcludedRelationship(msgspec.Struct, frozen=True):
@@ -117,6 +128,18 @@ class OkfBrokenBodyLink(msgspec.Struct, frozen=True):
     description: str = "broken Markdown body link to a target absent from the bundle"
 
 
+class OkfExportDiagnostic(msgspec.Struct, frozen=True):
+    """A non-blocking Profile 3 export note: a value kept out of standard OKF fields.
+
+    ``kind`` names the field family (``generated``, ``verified``, ``actor``, ``license``);
+    the message never carries page body content.
+    """
+
+    path: str
+    kind: str
+    message: str
+
+
 class OkfProfile1Export(msgspec.Struct, frozen=True):
     """The logical OKF Exchange Profile 1 directory-tree export.
 
@@ -143,6 +166,12 @@ class OkfProfile1Export(msgspec.Struct, frozen=True):
 # Profile 2 uses the same logical directory-tree transport shape with different
 # profile identification and OKF field mappings.
 OkfProfile2Export = OkfProfile1Export
+
+
+class OkfProfile3Export(OkfProfile1Export, frozen=True):
+    """The Profile 3 export: the Profile 1/2 fields plus non-blocking ``diagnostics``."""
+
+    diagnostics: list[OkfExportDiagnostic] = msgspec.field(default_factory=list)
 
 
 # YAML double-quoted escape sequences for the backslash, quote, and ASCII control
@@ -239,6 +268,8 @@ def _materialize_relationship_body_links(
     page: CompiledPage,
     relationships: Sequence[Relationship],
     authorized_paths: dict[str, str],
+    *,
+    casefold_labels: bool = False,
 ) -> str:
     """Append missing typed-edge links for the authorized OKF bundle.
 
@@ -252,7 +283,7 @@ def _materialize_relationship_body_links(
     source_dir = _page_dir(page.path)
     existing_paths = {
         unquote(resolved)
-        for raw_target in _iter_markdown_link_targets(page.body)
+        for raw_target in _iter_markdown_link_targets(page.body, casefold_labels=casefold_labels)
         if (resolved := _resolve_internal_link(raw_target, source_dir)) is not None
         and resolved.lower().endswith(".md")
     }
@@ -523,7 +554,7 @@ _SHORTCUT_LINK_RE = re.compile(r"(?<!\!)\[([^\]]+)\](?![\(\[])")
 _LINK_DEFINITION_RE = re.compile(r"^ {0,3}\[([^\]]+)\]:\s*(?:<([^>]*)>|(\S+))(?:\s+.*)?$")
 
 
-def _iter_markdown_link_targets(text: str):
+def _iter_markdown_link_targets(text: str, *, casefold_labels: bool = False):
     """Yield the raw destination of every Markdown link in ``text``.
 
     Handles inline ``[label](dest)`` and ``[label](<dest>)`` links plus
@@ -531,15 +562,19 @@ def _iter_markdown_link_targets(text: str):
     latter resolved against ``[ref]: dest`` definitions found on their own
     lines. An optional title after the destination is dropped; angle brackets
     around a destination are stripped. Images are excluded. Reference labels
-    are matched exactly (no case-folding): Lumio titles are case-sensitive and
-    the diagnostic is best-effort.
+    are matched exactly (no case-folding) unless ``casefold_labels`` asks for
+    CommonMark label matching (case fold, collapsed whitespace; Profile 3).
     """
+
+    def _label(raw: str) -> str:
+        return " ".join(raw.split()).casefold() if casefold_labels else raw.strip()
+
     definitions: dict[str, str] = {}
     scan_lines: list[str] = []
     for line in text.splitlines():
         match = _LINK_DEFINITION_RE.match(line)
         if match:
-            label = match.group(1).strip()
+            label = _label(match.group(1))
             destination = match.group(2) if match.group(2) is not None else (match.group(3) or "")
             definitions[label] = destination.strip()
         else:
@@ -567,18 +602,18 @@ def _iter_markdown_link_targets(text: str):
     for match in list(_REFERENCE_LINK_RE.finditer(body)):
         label, ref = match.group(1), match.group(2)
         _blank(match)
-        key = (ref or label).strip()
+        key = _label(ref or label)
         if key in definitions:
             yield definitions[key]
 
     # Shortcut reference links: [label] with a matching definition.
     for match in _SHORTCUT_LINK_RE.finditer(body):
-        key = match.group(1).strip()
+        key = _label(match.group(1))
         if key in definitions:
             yield definitions[key]
 
 
-def _resolve_internal_link(target: str, source_dir: str) -> str | None:
+def _resolve_internal_link(target: str, source_dir: str, *, decode: bool = False) -> str | None:
     """Resolve a Markdown link destination to a normalized posix path, or None.
 
     Returns the normalized path for internal references; ``None`` for external
@@ -597,6 +632,9 @@ def _resolve_internal_link(target: str, source_dir: str) -> str | None:
         return None
     if ":" in target.split("/", 1)[0]:
         return None
+    if decode:
+        # Percent-decode once BEFORE normalising, so ``..%2Fx.md`` is a parent step.
+        target = unquote(target).replace("\\", "/")
     # A leading slash is root-relative: resolve from the bundle root, not the
     # source page's directory.
     if target.startswith("/"):
@@ -681,20 +719,34 @@ def _export_okf_profile(
     pages: Sequence[CompiledPage],
     *,
     profile_version: int,
+    bundle: Mapping[str, Any] | None = None,
 ) -> OkfProfile1Export:
     """Serialize an already-authorized page set as a pinned OKF profile."""
     authorized = sorted(pages, key=lambda page: page.path)
+    page_paths = {page.path for page in authorized}
     authorized_titles = {page.title for page in authorized}
     authorized_paths = {page.title: page.path for page in authorized}
     title_by_entity = {page.id: page.title for page in authorized if page.id}
     known_paths = _bundle_paths(authorized)
+    p3 = profile_version == OKF_PROFILE3_VERSION
+    diagnostics: list[OkfExportDiagnostic] = []
 
     files: dict[str, str] = {}
     excluded_map: dict[tuple[str, str], int] = {}
     broken_map: dict[str, int] = {}
     for page in authorized:
         page_relationships = _page_relationships(page, title_by_entity)
-        if profile_version == OKF_PROFILE2_VERSION:
+        if profile_version == OKF_PROFILE3_VERSION:
+            files[page.path] = _render_compiled_page_profile3(
+                page,
+                authorized_titles,
+                authorized_paths,
+                page_relationships,
+                page_paths,
+                known_paths,
+                diagnostics,
+            )
+        elif profile_version == OKF_PROFILE2_VERSION:
             files[page.path] = _render_compiled_page_profile2(
                 page, authorized_titles, authorized_paths, page_relationships
             )
@@ -713,8 +765,8 @@ def _export_okf_profile(
         # the exported bundle (typically to a filtered page) are reported. The
         # serializer detects them only against the authorized set it holds.
         source_dir = _page_dir(page.path)
-        for raw_target in _iter_markdown_link_targets(page.body):
-            resolved = _resolve_internal_link(raw_target, source_dir)
+        for raw_target in _iter_markdown_link_targets(page.body, casefold_labels=p3):
+            resolved = _resolve_internal_link(raw_target, source_dir, decode=True)
             if resolved is None:
                 continue
             if not resolved.lower().endswith(".md"):
@@ -723,7 +775,12 @@ def _export_okf_profile(
                 continue
             broken_map[page.path] = broken_map.get(page.path, 0) + 1
 
-    files.update(_render_nav_indexes(authorized, profile_version=profile_version))
+    if profile_version == OKF_PROFILE3_VERSION:
+        files.update(
+            _render_nav_indexes_profile3(authorized, bundle or {}, known_paths, diagnostics)
+        )
+    else:
+        files.update(_render_nav_indexes(authorized, profile_version=profile_version))
 
     excluded = [
         OkfExcludedRelationship(source_path=src, type=typ, count=count)
@@ -733,7 +790,14 @@ def _export_okf_profile(
         OkfBrokenBodyLink(source_path=src, count=count) for src, count in sorted(broken_map.items())
     ]
 
-    if profile_version == OKF_PROFILE2_VERSION:
+    if profile_version == OKF_PROFILE3_VERSION:
+        metadata = (
+            OKF_PROFILE3_NAME,
+            OKF_PROFILE3_VERSION,
+            OKF_V0_3_VERSION,
+            OKF_V0_3_PIN,
+        )
+    elif profile_version == OKF_PROFILE2_VERSION:
         metadata = (
             OKF_PROFILE2_NAME,
             OKF_PROFILE2_VERSION,
@@ -748,7 +812,7 @@ def _export_okf_profile(
             OKF_V0_1_PIN,
         )
     profile, version, okf_version, okf_pin = metadata
-    return OkfProfile1Export(
+    result = OkfProfile1Export(
         profile=profile,
         profile_version=version,
         okf_version=okf_version,
@@ -758,6 +822,9 @@ def _export_okf_profile(
         excluded_relationships=excluded,
         broken_body_links=broken,
     )
+    if p3:
+        return OkfProfile3Export(**msgspec.structs.asdict(result), diagnostics=diagnostics)
+    return result
 
 
 def export_okf_profile1(pages: Sequence[CompiledPage]) -> OkfProfile1Export:
@@ -788,6 +855,501 @@ def export_okf_profile2(pages: Sequence[CompiledPage]) -> OkfProfile2Export:
     still travel in the versioned ``lumio`` extension.
     """
     return _export_okf_profile(pages, profile_version=OKF_PROFILE2_VERSION)
+
+
+# ---------------------------------------------------------------------------
+# OKF Exchange Profile 3 export (ADR-0034). Profiles 1 and 2 above are untouched.
+# ---------------------------------------------------------------------------
+
+# Ariadne profile kinds whose kind travels verbatim as the OKF ``type``.
+_P3_VERBATIM_KINDS = frozenset(
+    {"dataset", "table", "reference", "metric", "policy", "skill", "answer_example"}
+)
+_P3_ATX_HEADING_RE = re.compile(r"^ {0,3}(#{1,6})(?:[ \t]+(.*?))?(?:[ \t]+#+)?[ \t]*$")
+_P3_FENCE_RE = re.compile(r"^ {0,3}(`{3,}|~{3,})(.*)$")
+_P3_URI_SCHEME_RE = re.compile(r"^[A-Za-z][A-Za-z0-9+.-]*:")
+_P3_DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+_P3_TIMESTAMP_RE = re.compile(
+    r"^\d{4}-\d{2}-\d{2}[Tt ]\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:[Zz]|[+-]\d{2}:\d{2})$"
+)
+# OKF §5.3 actors: ``producer/version`` or ``scheme:id``.
+_P3_ACTOR_RE = re.compile(r"^(?:[A-Za-z][A-Za-z0-9+._-]*:\S+|[^\s/:]+/[^\s/]+)$")
+# OKF §8.1: ``license`` is an SPDX expression or a path to a license file in the bundle.
+_P3_SPDX_TOKEN_RE = re.compile(r"\(|\)|[^\s()]+")
+_P3_SPDX_ID_RE = re.compile(
+    r"^(?:(?:DocumentRef-[A-Za-z0-9.-]+:)?LicenseRef-[A-Za-z0-9.-]+|[A-Za-z0-9.-]+\+?)$"
+)
+# Conventional license file stems are file names, never SPDX ids (``Unlicense`` is one).
+_P3_LICENSE_FILE_STEMS = frozenset({"license", "licence", "copying", "notice"})
+# Root-index keys the serializer owns; a reviewed bundle mapping cannot override them.
+_P3_RESERVED_ROOT_KEYS = frozenset({"type", "okf_version", OKF_PROFILE3_EXTENSION_KEY, "lumio"})
+
+
+def _p3_relative_ref(target: str, source_dir: str) -> str:
+    """Return the percent-encoded file-relative form of an in-bundle path reference.
+
+    Absolute URIs and scheme-qualified scope descriptors travel unchanged;
+    root-relative paths become file-relative; relative paths are encoded once.
+    """
+    if target.startswith("//") or _P3_URI_SCHEME_RE.match(target):
+        return target
+    if not target.startswith("/"):
+        return _markdown_link_destination(unquote(target))
+    relative = posixpath.relpath(unquote(target).lstrip("/"), start=source_dir or ".")
+    return _markdown_link_destination(relative)
+
+
+def _p3_bundle_target(pointer: str, source_dir: str, included: set[str]) -> str | None:
+    """Resolve a path pointer lexically to an included bundle file, never clamping.
+
+    Returns None for absolute URIs, pointers leaving the bundle root, and
+    targets outside ``included``.
+    """
+    if not pointer or pointer.startswith("//") or _P3_URI_SCHEME_RE.match(pointer):
+        return None
+    path = unquote(pointer)
+    if path.startswith("/"):
+        base: tuple[str, ...] = ()
+        path = path.lstrip("/")
+    else:
+        base = PurePosixPath(source_dir).parts if source_dir else ()
+    parts: list[str] = []
+    for part in (*base, *path.split("/")):
+        if part in ("", "."):
+            continue
+        if part == "..":
+            if not parts:
+                return None
+            parts.pop()
+            continue
+        parts.append(part)
+    target = "/".join(parts)
+    return target if target in included else None
+
+
+def _p3_is_spdx_expression(value: str) -> bool:
+    """True when ``value`` parses as an SPDX license expression (SPDX Annex D syntax)."""
+    tokens = _P3_SPDX_TOKEN_RE.findall(value)
+    pos = 0
+
+    def simple() -> bool:
+        nonlocal pos
+        if pos < len(tokens) and tokens[pos] not in {"AND", "OR", "WITH", "(", ")"}:
+            if _P3_SPDX_ID_RE.match(tokens[pos]):
+                pos += 1
+                return True
+        return False
+
+    def term() -> bool:
+        nonlocal pos
+        if pos < len(tokens) and tokens[pos] == "(":
+            pos += 1
+            if not expression() or pos >= len(tokens) or tokens[pos] != ")":
+                return False
+            pos += 1
+            return True
+        if not simple():
+            return False
+        if pos < len(tokens) and tokens[pos] == "WITH":
+            pos += 1
+            return simple()
+        return True
+
+    def expression() -> bool:
+        nonlocal pos
+        if not term():
+            return False
+        while pos < len(tokens) and tokens[pos] in {"AND", "OR"}:
+            pos += 1
+            if not term():
+                return False
+        return True
+
+    return expression() and pos == len(tokens)
+
+
+def _p3_license(value: str, known_paths: set[str]) -> str | None:
+    """Classify a bundle license: URI, included file path, SPDX expression, else None."""
+    if value.startswith("//") or _P3_URI_SCHEME_RE.match(value):
+        return value
+    if (target := _p3_bundle_target(value, "", known_paths)) is not None:
+        return _markdown_link_destination(target)
+    if value.split(".", 1)[0].casefold() in _P3_LICENSE_FILE_STEMS:
+        return None
+    return value if _p3_is_spdx_expression(value) else None
+
+
+def _p3_valid_instant(value: Any) -> bool:
+    """True for an RFC 3339 timestamp with seconds and offset, or a calendar date."""
+    if isinstance(value, _datetime_cls):
+        return value.tzinfo is not None
+    if isinstance(value, _date_cls):
+        return True
+    if not isinstance(value, str):
+        return False
+    try:
+        if _P3_DATE_RE.match(value):
+            _date_cls.fromisoformat(value)
+            return True
+        if _P3_TIMESTAMP_RE.match(value):
+            _datetime_cls.fromisoformat(value.upper().replace("Z", "+00:00"))
+            return True
+    except ValueError:
+        return False
+    return False
+
+
+def _p3_event(
+    raw: Any, path: str, kind: str, diagnostics: list[OkfExportDiagnostic]
+) -> tuple[str, str] | None:
+    """Return a dated ``(by, at)`` event, or None (diagnosed) when unusable.
+
+    A malformed actor is kept verbatim and diagnosed, never relabelled.
+    """
+    by = raw.get("by") if isinstance(raw, Mapping) else None
+    at = raw.get("at") if isinstance(raw, Mapping) else None
+    if not isinstance(by, str) or not by or not _p3_valid_instant(at):
+        diagnostics.append(
+            OkfExportDiagnostic(
+                path=path,
+                kind=kind,
+                message=f"{kind} event needs an actor and an RFC 3339 date or timestamp",
+            )
+        )
+        return None
+    if not _P3_ACTOR_RE.match(by):
+        diagnostics.append(
+            OkfExportDiagnostic(
+                path=path,
+                kind="actor",
+                message=f"{kind} actor is not producer/version or scheme:id; kept verbatim",
+            )
+        )
+    return by, at.isoformat() if isinstance(at, (_datetime_cls, _date_cls)) else str(at)
+
+
+def _p3_has_sanctioned_computation(body: str) -> bool:
+    """True when a fenced block sits in a ``Computation`` section (OKF v0.3 §10.3).
+
+    The section runs to the next ATX heading of the same or a higher level;
+    heading-like lines inside a code fence are not headings.
+    """
+    section_level: int | None = None
+    fence: str | None = None
+    for line in body.splitlines():
+        if fence is not None:
+            stripped = line.strip()
+            if stripped.startswith(fence) and set(stripped) == {fence[0]}:
+                fence = None
+            continue
+        fence_match = _P3_FENCE_RE.match(line)
+        if fence_match and not (fence_match.group(1)[0] == "`" and "`" in fence_match.group(2)):
+            if section_level is not None:
+                return True
+            fence = fence_match.group(1)
+            continue
+        heading = _P3_ATX_HEADING_RE.match(line)
+        if heading:
+            level = len(heading.group(1))
+            if section_level is not None and level <= section_level:
+                section_level = None
+            if section_level is None and (heading.group(2) or "").strip().lower() == "computation":
+                section_level = level
+    return False
+
+
+def _p3_is_checker_resource(value: Any, source_dir: str, included: set[str]) -> bool:
+    """True for an http(s) URI or an in-bundle path to an included file; never a label."""
+    if not isinstance(value, str) or not value:
+        return False
+    if _P3_URI_SCHEME_RE.match(value):
+        parts = urlsplit(value)
+        return parts.scheme.lower() in {"http", "https"} and bool(parts.netloc)
+    return _p3_bundle_target(value, source_dir, included) is not None
+
+
+def _p3_superseded_by(page: CompiledPage, page_paths: set[str]) -> str | None:
+    """Return the explicit reviewed forwarding address, only for an included target."""
+    if page.lifecycle != "deprecated" or not isinstance(page.okf_exchange, Mapping):
+        return None
+    frontmatter = page.okf_exchange.get("frontmatter")
+    if not isinstance(frontmatter, Mapping):
+        return None
+    pointer = frontmatter.get("superseded_by")
+    if not isinstance(pointer, str):
+        return None
+    source_dir = _page_dir(page.path)
+    target = _p3_bundle_target(pointer, source_dir, page_paths)
+    if target is None or target == page.path:
+        return None
+    return _markdown_link_destination(posixpath.relpath(target, start=source_dir or "."))
+
+
+def _p3_yaml_value(value: Any) -> str:
+    """Render a typed scalar so a YAML 1.2 core reader recovers the same type."""
+    if value is None:
+        return "null"
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    if isinstance(value, int):
+        return str(value)
+    if isinstance(value, float):
+        if value != value:
+            return ".nan"
+        if value in (float("inf"), float("-inf")):
+            return ".inf" if value > 0 else "-.inf"
+        return repr(value)
+    if isinstance(value, Mapping) and not value:
+        return "{}"
+    if isinstance(value, (list, tuple)) and not value:
+        return "[]"
+    # Strings, dates and anything else travel as double-quoted strings.
+    text = value.isoformat() if isinstance(value, (_datetime_cls, _date_cls)) else str(value)
+    return _yaml_scalar(text)
+
+
+def _p3_yaml_block(value: Any, indent: str) -> list[str]:
+    """Emit a mapping or list as block YAML with every string and key double-quoted."""
+    lines: list[str] = []
+    nested = (Mapping, list, tuple)
+    if isinstance(value, Mapping):
+        for key, item in value.items():
+            if isinstance(item, nested) and item:
+                lines.append(f"{indent}{_yaml_scalar(str(key))}:")
+                lines.extend(_p3_yaml_block(item, indent + "  "))
+            else:
+                lines.append(f"{indent}{_yaml_scalar(str(key))}: {_p3_yaml_value(item)}")
+    else:
+        for item in value:
+            if isinstance(item, nested) and item:
+                lines.append(f"{indent}-")
+                lines.extend(_p3_yaml_block(item, indent + "  "))
+            else:
+                lines.append(f"{indent}- {_p3_yaml_value(item)}")
+    return lines
+
+
+def _render_compiled_page_profile3(
+    page: CompiledPage,
+    authorized_titles: set[str],
+    authorized_paths: dict[str, str],
+    page_relationships: list[Relationship],
+    page_paths: set[str],
+    known_paths: set[str],
+    diagnostics: list[OkfExportDiagnostic],
+) -> str:
+    """Render one authorized Compiled Page as an OKF Profile 3 document."""
+    source_dir = _page_dir(page.path)
+    profile = page.ariadne_profile
+    native: Mapping[str, Any] = profile.native if profile is not None else {}
+
+    attested = False
+    if profile is None:
+        okf_type = OKF_TYPE_COMPILED_PAGE
+    elif profile.kind == "computation":
+        runtime = native.get("runtime")
+        attested = (
+            isinstance(runtime, str)
+            and bool(runtime.strip())
+            and runtime != "pending"
+            and native.get("attestation") != "pending"
+            and _p3_is_checker_resource(native.get("attester"), source_dir, known_paths)
+            and _p3_has_sanctioned_computation(page.body)
+        )
+        okf_type = OKF_TYPE_ATTESTED_COMPUTATION if attested else "computation"
+    elif profile.kind in _P3_VERBATIM_KINDS:
+        okf_type = profile.kind
+    else:
+        okf_type = OKF_TYPE_COMPILED_PAGE
+
+    lines: list[str] = ["---"]
+    lines.append(f"type: {_yaml_scalar(okf_type)}")
+    lines.append(f"title: {_yaml_scalar(page.title)}")
+    if page.summary is not None:
+        lines.append(f"description: {_yaml_scalar(page.summary)}")
+    if page.tags:
+        lines.append("tags:")
+        for tag in page.tags:
+            lines.append(f"  - {_yaml_scalar(tag)}")
+    lines.append(f"status: {_yaml_scalar(_okf_status_for_lifecycle(page.lifecycle))}")
+    if page.review_after is not None:
+        lines.append(f"stale_after: {_yaml_scalar(page.review_after)}")
+    resource = native.get("resource")
+    if isinstance(resource, str) and resource:
+        lines.append(f"resource: {_yaml_scalar(_p3_relative_ref(resource, source_dir))}")
+    if page.sources:
+        lines.append("sources:")
+        for source in page.sources:
+            source_resource = _okf_v2_source_resource(source)
+            if not source_resource:
+                continue
+            # Only a URL is a path; an id/title fallback is a scope descriptor.
+            if source.url:
+                source_resource = _p3_relative_ref(source_resource, source_dir)
+            lines.append(f"  - id: {_yaml_scalar(source.id)}")
+            lines.append(f"    title: {_yaml_scalar(source.title)}")
+            lines.append(f"    resource: {_yaml_scalar(source_resource)}")
+    # Only dated native events are exported; nothing is inferred and no tier is written.
+    # A declared generation without a usable instant is not absence: its older
+    # checks stay in the extension instead of reading as current standard evidence.
+    declared_generation = native.get("generated") is not None
+    generated = (
+        _p3_event(native["generated"], page.path, "generated", diagnostics)
+        if declared_generation
+        else None
+    )
+    if generated is not None:
+        lines.append("generated:")
+        lines.append(f"  by: {_yaml_scalar(generated[0])}")
+        lines.append(f"  at: {_yaml_scalar(generated[1])}")
+    raw_verified = native.get("verified")
+    verified = [
+        parsed
+        for raw in (raw_verified if isinstance(raw_verified, list) else [])
+        if (parsed := _p3_event(raw, page.path, "verified", diagnostics)) is not None
+    ]
+    withheld_verified = verified if declared_generation and generated is None else []
+    if withheld_verified:
+        verified = []
+    if verified:
+        lines.append("verified:")
+        for by, at in verified:
+            lines.append(f"  - by: {_yaml_scalar(by)}")
+            lines.append(f"    at: {_yaml_scalar(at)}")
+    if attested:
+        lines.append(f"runtime: {_yaml_scalar(native['runtime'])}")
+        lines.append("attester:")
+        attester = _p3_relative_ref(native["attester"], source_dir)
+        lines.append(f"  resource: {_yaml_scalar(attester)}")
+    superseded_by = _p3_superseded_by(page, page_paths)
+    if superseded_by is not None:
+        lines.append(f"superseded_by: {_yaml_scalar(superseded_by)}")
+
+    lines.append(f"{OKF_PROFILE3_EXTENSION_KEY}:")
+    lines.extend(
+        _lumio_profile_lines(
+            "  ",
+            profile=OKF_PROFILE3_NAME,
+            profile_version=OKF_PROFILE3_VERSION,
+            okf_version=OKF_V0_3_VERSION,
+            okf_pin=OKF_V0_3_PIN,
+        )
+    )
+    if page.aliases:
+        lines.append("  aliases:")
+        for alias in page.aliases:
+            lines.append(f"    - {_yaml_scalar(alias)}")
+    if page.lifecycle:
+        lines.append(f"  lifecycle: {_yaml_scalar(page.lifecycle)}")
+    if page.visibility:
+        lines.append(f"  visibility: {_yaml_scalar(page.visibility)}")
+    lines.append(f"  synthetic: {'true' if page.synthetic else 'false'}")
+    if page.sources:
+        lines.append("  sources:")
+        for source in page.sources:
+            lines.append(f"    - id: {_yaml_scalar(source.id)}")
+            lines.append(f"      title: {_yaml_scalar(source.title)}")
+            if source.url is not None:
+                lines.append(f"      url: {_yaml_scalar(source.url)}")
+    if withheld_verified:
+        lines.append("  verified:")
+        for by, at in withheld_verified:
+            lines.append(f"    - by: {_yaml_scalar(by)}")
+            lines.append(f"      at: {_yaml_scalar(at)}")
+    included_relationships = [rel for rel in page_relationships if rel.target in authorized_titles]
+    if included_relationships:
+        lines.append("  relationships:")
+        for rel in included_relationships:
+            lines.append(f"    - target: {_yaml_scalar(rel.target)}")
+            lines.append(f"      type: {_yaml_scalar(rel.type)}")
+    lines.append("---")
+    body = _materialize_relationship_body_links(
+        page,
+        [rel for rel in included_relationships if rel.type],
+        authorized_paths,
+        casefold_labels=True,
+    )
+    # The closing delimiter is its own line whatever the body starts with.
+    return "\n".join(lines) + ("" if body.startswith("\n") else "\n") + body
+
+
+def _render_nav_indexes_profile3(
+    pages: list[CompiledPage],
+    bundle: Mapping[str, Any],
+    known_paths: set[str],
+    diagnostics: list[OkfExportDiagnostic],
+) -> dict[str, str]:
+    """Regenerate Profile 3 indexes: root carries frontmatter, subdirectories none."""
+    pages_by_dir, index_dirs = _index_structure(pages)
+    files: dict[str, str] = {}
+    for dir_path in sorted(index_dirs):
+        if dir_path:
+            files[f"{dir_path}/index.md"] = (
+                _dir_index_body(dir_path, pages_by_dir, index_dirs) + "\n"
+            )
+            continue
+        lines: list[str] = ["---"]
+        lines.append(f"type: {_yaml_scalar(OKF_TYPE_NAVIGATION_INDEX)}")
+        lines.append(f"okf_version: {_yaml_scalar(OKF_V0_3_BUNDLE_VERSION)}")
+        for key in ("title", "description", "license"):
+            value = bundle.get(key)
+            if not isinstance(value, str) or not value:
+                continue
+            if key == "license":
+                if (license_value := _p3_license(value, known_paths)) is None:
+                    diagnostics.append(
+                        OkfExportDiagnostic(
+                            path=NAV_INDEX_BASENAME,
+                            kind="license",
+                            message="bundle license is neither an SPDX expression "
+                            "nor an included file; omitted",
+                        )
+                    )
+                    continue
+                value = license_value
+            lines.append(f"{key}: {_yaml_scalar(value)}")
+        # Retained foreign root keys from the reviewed bundle mapping, sorted for determinism.
+        foreign = {
+            str(key): value
+            for key, value in sorted(bundle.items(), key=lambda item: str(item[0]))
+            if str(key) not in _P3_RESERVED_ROOT_KEYS
+            and str(key) not in {"title", "description", "license"}
+        }
+        if foreign:
+            lines.extend(_p3_yaml_block(foreign, ""))
+        lines.append(f"{OKF_PROFILE3_EXTENSION_KEY}:")
+        lines.append(f"  artifact: {_yaml_scalar(NAV_INDEX_ARTIFACT)}")
+        lines.append(f"  version: {NAV_INDEX_VERSION}")
+        lines.extend(
+            _lumio_profile_lines(
+                "  ",
+                profile=OKF_PROFILE3_NAME,
+                profile_version=OKF_PROFILE3_VERSION,
+                okf_version=OKF_V0_3_VERSION,
+                okf_pin=OKF_V0_3_PIN,
+            )
+        )
+        lines.append("---")
+        files[NAV_INDEX_BASENAME] = (
+            "\n".join(lines) + "\n\n" + _root_index_body(pages_by_dir) + "\n"
+        )
+    return files
+
+
+def export_okf_profile3(
+    pages: Sequence[CompiledPage],
+    *,
+    bundle: Mapping[str, Any] | None = None,
+) -> OkfProfile3Export:
+    """Serialize an already-authorized page set as an OKF Exchange Profile 3 export.
+
+    ``bundle`` is the reviewed root exchange configuration (``okf_exchange.bundle``):
+    optional ``title``, ``description`` and ``license`` plus retained foreign root
+    keys; absent keys are omitted. Pure and deterministic like Profiles 1 and 2.
+    """
+    result = _export_okf_profile(pages, profile_version=OKF_PROFILE3_VERSION, bundle=bundle)
+    assert isinstance(result, OkfProfile3Export)
+    return result
 
 
 # ---------------------------------------------------------------------------

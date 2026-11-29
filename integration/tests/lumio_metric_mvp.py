@@ -1101,11 +1101,14 @@ def test_admission_binding_checks_carry_postgres_destinations(tmp_path, monkeypa
     with pytest.raises(ValueError, match="Bound Release"):
         admission.validate_admission_record(project, shaped)
 
-    # a destination change under the SAME connection_env name refuses at the
-    # binding comparison — before the release wrapper, before any SQL
+    # a destination change under the SAME connection_env name is caught by the
+    # per-source binding comparison the runtime runs before opening a source it
+    # reads (#205: opening the release no longer resolves every binding)
     monkeypatch.setenv(pg_env, "postgresql://owner:pgsecret-b@db-b.internal:5432/app")
-    with pytest.raises(ValueError, match="different effective storage binding"):
-        admission.validate_admission_record(project, shaped)
+    states = admission.binding_states(shaped)
+    assert set(states) == {"pg"} and states["pg"][0] == "not-current"
+    assert "different effective storage binding" in states["pg"][1]
+    assert "pgsecret" not in states["pg"][1]
 
     # a destination-unbound historical record (the old namespace: declaration
     # digest only) refuses for fresh approval and never rewrites the record
@@ -1117,11 +1120,8 @@ def test_admission_binding_checks_carry_postgres_destinations(tmp_path, monkeypa
         admission.validate_admission_record(project, unbound)
     assert current_bytes(project) == before
 
-    # status inherits the same complete comparison: the drifted on-disk
-    # record is reported invalid with the binding reason — never as a
-    # current destination
+    # status never reports the drifted on-disk record as a current destination
     (project / ".ariadne" / "current.json").write_text(json.dumps(shaped))
     report = status.build_report(argparse.Namespace(project=str(project)))
     assert report["ready"] is False
-    assert "different effective storage binding" in report["ready_reason"]
     assert report["sources"]["selection"] != "admitted"

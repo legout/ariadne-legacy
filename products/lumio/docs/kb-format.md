@@ -100,6 +100,9 @@ surface (with `aliases`); traversal results are reported as titles.
 | `sources` | conditional | list\[mapping\] | **Required unless `synthetic: true`.** A non-synthetic page must declare at least one. |
 | `claims` | no | list\[mapping\] | The subject Claims this page owns (see below). |
 | `synthetic` | no | boolean | Default `false`. Declares the page is generated from other compiled knowledge; a synthetic page may omit `sources`. |
+| `okf_exchange` | no | mapping | Passive reviewed OKF exchange metadata (ADR-0034); data, never authority. Its `frontmatter` mapping holds explicit exchange keys, e.g. `superseded_by: /new/a.md` on a retained deprecated page. Loading keeps it; `export_okf_profile3` (`okf-3`) writes `superseded_by` only when the page is deprecated and the pointer resolves, without leaving the bundle root, to an exported file. A non-mapping `okf_exchange` or `frontmatter` is a validation warning and is ignored. |
+
+**OKF Exchange Profile 3 export.** `export_okf_profile3(pages, *, bundle=None)` serializes already-authorized pages for OKF v0.3 (pin `527e81a`): one top-level `x-lumio-profile` extension key, `okf_version: "0.3"` only in the root `index.md`, subdirectory indexes without frontmatter, and percent-encoded file-relative in-bundle paths. `bundle` (the reviewed `okf_exchange.bundle` mapping) supplies optional root `title`, `description` and `license`; absent keys are omitted; `license` passes unchanged as a URI, becomes a file-relative path when it names an exported file, otherwise passes unchanged as an SPDX expression; anything else (including a conventional `LICENSE`/`LICENCE`/`COPYING`/`NOTICE` file name that is not exported) is omitted with a `license` diagnostic; other root keys are written with every string and key double-quoted so YAML 1.2 readers keep their types. Only `generated`/`verified` events with an RFC 3339 timestamp (seconds and offset) or a date are exported; when `generated` is declared but unusable, checks stay in `x-lumio-profile.verified` instead of the standard `verified`, and malformed events or actors are reported in the Profile 3 result's `diagnostics` (the Profile 1/2 result has no such field). A `computation` page exports as `Attested Computation` only with a named runtime, an http(s) or included in-bundle `attester` resource, and a fenced block inside a `Computation` section. No verification tier or event is invented. Profiles 1 and 2 are unchanged. See [ADR-0034](../project/adr/0034-okf-exchange-profile-3.md).
 
 ### `sources` entries
 
@@ -189,6 +192,30 @@ Only `accepted` entity-to-entity Claims enter the canonical traversal
 projection. Disputed and superseded Claims stay inspectable but never select
 supporting context. Extracted References (deterministic internal body links)
 remain non-canonical Discovery Graph edges and never become Claims.
+
+## Internal Markdown links
+
+A body link `[label](target)` resolves as follows (fragments and queries are
+ignored; percent-encoding is decoded once):
+
+1. A target with a URI scheme (`https:`, `mailto:`, ...) or `//host` is external.
+2. A leading `/` resolves from the Knowledge Base root.
+3. Any other target resolves from the **containing page's directory**, with
+   `.` and `..` segments normalised, so `../metrics/event-count.md` in
+   `computations/x.md` names `metrics/event-count.md`.
+
+Compatibility fallback: if the file-relative path names no page and the same
+string resolves from the Knowledge Base root, the root page is used (the
+file-relative page wins when both exist). A target that normalises outside the
+Knowledge Base root is rejected and never read; normalisation is lexical only.
+
+A target naming an existing page file always reaches that file, even when
+another page's title or alias equals the target; title/alias lookup is only the
+fallback when no such file exists. A target ending in `/` names a directory and
+never a page. Wikilinks `[[Title]]` keep title/alias resolution. The file wins
+the lookup, but the link is ambiguous (no edge) unless the named file's Canonical
+Title is unique under the Knowledge Base's case-insensitive title matching, so a
+file titled `Beta` beside a page titled `BETA` is ambiguous.
 
 ## Knowledge Base Control File (v2)
 
