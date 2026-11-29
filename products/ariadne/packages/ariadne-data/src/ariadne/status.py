@@ -123,15 +123,28 @@ def _approvals(root: Path) -> dict | None:
 def _managed_sources(root: Path, admitted: dict, approvals: dict | None) -> dict:
     if admitted["state"] == "valid":
         record = admitted["record"]
-        return {
+        # spec 0025 §4: opening no longer checks bindings, so report each one's
+        # current environment state (env reads only) instead of claiming current
+        states = admission.binding_states(record)
+        effective = (
+            "current"
+            if not states
+            else "unresolved"
+            if any(state == "unresolved" for state, _ in states.values())
+            else "not-current"
+        )
+        view = {
             "selection": "admitted",
             "entries": _entries_view(record.get("sources")),
             "identity_digest": record.get("source_digest"),
             "approval": True,
-            "effective_approval": "current",
+            "effective_approval": effective,
             "storage_bindings": record.get("storage_bindings") or {},
             "scaffold": None,
         }
+        if states:
+            view["binding_states"] = {name: state for name, (state, _) in states.items()}
+        return view
     registry_path = root / "ariadne.yaml"
     scaffold = None
     if registry_path.is_file():
