@@ -2095,6 +2095,25 @@ def _destination_stem(dest: str) -> str:
     return cleaned
 
 
+def _page_path_index(pages: Sequence[CompiledPage]) -> dict[str, CompiledPage]:
+    """Map each page's exact path stem, then its case-folded stem, to the page.
+
+    Exact stems are inserted first so a case-folded key never shadows a page
+    whose path matches exactly (``b.md`` next to ``B.md``).
+    """
+    stems = [
+        (page.path[: -len(".md")] if page.path.lower().endswith(".md") else page.path, page)
+        for page in pages
+        if page.path
+    ]
+    index: dict[str, CompiledPage] = {}
+    for stem, page in stems:
+        index.setdefault(stem, page)
+    for stem, page in stems:
+        index.setdefault(stem.casefold(), page)
+    return index
+
+
 def _resolve_link_target(
     dest: str,
     by_title: dict[str, list[CompiledPage]],
@@ -2155,14 +2174,17 @@ def _resolve_link_match(
                 continue
             if rel.lower().endswith(".md"):
                 rel = rel[: -len(".md")]
-            page = by_path.get(rel.casefold())
+            # Exact path first; the case-folded key is the compatibility fallback.
+            page = by_path.get(rel) or by_path.get(rel.casefold())
             if page is not None:
                 return page
         return None
 
     def path_win(page: CompiledPage) -> tuple[CompiledPage | None, str, str]:
-        # An edge names its target by Canonical Title; a shared title cannot identify it.
-        if len(by_title.get(page.title, ())) > 1:
+        # An edge names its target by Canonical Title; it must be unique under the
+        # same case-folded title matching as the title lookup below.
+        folded = page.title.casefold()
+        if sum(len(ps) for key, ps in by_title.items() if key.casefold() == folded) > 1:
             return None, "ambiguous", "path"
         return page, "ok", "path"
 
@@ -2334,18 +2356,13 @@ def _extract_references(
     """
     by_title: dict[str, list[CompiledPage]] = {}
     by_alias: dict[str, list[CompiledPage]] = {}
-    by_path: dict[str, CompiledPage] = {}
     for page in pages:
         if page.title:
             by_title.setdefault(page.title, []).append(page)
         for alias in page.aliases:
             if alias:
                 by_alias.setdefault(alias, []).append(page)
-        if page.path:
-            stem = page.path
-            if stem.lower().endswith(".md"):
-                stem = stem[: -len(".md")]
-            by_path.setdefault(stem.casefold(), page)
+    by_path = _page_path_index(pages)
 
     raw: list[ExtractedReference] = []
     diagnostics: list[ExtractionDiagnostic] = []

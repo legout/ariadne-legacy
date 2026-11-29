@@ -3283,6 +3283,7 @@ def test_move_preserves_resolver_precedence_and_reference_fragments(tmp_path):
             body_sections="## Overview\n\n[canonical](b.md#overview)\n"
             "[alias](c.md#overview)\n[path detail](d.md#overview)\n"
             "[title fallback](Alias%20Detail.md#overview)\n[alias fallback](b-detail.md#overview)\n"
+            "[shadowed title](Path%20Detail.md#overview)\n"
             "[[Hydraulic Press#overview|details]] and [[Hydraulic Press#overview]].\n",
         ),
         "concepts/detail.md": _entity_page("b", "entity:title-target", ["material"]).replace(
@@ -3295,6 +3296,8 @@ def test_move_preserves_resolver_precedence_and_reference_fragments(tmp_path):
         "concepts/c.md": _entity_page("Path C", "entity:path-c", ["material"]),
         "concepts/d.md": _entity_page("Path Detail", "entity:path-target", ["material"]),
         "reference/d.md": _entity_page("Wrong Detail", "entity:wrong-target", ["material"]),
+        # After the move this file would win the title-resolved link above (D2).
+        "reference/Path Detail.md": _entity_page("Shadow", "entity:shadow", ["material"]),
     }
     repo = _init_repo(tmp_path)
     kb = _write_kb(repo, control=CONTROL_V2_TWO_CATEGORIES, pages=pages)
@@ -3323,6 +3326,7 @@ def test_move_preserves_resolver_precedence_and_reference_fragments(tmp_path):
     assert "[title fallback](Alias%20Detail.md#overview)" in moved
     assert "[alias fallback](b-detail.md#overview)" in moved
     assert "[path detail](/concepts/d.md#overview)" in moved
+    assert "[shadowed title](/concepts/d.md#overview)" in moved
     _commit(repo)
     assert (
         main(

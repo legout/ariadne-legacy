@@ -923,6 +923,14 @@ def test_percent_encoded_file_destination_wins_over_title_lookup():
 
     assert [r.target_title for r in kb.extracted_references("Source")] == ["Path B"]
 
+    # The file lookup uses the exact path; a case-folded sibling never wins it.
+    exact = _page("Source", path="concepts/source.md", body="[m](b.md#top)\n")
+    upper = _page("Upper", path="concepts/B.md")
+    lower = _page("b", path="concepts/b.md")
+    kb = _kb([exact, upper, lower])
+
+    assert [r.target_title for r in kb.extracted_references("Source")] == ["b"]
+
 
 def test_trailing_slash_destination_is_a_directory_not_a_page():
     source = _page("Alpha", path="computations/x.md", body="[m](../metrics/a.md/)\n")

@@ -1920,17 +1920,16 @@ def _retarget_claim_objects(data: dict, from_id: str, to_id: str) -> bool:
 
 def _link_target_maps(pages):
     """Build the existing resolver's title, alias and path-stem inputs."""
-    by_title, by_alias, by_path = {}, {}, {}
+    from lumio_wiki.knowledge_base import _page_path_index
+
+    by_title, by_alias = {}, {}
     for page in pages:
         if page.title:
             by_title.setdefault(page.title, []).append(page)
         for alias in page.aliases:
             if alias:
                 by_alias.setdefault(alias, []).append(page)
-        if page.path:
-            stem = page.path[:-3] if page.path.lower().endswith(".md") else page.path
-            by_path.setdefault(stem.casefold(), page)
-    return by_title, by_alias, by_path
+    return by_title, by_alias, _page_path_index(pages)
 
 
 def _classify_retired_link(
@@ -1941,15 +1940,22 @@ def _classify_retired_link(
     Returns the lookup that actually won (``title``/``alias``/``path``),
     ``ambiguous``, or ``None`` when the link does not reach the retired page.
     """
-    from lumio_wiki.knowledge_base import _destination_stem, _resolve_scanned_link
+    from lumio_wiki.knowledge_base import (
+        _destination_stem,
+        _resolve_link_match,
+        _resolve_scanned_link,
+    )
 
     by_title, by_alias, by_path = _link_target_maps(pages)
     target, reason, how = _resolve_scanned_link(
         dest, link_kind, by_title, by_alias, by_path, source_dir
     )
     if reason == "ambiguous" and how == "path":
-        # The named file's Canonical Title is shared: report only if the retired page is one.
-        return "ambiguous" if len(by_title.get(retired_title, ())) > 1 else None
+        # The named file's Canonical Title collides (case-folded): report only if
+        # the retired page shares it. Empty title maps return the named file itself.
+        named, _r, _h = _resolve_link_match(dest, {}, {}, by_path, source_dir)
+        same = named is not None and named.title.casefold() == retired_title.casefold()
+        return "ambiguous" if same else None
     if reason == "ambiguous":
         stem = _destination_stem(dest).casefold()
         index = by_alias if how == "alias" else by_title
@@ -2395,7 +2401,7 @@ def assemble_entity_merge_candidate(
 
 
 def _pin_outbound_path_targets(
-    markdown: str, source_path: str, pages, *, exclude_title: str
+    markdown: str, source_path: str, pages, *, exclude_title: str, new_path: str = ""
 ) -> str:
     """Rewrite a moved page's path-resolved outbound links to stable targets (D2).
 
@@ -2403,13 +2409,15 @@ def _pin_outbound_path_targets(
     rewritten to its resolved target's root-absolute path, so the move (even
     into a directory holding a same-basename DIFFERENT Entity) cannot
     silently misroute it. The shared resolver selects the original target;
-    title/alias resolutions are left alone, and ambiguous or escaping
-    destinations are never guessed.
+    title/alias resolutions are left alone unless the same destination would
+    resolve to a different target from ``new_path``'s directory (a shadowing
+    file), and ambiguous or escaping destinations are never guessed.
     """
     from lumio_wiki.knowledge_base import _resolve_link_match, _scan_body_links
 
     by_title, by_alias, by_path = _link_target_maps(pages)
     source_dir = str(PurePosixPath(source_path).parent) if "/" in source_path else ""
+    new_dir = str(PurePosixPath(new_path).parent) if "/" in new_path else ""
     lines = markdown.splitlines(keepends=True)
     for dest, line_start, line_end, link_kind in _scan_body_links(markdown, 1):
         if link_kind == "wikilink":
@@ -2417,9 +2425,13 @@ def _pin_outbound_path_targets(
         target, reason, how = _resolve_link_match(dest, by_title, by_alias, by_path, source_dir)
         if reason != "ok" or target is None or target.title == exclude_title:
             continue
-        # Title/alias resolutions do not depend on the moving page's directory.
         if how != "path":
-            continue
+            # A title/alias winner is kept unless a file in the new directory would win.
+            after, _reason, _how = _resolve_link_match(
+                dest, by_title, by_alias, by_path, new_dir
+            )
+            if after is target:
+                continue
         suffix = re.search(r"[?#].*", dest)
         target_path = "/" + quote(target.path) + (suffix.group() if suffix else "")
         if target_path == dest:
@@ -2532,7 +2544,11 @@ def assemble_page_rename_candidate(
         # cannot silently misroute them. Mirrors the shared path-resolution
         # convention (source-dir-relative first, then global; never guessed).
         renamed_markdown = _pin_outbound_path_targets(
-            renamed_markdown, page.path, kb.pages, exclude_title=resolved_title
+            renamed_markdown,
+            page.path,
+            kb.pages,
+            exclude_title=resolved_title,
+            new_path=new_relative,
         )
     if renaming or moving:
         # Resolve own references in their original directory before the move.
