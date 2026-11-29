@@ -2,9 +2,12 @@ from __future__ import annotations
 
 import importlib
 import importlib.util
+import shutil
+from hashlib import sha256
 from pathlib import Path
 
 import pytest
+import yaml
 from lumio_wiki.knowledge_base import load_knowledge_base
 
 ROOT = Path(__file__).parents[3]
@@ -66,3 +69,403 @@ def _lumio_core_compat_available() -> bool:
 )
 def test_legacy_okf_module_aliases_the_new_owner():
     assert importlib.import_module("lumio.core.okf") is importlib.import_module("lumio_wiki.okf")
+
+
+def _profile3_pages():
+    from lumio_wiki.records import Claim, CompiledPage
+
+    return [
+        CompiledPage(
+            path="concepts/a.md",
+            title="A",
+            id="entity:a",
+            summary="A",
+            tags=["ops"],
+            lifecycle="approved",
+            visibility="public",
+            review_after="2027-01-01",
+            claims=[
+                Claim(id="claim:a-b", predicate="related_to", object="entity:b", status="accepted")
+            ],
+            body="\n# A\n",
+        ),
+        CompiledPage(
+            path="concepts/b.md", title="B", id="entity:b", visibility="public", body="\n# B\n"
+        ),
+    ]
+
+
+def _frontmatter(markdown):
+    _, header, body = markdown.split("---", 2)
+    return yaml.safe_load(header), body
+
+
+def test_profile3_profile2_bytes_unchanged():
+    import msgspec
+    from lumio_wiki.okf import export_okf_profile1, export_okf_profile2, export_okf_profile3
+
+    pages = _profile3_pages()
+    # ADR-0034: the Profile 1/2 result schema is unchanged; only Profile 3 reports diagnostics.
+    for exporter in (export_okf_profile1, export_okf_profile2):
+        result = exporter(pages)
+        assert "diagnostics" not in result.__struct_fields__
+        assert b'"diagnostics"' not in msgspec.json.encode(result)
+    assert "diagnostics" in export_okf_profile3(pages).__struct_fields__
+    # SHA-256 of every Profile 2 output file at the approved base revision.
+    assert {
+        path: sha256(text.encode()).hexdigest()
+        for path, text in export_okf_profile2(pages).files.items()
+    } == {
+        "concepts/a.md": "ee208bbd8e653bd50284c1295895fa8f988ec9288d4620334aa9288f33a5cb76",
+        "concepts/b.md": "1beb16b589e360566d730743e714b388a0629d2403db129a81ed19ad5c061232",
+        "concepts/index.md": "2a4565978c03d38883576ccd5e7370b18fa81894401f39730dbc4654fc05df08",
+        "index.md": "913376a14106fec3edb26ad4c43604dc9ce1046dbd3fd449c64bcb87f37db2ee",
+    }
+
+
+def test_profile3_export_row1():
+    from lumio_wiki.okf import export_okf_profile3
+    from lumio_wiki.records import Claim, CompiledPage
+
+    pages = _profile3_pages()
+    pages.append(CompiledPage(path="c.md", title="C", body="# C\n"))
+    pages.append(
+        CompiledPage(
+            path="d.md",
+            title="D",
+            claims=[
+                Claim(id="claim:d-b", predicate="related_to", object="entity:b", status="accepted")
+            ],
+            body="\nSee [B][docs].\n\n[DOCS]: concepts/b.md\n",
+        )
+    )
+    exported = export_okf_profile3(pages, bundle={"title": "Ops"})
+    root, _ = _frontmatter(exported.files["index.md"])
+    assert root["okf_version"] == "0.3"
+    assert root["title"] == "Ops"
+    assert "description" not in root and "license" not in root
+    assert not exported.files["concepts/index.md"].startswith("---")
+    page_text = exported.files["concepts/a.md"]
+    front, body = _frontmatter(page_text)
+    assert front["type"] == "Lumio Compiled Page"
+    assert front["description"] == "A"
+    assert front["tags"] == ["ops"]
+    assert front["status"] == "stable"
+    assert front["stale_after"] == "2027-01-01"
+    assert 'stale_after: "2027-01-01"' in page_text or "stale_after: '2027-01-01'" in page_text
+    assert {
+        key: front["x-lumio-profile"][key]
+        for key in ("profile", "profile_version", "okf_version", "okf_pin")
+    } == {
+        "profile": "Lumio OKF Exchange Profile 3",
+        "profile_version": 3,
+        "okf_version": "v0.3",
+        "okf_pin": "527e81aff55992be21507e97004286789126f88c",
+    }
+    assert "lumio" not in front and "verified" not in front
+    assert body.count("](b.md)") == 1
+    # The closing delimiter is its own line whatever the body starts with.
+    c_lines = exported.files["c.md"].split("\n")
+    closing = c_lines.index("---", 1)
+    assert "\n".join(c_lines[closing + 1 :]) == "# C\n"
+    # A case-insensitively matched reference-style link already links B.
+    assert "See also" not in exported.files["d.md"]
+
+
+def test_profile3_export_row3_retains_verification_history():
+    from lumio_wiki.okf import export_okf_profile3
+    from lumio_wiki.records import AriadneProfile, CompiledPage
+
+    events = [{"by": "human:ann", "at": "2026-06-01"}, {"by": "team:finance", "at": "2026-06-02"}]
+    page = CompiledPage(
+        path="a.md",
+        title="A",
+        body="\n# A\n",
+        ariadne_profile=AriadneProfile(
+            version=1,
+            kind="reference",
+            native={
+                "generated": {"by": "writer/1", "at": "2026-06-02T00:00:00Z"},
+                "verified": events,
+            },
+        ),
+    )
+    front, _ = _frontmatter(export_okf_profile3([page]).files["a.md"])
+    assert front["generated"] == {"by": "writer/1", "at": "2026-06-02T00:00:00Z"}
+    assert front["verified"] == events
+    assert "tier" not in front
+
+    # A declared generation without a usable instant is not absence: the older
+    # check stays in the extension and never becomes standard current evidence.
+    for generated in (
+        {"by": "writer/1"},
+        {"by": "writer/1", "at": "2026-06-02T00:00:00"},
+        {"by": "writer/1", "at": "yesterday"},
+    ):
+        rewritten = CompiledPage(
+            path="a.md",
+            title="A",
+            body="\n# A\n",
+            ariadne_profile=AriadneProfile(
+                version=1,
+                kind="reference",
+                native={"generated": generated, "verified": events[:1]},
+            ),
+        )
+        exported = export_okf_profile3([rewritten])
+        front, _ = _frontmatter(exported.files["a.md"])
+        assert "generated" not in front and "verified" not in front
+        assert front["x-lumio-profile"]["verified"] == events[:1]
+        assert any(d.kind == "generated" for d in exported.diagnostics)
+
+    # Only RFC 3339 timestamps with seconds and offset, or plain dates, count;
+    # a malformed actor is kept verbatim and diagnosed.
+    mixed = CompiledPage(
+        path="a.md",
+        title="A",
+        body="\n# A\n",
+        ariadne_profile=AriadneProfile(
+            version=1,
+            kind="reference",
+            native={
+                "verified": [
+                    {"by": "Ann Smith", "at": "2026-06-01"},
+                    {"by": "human:bo", "at": "2026-06-01T10:00"},
+                    {"by": "human:cy", "at": "June 3"},
+                ]
+            },
+        ),
+    )
+    exported = export_okf_profile3([mixed])
+    front, _ = _frontmatter(exported.files["a.md"])
+    assert front["verified"] == [{"by": "Ann Smith", "at": "2026-06-01"}]
+    assert [d.kind for d in exported.diagnostics].count("actor") == 1
+    assert [d.kind for d in exported.diagnostics].count("verified") == 2
+
+
+def test_profile3_export_row4_only_explicit_included_forwarding():
+    from lumio_wiki.okf import export_okf_profile3
+    from lumio_wiki.records import CompiledPage
+
+    old = CompiledPage(
+        path="old/a.md",
+        title="Old",
+        lifecycle="deprecated",
+        body="\n# Old\n",
+        okf_exchange={"frontmatter": {"superseded_by": "/new/a.md"}},
+    )
+    new = CompiledPage(path="new/a.md", title="New", body="\n# New\n")
+    files = export_okf_profile3([old, new]).files
+    assert _frontmatter(files["old/a.md"])[0]["status"] == "deprecated"
+    assert _frontmatter(files["old/a.md"])[0]["superseded_by"] == "../new/a.md"
+    assert "superseded_by" not in _frontmatter(export_okf_profile3([old]).files["old/a.md"])[0]
+    escaping = CompiledPage(
+        path="old/a.md",
+        title="Old",
+        lifecycle="deprecated",
+        body="\n# Old\n",
+        okf_exchange={"frontmatter": {"superseded_by": "../../n.md"}},
+    )
+    namesake = CompiledPage(path="n.md", title="N", body="\n# N\n")
+    escaped = export_okf_profile3([escaping, namesake]).files
+    assert "superseded_by" not in _frontmatter(escaped["old/a.md"])[0]
+    moved = export_okf_profile3([new]).files
+    assert "old/a.md" not in moved
+    assert "superseded_by" not in _frontmatter(moved["new/a.md"])[0]
+
+
+def test_profile3_export_row6_computation_requires_checker():
+    from lumio_wiki.okf import export_okf_profile3
+    from lumio_wiki.records import AriadneProfile, CompiledPage
+
+    pending = CompiledPage(
+        path="pending.md",
+        title="Pending",
+        body="\n# Pending\n",
+        ariadne_profile=AriadneProfile(
+            version=1, kind="computation", native={"runtime": "duckdb", "attestation": "pending"}
+        ),
+    )
+    qualified = CompiledPage(
+        path="qualified.md",
+        title="Qualified",
+        body="\n# Qualified\n\n## Computation\n\n```sql\nSELECT 1\n```\n",
+        ariadne_profile=AriadneProfile(
+            version=1,
+            kind="computation",
+            native={"runtime": "duckdb", "attester": "https://example.org/checker"},
+        ),
+    )
+    files = export_okf_profile3([pending, qualified]).files
+    first, _ = _frontmatter(files["pending.md"])
+    assert first["type"] == "computation"
+    assert (
+        not {"runtime", "attester", "executor", "computation", "parameters", "attestation"}
+        & first.keys()
+    )
+    second, _ = _frontmatter(files["qualified.md"])
+    assert second["type"] == "Attested Computation"
+    assert second["runtime"] == "duckdb"
+    assert second["attester"]["resource"] == "https://example.org/checker"
+
+    fence = "```sql\nSELECT 1\n```\n"
+    url = "https://example.org/checker"
+
+    def exported_type(native, body):
+        page = CompiledPage(
+            path="c.md",
+            title="C",
+            body=body,
+            ariadne_profile=AriadneProfile(version=1, kind="computation", native=native),
+        )
+        front, _ = _frontmatter(export_okf_profile3([page]).files["c.md"])
+        if front["type"] != "Attested Computation":
+            assert (
+                not {"runtime", "attester", "executor", "computation", "parameters"} & front.keys()
+            )
+        return front["type"]
+
+    duckdb = {"runtime": "duckdb"}
+    # An actor label is not a checker resource.
+    label = {**duckdb, "attester": "expert:dana"}
+    assert exported_type(label, "\n## Computation\n\n" + fence) == "computation"
+    # A fence in a subsection still belongs to the Computation section.
+    in_subsection = "\n# Computation\n\n## Query\n\n" + fence
+    assert exported_type({**duckdb, "attester": url}, in_subsection) == "Attested Computation"
+    # A sibling section ends Computation; a heading inside a fence is no heading.
+    sibling = "\n## Computation\n\nText.\n\n## Notes\n\n" + fence
+    assert exported_type({**duckdb, "attester": url}, sibling) == "computation"
+    fenced_heading = "\n```md\n## Computation\n```\n\n" + fence
+    assert exported_type({**duckdb, "attester": url}, fenced_heading) == "computation"
+    # Pending never attests, even with a checker and a sanctioned fence.
+    pending_full = {**duckdb, "attester": url, "attestation": "pending"}
+    assert exported_type(pending_full, "\n## Computation\n\n" + fence) == "computation"
+
+
+def test_profile3_export_file_relative_encoded_paths():
+    from lumio_wiki.okf import export_okf_profile3
+    from lumio_wiki.records import AriadneProfile, Claim, CompiledPage, Source
+
+    page = CompiledPage(
+        path="concepts/a.md",
+        title="A",
+        claims=[
+            Claim(id="claim:a-b", predicate="related_to", object="entity:b", status="accepted")
+        ],
+        sources=[Source(id="s", title="S", url="/refs/source file.md")],
+        body="\n# A\n",
+        ariadne_profile=AriadneProfile(
+            version=1, kind="reference", native={"resource": "/refs/source file.md"}
+        ),
+    )
+    target = CompiledPage(path="refs/source file.md", title="B", id="entity:b", body="\n# B\n")
+    files = export_okf_profile3([page, target]).files
+    front, body = _frontmatter(files["concepts/a.md"])
+    assert front["resource"] == "../refs/source%20file.md"
+    assert front["sources"][0]["resource"] == "../refs/source%20file.md"
+    assert body.count("](../refs/source%20file.md)") == 1
+
+    odd = CompiledPage(path="café #?.md", title="Odd", body="\n# Odd\n")
+    deep = CompiledPage(
+        path="x/y/deep.md",
+        title="Deep",
+        sources=[
+            Source(id="s", title="S", url="../../café #?.md"),
+            Source(id="t", title="T", url="../../caf%C3%A9.md"),
+            Source(id="u", title="U", url="https://example.org/a b"),
+            Source(id="scope:finance warehouse", title="F"),
+        ],
+        body="\n# Deep\n",
+    )
+    files = export_okf_profile3([odd, deep], bundle={"license": "café #?.md"}).files
+    resources = [s["resource"] for s in _frontmatter(files["x/y/deep.md"])[0]["sources"]]
+    assert resources == [
+        "../../caf%C3%A9%20%23%3F.md",
+        "../../caf%C3%A9.md",
+        "https://example.org/a b",
+        "scope:finance warehouse",
+    ]
+    assert _frontmatter(files["index.md"])[0]["license"] == "caf%C3%A9%20%23%3F.md"
+    lic = CompiledPage(path="LICENSE", title="License", body="\n# License\n")
+    for license_value, pages, expected in (
+        ("MIT OR Apache-2.0", [odd], "MIT OR Apache-2.0"),
+        (
+            "(MIT AND GPL-2.0+) OR Apache-2.0 WITH LLVM-exception",
+            [odd],
+            "(MIT AND GPL-2.0+) OR Apache-2.0 WITH LLVM-exception",
+        ),
+        ("LicenseRef-project.md", [odd], "LicenseRef-project.md"),
+        ("DocumentRef-spdx.x:LicenseRef-a.b", [odd], "DocumentRef-spdx.x:LicenseRef-a.b"),
+        ("Unlicense", [odd], "Unlicense"),
+        ("https://example.org/license", [odd], "https://example.org/license"),
+        ("LICENSE", [odd, lic], "LICENSE"),
+        ("LICENSE", [odd], None),
+        ("../LICENSE.md", [odd], None),
+        ("LICENSE.md", [odd], None),
+        ("copying.txt", [odd], None),
+        ("MIT OR", [odd], None),
+    ):
+        exported = export_okf_profile3(pages, bundle={"license": license_value})
+        root, _ = _frontmatter(exported.files["index.md"])
+        assert root.get("license") == expected, license_value
+        notes = [d.path for d in exported.diagnostics if d.kind == "license"]
+        assert notes == ([] if expected else ["index.md"]), license_value
+
+
+def test_profile3_exchange_frontmatter_survives_page_loading(tmp_path):
+    kb_dir = tmp_path / "kb"
+    shutil.copytree(FIXTURES / "valid", kb_dir)
+    path = kb_dir / "overview.md"
+    content = path.read_text(encoding="utf-8")
+    path.write_text(
+        content.replace(
+            'title: "Lumio Overview"',
+            'title: "Lumio Overview"\nokf_exchange:\n  frontmatter:\n    superseded_by: /new/a.md',
+            1,
+        ),
+        encoding="utf-8",
+    )
+    kb, report = load_knowledge_base(kb_dir)
+    assert report.is_valid
+    page = next(page for page in kb.pages if page.path == "overview.md")
+    assert page.okf_exchange == {"frontmatter": {"superseded_by": "/new/a.md"}}
+
+    for value in ("okf_exchange: oops", "okf_exchange:\n  frontmatter: oops"):
+        path.write_text(
+            content.replace('title: "Lumio Overview"', f'title: "Lumio Overview"\n{value}', 1),
+            encoding="utf-8",
+        )
+        kb, report = load_knowledge_base(kb_dir)
+        assert report.is_valid
+        assert [
+            issue.severity
+            for issue in report.issues
+            if issue.file == "overview.md" and issue.field == "okf_exchange"
+        ] == ["warning"]
+
+
+def test_profile3_export_root_foreign_metadata_stays_typed():
+    from lumio_wiki.okf import export_okf_profile3
+    from lumio_wiki.records import CompiledPage
+
+    page = CompiledPage(path="a.md", title="A", body="\n# A\n")
+    bundle = {
+        "x-vendor": {"ids": ["1e3", "0o15"], "flag": "yes", "since": "2026-01-01", "rank": 7},
+        "x-live": True,
+        "1e3": "0o15",
+    }
+    text = export_okf_profile3([page], bundle=bundle).files["index.md"]
+    root, _ = _frontmatter(text)
+    assert root["x-vendor"] == {
+        "ids": ["1e3", "0o15"],
+        "flag": "yes",
+        "since": "2026-01-01",
+        "rank": 7,
+    }
+    assert root["x-live"] is True and root["1e3"] == "0o15"
+    # YAML 1.2 core would resolve these plain scalars to numbers/booleans: they
+    # must be quoted, keys included, while real numbers/booleans stay plain.
+    for token in ('"1e3"', '"0o15"', '"yes"', '"2026-01-01"', '"x-vendor"', '"ids"'):
+        assert token in text
+    assert '"1e3": "0o15"' in text
+    assert "7" in text and '"7"' not in text and "true" in text
