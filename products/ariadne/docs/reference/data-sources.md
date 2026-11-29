@@ -46,6 +46,8 @@ For PostgreSQL, set the DSN in the environment and put only its variable name in
 export ARIADNE_FINANCE_DSN='postgresql://…'
 ```
 
+When an admitted source's binding cannot be resolved (for example, its `connection_env` variable is unset) or now resolves to a different endpoint, the served release skips that source: reads of it refuse by name, and other sources keep answering. Limit: a source that resolves but is physically unavailable (a moved file or an offline server) still makes the query runtime fail at open, even when no query reads it.
+
 Inline connection strings and URL credentials are rejected. Relative paths resolve according to the registry/project route; URI paths such as `https://` or `s3://` are not treated as current-directory-relative paths.
 
 ## Storage profiles
