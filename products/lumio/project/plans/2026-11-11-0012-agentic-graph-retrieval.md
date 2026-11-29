@@ -2,7 +2,7 @@
 
 Status: **owner-approved plan revision 1, ticketized**. Created: 2026-11-12.
 Overview editorial revision: **2**, 2026-11-12; no behavior/task-scope change.
-Execution authorized: **no**. Tracker publication: **authorized and performed**.
+Execution authorized: **G1 only** (owner, 2026-11-29; see the owner amendment below); G2–G4 and V: no. Tracker publication: **authorized and performed**.
 
 Owner **“ok. ticketize”**, 2026-11-12 approved plan0012 r1 and its named epic,
 four feature issues, frozen source publication and scoped cross-reference
@@ -48,11 +48,20 @@ Preserve unrelated dirty Context-foundation documentation. Refresh actual code
 and source correspondence before execution or worktree handoff; issue status
 alone does not establish prerequisite delivery.
 
+## Owner amendment 2026-11-29 (G1)
+
+Owner decisions of 2026-11-29, recorded on [#117](https://github.com/legout/ariadne/issues/117):
+
+- **G1 execution is authorized.** G2–G4 and V stay gated as written.
+- **Pi target:** the host capability checkpoint qualifies Pi **1.7.0**, and CI pins `@earendil-works/pi-coding-agent@1.7.0`. Every "Pi 1.5.2" in revision 1 and in the frozen snapshots reads 1.7.0. The checkpoint reads that release's extension and SDK documentation and re-qualifies the existing disclosure guard on it.
+- **Delivery cut:** G1 is delivered through four sequential issues: [#258](https://github.com/legout/ariadne/issues/258) qualifies bounded calls on Pi, with a stop if a required bound cannot be enforced; [#259](https://github.com/legout/ariadne/issues/259) delivers a bounded plan through the local SDK and CLI; [#260](https://github.com/legout/ariadne/issues/260) resumes a scoped plan through the authenticated Workspace tools; [#261](https://github.com/legout/ariadne/issues/261) wires the Pi command and guard. #117 stays the canonical G1 body and acceptance point and closes only when all four are accepted; #118 still waits for #117.
+- **Standalone stdio MCP server:** unchanged. Its v1 surface keeps exactly eight tools. G1's public surface is the SDK, the CLI and the authenticated Workspace tools; `mcp_server.py` is not an owned file of G1.
+
 ## Canonical task ownership
 
 | Task | Canonical body | Slice |
 | --- | --- | --- |
-| G1 | [#117](https://github.com/legout/ariadne/issues/117) | Bounded Core/Workspace/Pi planning, persistent budgets/resume; Pi 1.5.2 capability checkpoint first |
+| G1 | [#117](https://github.com/legout/ariadne/issues/117) | Bounded Core/Workspace/Pi planning, persistent budgets/resume; Pi 1.7.0 capability checkpoint first (amended 2026-11-29) |
 | G2 | [#118](https://github.com/legout/ariadne/issues/118) | Typed bounded Graph Context with exact supporting page Evidence |
 | G3 | [#119](https://github.com/legout/ariadne/issues/119) | Separate communities, retained unverified reports/bundles, exact readback and Global Search |
 | G4 | [#120](https://github.com/legout/ariadne/issues/120) | Optional semantic Entity-resolution candidate; adoption disabled pending V |
@@ -172,8 +181,8 @@ specific scenario; it cannot redefine the expected result.
 
 ## Next execution gate
 
-Ticket publication is complete; implementation is **not authorized**.
-Specific prerequisites remain: #103's accepted managed view, qualified Pi 1.5.2
+Ticket publication is complete; implementation is **not authorized**, except G1 (owner amendment 2026-11-29).
+Specific prerequisites remain: #103's accepted managed view, qualified Pi 1.7.0
 budget hooks, compatible optional NetworkX installation, #107 baseline evaluation
 before adoption, and authority for the final named host/model/fixture journey.
 Do not silently switch runtimes, weaken Evidence Bundles or narrow the approved
