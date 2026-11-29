@@ -3058,6 +3058,37 @@ def _classify_reserved_artifact(
     return ReservedArtifactClassification(valid=True)
 
 
+def _restore_invalid_event_instants(data: dict[str, Any], text: str, relative: str) -> None:
+    """Keep the authored spelling of an unquoted out-of-RFC-3339 event instant.
+
+    msgspec normalises e.g. ``+01:60`` to ``+02:00`` before the Profile 3
+    exporter can see it. For ``ariadne_profile.native.generated.at`` and
+    ``verified[].at`` only, an aware datetime whose authored text is not a valid
+    RFC 3339 instant is replaced by that text, so the exporter withholds and
+    diagnoses it like the quoted form. Every other value is left as decoded.
+    """
+    profile = data.get("ariadne_profile")
+    native = profile.get("native") if isinstance(profile, dict) else None
+    if not isinstance(native, dict):
+        return
+    events = [native.get("generated"), *(native.get("verified") or [])]
+    if not any(isinstance(e, dict) and isinstance(e.get("at"), datetime) for e in events if e):
+        return
+    from lumio_wiki.okf import _p3_decode_yaml, _p3_valid_instant
+
+    try:
+        raw = _parse_frontmatter(text, Path(relative), _p3_decode_yaml)[0]
+        raw_native = raw["ariadne_profile"]["native"]
+        raw_events = [raw_native.get("generated"), *(raw_native.get("verified") or [])]
+        for event, raw_event in zip(events, raw_events, strict=True):
+            if isinstance(event, dict) and isinstance(event.get("at"), datetime):
+                at = raw_event["at"]
+                if isinstance(at, str) and not _p3_valid_instant(at):
+                    event["at"] = at
+    except (FrontmatterError, KeyError, TypeError, AttributeError, ValueError):
+        return  # shortcut: keep the default decoding if the pinned re-read disagrees
+
+
 def _parse_page(
     text: str, relative: str
 ) -> tuple[CompiledPage, dict[str, Any], list[ValidationIssue]]:
@@ -3071,6 +3102,7 @@ def _parse_page(
     without reparsing Claim frontmatter downstream.
     """
     data, body, body_start_line = _parse_frontmatter(text, Path(relative))
+    _restore_invalid_event_instants(data, text, relative)
     claims, claim_issues = _as_claims(data.get("claims"), relative)
     review_after, _review_issues = _as_review_after(data.get("review_after"), relative)
     profile, _profile_errors = parse_ariadne_profile(data.get("ariadne_profile"), where=relative)

@@ -216,7 +216,7 @@ def test_profile3_export_row1():
     assert "See also" not in exported.files["e.md"]
 
 
-def test_profile3_export_row3_retains_verification_history():
+def test_profile3_export_row3_retains_verification_history(tmp_path):
     from lumio_wiki.okf import export_okf_profile3
     from lumio_wiki.records import AriadneProfile, CompiledPage
 
@@ -290,6 +290,49 @@ def test_profile3_export_row3_retains_verification_history():
     ]
     assert [d.kind for d in exported.diagnostics].count("actor") == 1
     assert [d.kind for d in exported.diagnostics].count("verified") == 3
+
+    # #270: the same events written UNQUOTED in a loaded page. An out-of-RFC-3339
+    # offset (YAML decoding would normalise +01:60 to +02:00) is withheld and
+    # diagnosed; valid timestamps and plain dates behave as before.
+    def load_overview(generated_at: str):
+        kb_dir = tmp_path / f"kb-{len(generated_at)}-{generated_at[-5:]}"
+        shutil.copytree(FIXTURES / "valid", kb_dir)
+        path = kb_dir / "overview.md"
+        path.write_text(
+            path.read_text(encoding="utf-8").replace(
+                'title: "Lumio Overview"',
+                'title: "Lumio Overview"\nariadne_profile:\n  version: 1\n  kind: reference\n'
+                "  required_policies: []\n  native:\n    type: reference\n"
+                '    title: "T"\n    description: "D"\n    tags: [t]\n'
+                "    sources:\n      - { id: s, title: S }\n"
+                f"    generated: {{ by: writer/1, at: {generated_at} }}\n"
+                "    verified:\n"
+                "      - { by: human:ann, at: 2026-06-01 }\n"
+                "      - { by: human:di, at: 2026-06-02T10:15:00+01:60 }\n"
+                "      - { by: human:ed, at: 2026-06-02T10:15:00+05:30 }\n"
+                "      - { by: human:fy, at: 2026-06-02T10:15:00Z }",
+                1,
+            ),
+            encoding="utf-8",
+        )
+        kb, report = load_knowledge_base(kb_dir)
+        assert not [i for i in report.issues if i.severity == "error"]
+        pages = [p for p in kb.public_pages() if p.path == "overview.md"]
+        exported = export_okf_profile3(pages)
+        return _frontmatter(exported.files["overview.md"])[0], exported.diagnostics
+
+    front, diagnostics = load_overview("2026-06-02T10:15:00Z")
+    assert front["generated"]["at"] == "2026-06-02T10:15:00+00:00"
+    assert front["verified"] == [
+        {"by": "human:ann", "at": "2026-06-01"},
+        {"by": "human:ed", "at": "2026-06-02T10:15:00+05:30"},
+        {"by": "human:fy", "at": "2026-06-02T10:15:00+00:00"},
+    ]
+    assert [d.kind for d in diagnostics].count("verified") == 1
+
+    front, diagnostics = load_overview("2026-06-02T10:15:00+01:60")
+    assert "generated" not in front and "verified" not in front
+    assert [d.kind for d in diagnostics].count("generated") == 1
 
 
 def test_profile3_export_row4_only_explicit_included_forwarding():
