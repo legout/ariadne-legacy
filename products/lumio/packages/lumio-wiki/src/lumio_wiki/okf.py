@@ -31,7 +31,7 @@ from datetime import datetime as _datetime_cls
 from enum import StrEnum
 from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, Any
-from urllib.parse import unquote
+from urllib.parse import unquote, urlsplit
 
 import msgspec
 
@@ -128,6 +128,18 @@ class OkfBrokenBodyLink(msgspec.Struct, frozen=True):
     description: str = "broken Markdown body link to a target absent from the bundle"
 
 
+class OkfExportDiagnostic(msgspec.Struct, frozen=True):
+    """A non-blocking Profile 3 export note: a value kept out of standard OKF fields.
+
+    ``kind`` names the field family (``generated``, ``verified``, ``actor``);
+    the message never carries page body content.
+    """
+
+    path: str
+    kind: str
+    message: str
+
+
 class OkfProfile1Export(msgspec.Struct, frozen=True):
     """The logical OKF Exchange Profile 1 directory-tree export.
 
@@ -149,6 +161,7 @@ class OkfProfile1Export(msgspec.Struct, frozen=True):
     public_page_count: int = 0
     excluded_relationships: list[OkfExcludedRelationship] = msgspec.field(default_factory=list)
     broken_body_links: list[OkfBrokenBodyLink] = msgspec.field(default_factory=list)
+    diagnostics: list[OkfExportDiagnostic] = msgspec.field(default_factory=list)
 
 
 # Profile 2 uses the same logical directory-tree transport shape with different
@@ -251,6 +264,8 @@ def _materialize_relationship_body_links(
     page: CompiledPage,
     relationships: Sequence[Relationship],
     authorized_paths: dict[str, str],
+    *,
+    casefold_labels: bool = False,
 ) -> str:
     """Append missing typed-edge links for the authorized OKF bundle.
 
@@ -264,7 +279,7 @@ def _materialize_relationship_body_links(
     source_dir = _page_dir(page.path)
     existing_paths = {
         unquote(resolved)
-        for raw_target in _iter_markdown_link_targets(page.body)
+        for raw_target in _iter_markdown_link_targets(page.body, casefold_labels=casefold_labels)
         if (resolved := _resolve_internal_link(raw_target, source_dir)) is not None
         and resolved.lower().endswith(".md")
     }
@@ -535,7 +550,7 @@ _SHORTCUT_LINK_RE = re.compile(r"(?<!\!)\[([^\]]+)\](?![\(\[])")
 _LINK_DEFINITION_RE = re.compile(r"^ {0,3}\[([^\]]+)\]:\s*(?:<([^>]*)>|(\S+))(?:\s+.*)?$")
 
 
-def _iter_markdown_link_targets(text: str):
+def _iter_markdown_link_targets(text: str, *, casefold_labels: bool = False):
     """Yield the raw destination of every Markdown link in ``text``.
 
     Handles inline ``[label](dest)`` and ``[label](<dest>)`` links plus
@@ -543,15 +558,19 @@ def _iter_markdown_link_targets(text: str):
     latter resolved against ``[ref]: dest`` definitions found on their own
     lines. An optional title after the destination is dropped; angle brackets
     around a destination are stripped. Images are excluded. Reference labels
-    are matched exactly (no case-folding): Lumio titles are case-sensitive and
-    the diagnostic is best-effort.
+    are matched exactly (no case-folding) unless ``casefold_labels`` asks for
+    CommonMark label matching (case fold, collapsed whitespace; Profile 3).
     """
+
+    def _label(raw: str) -> str:
+        return " ".join(raw.split()).casefold() if casefold_labels else raw.strip()
+
     definitions: dict[str, str] = {}
     scan_lines: list[str] = []
     for line in text.splitlines():
         match = _LINK_DEFINITION_RE.match(line)
         if match:
-            label = match.group(1).strip()
+            label = _label(match.group(1))
             destination = match.group(2) if match.group(2) is not None else (match.group(3) or "")
             definitions[label] = destination.strip()
         else:
@@ -579,13 +598,13 @@ def _iter_markdown_link_targets(text: str):
     for match in list(_REFERENCE_LINK_RE.finditer(body)):
         label, ref = match.group(1), match.group(2)
         _blank(match)
-        key = (ref or label).strip()
+        key = _label(ref or label)
         if key in definitions:
             yield definitions[key]
 
     # Shortcut reference links: [label] with a matching definition.
     for match in _SHORTCUT_LINK_RE.finditer(body):
-        key = match.group(1).strip()
+        key = _label(match.group(1))
         if key in definitions:
             yield definitions[key]
 
@@ -702,6 +721,8 @@ def _export_okf_profile(
     authorized_paths = {page.title: page.path for page in authorized}
     title_by_entity = {page.id: page.title for page in authorized if page.id}
     known_paths = _bundle_paths(authorized)
+    p3 = profile_version == OKF_PROFILE3_VERSION
+    diagnostics: list[OkfExportDiagnostic] = []
 
     files: dict[str, str] = {}
     excluded_map: dict[tuple[str, str], int] = {}
@@ -710,7 +731,13 @@ def _export_okf_profile(
         page_relationships = _page_relationships(page, title_by_entity)
         if profile_version == OKF_PROFILE3_VERSION:
             files[page.path] = _render_compiled_page_profile3(
-                page, authorized_titles, authorized_paths, page_relationships, page_paths
+                page,
+                authorized_titles,
+                authorized_paths,
+                page_relationships,
+                page_paths,
+                known_paths,
+                diagnostics,
             )
         elif profile_version == OKF_PROFILE2_VERSION:
             files[page.path] = _render_compiled_page_profile2(
@@ -731,7 +758,7 @@ def _export_okf_profile(
         # the exported bundle (typically to a filtered page) are reported. The
         # serializer detects them only against the authorized set it holds.
         source_dir = _page_dir(page.path)
-        for raw_target in _iter_markdown_link_targets(page.body):
+        for raw_target in _iter_markdown_link_targets(page.body, casefold_labels=p3):
             resolved = _resolve_internal_link(raw_target, source_dir)
             if resolved is None:
                 continue
@@ -742,7 +769,7 @@ def _export_okf_profile(
             broken_map[page.path] = broken_map.get(page.path, 0) + 1
 
     if profile_version == OKF_PROFILE3_VERSION:
-        files.update(_render_nav_indexes_profile3(authorized, bundle or {}))
+        files.update(_render_nav_indexes_profile3(authorized, bundle or {}, known_paths))
     else:
         files.update(_render_nav_indexes(authorized, profile_version=profile_version))
 
@@ -785,6 +812,7 @@ def _export_okf_profile(
         public_page_count=len(authorized),
         excluded_relationships=excluded,
         broken_body_links=broken,
+        diagnostics=diagnostics,
     )
 
 
@@ -826,60 +854,151 @@ def export_okf_profile2(pages: Sequence[CompiledPage]) -> OkfProfile2Export:
 _P3_VERBATIM_KINDS = frozenset(
     {"dataset", "table", "reference", "metric", "policy", "skill", "answer_example"}
 )
-_P3_COMPUTATION_HEADING_RE = re.compile(r"^#{1,6}\s+Computation\s*#*\s*$", re.IGNORECASE)
+_P3_ATX_HEADING_RE = re.compile(r"^ {0,3}(#{1,6})(?:[ \t]+(.*?))?(?:[ \t]+#+)?[ \t]*$")
+_P3_FENCE_RE = re.compile(r"^ {0,3}(`{3,}|~{3,})(.*)$")
 _P3_URI_SCHEME_RE = re.compile(r"^[A-Za-z][A-Za-z0-9+.-]*:")
+_P3_DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+_P3_TIMESTAMP_RE = re.compile(
+    r"^\d{4}-\d{2}-\d{2}[Tt ]\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:[Zz]|[+-]\d{2}:\d{2})$"
+)
+# OKF §5.3 actors: ``producer/version`` or ``scheme:id``.
+_P3_ACTOR_RE = re.compile(r"^(?:[A-Za-z][A-Za-z0-9+._-]*:\S+|[^\s/:]+/[^\s/]+)$")
+# shortcut: a license is a path only with a slash or a text-file suffix, else an SPDX
+# expression; upgrade when the reviewed license field states its kind explicitly.
+_P3_LICENSE_PATH_RE = re.compile(r"/|\.(?:md|markdown|txt|rst|html?)$", re.IGNORECASE)
 # Root-index keys the serializer owns; a reviewed bundle mapping cannot override them.
 _P3_RESERVED_ROOT_KEYS = frozenset({"type", "okf_version", OKF_PROFILE3_EXTENSION_KEY, "lumio"})
 
 
 def _p3_relative_ref(target: str, source_dir: str) -> str:
-    """Return the percent-encoded file-relative form of a root-relative bundle path.
+    """Return the percent-encoded file-relative form of an in-bundle path reference.
 
-    Absolute URIs, already-relative references and non-path scope descriptors
-    travel unchanged.
+    Absolute URIs and scheme-qualified scope descriptors travel unchanged;
+    root-relative paths become file-relative; relative paths are encoded once.
     """
-    if not target.startswith("/") or target.startswith("//"):
+    if target.startswith("//") or _P3_URI_SCHEME_RE.match(target):
         return target
+    if not target.startswith("/"):
+        return _markdown_link_destination(unquote(target))
     relative = posixpath.relpath(unquote(target).lstrip("/"), start=source_dir or ".")
     return _markdown_link_destination(relative)
 
 
-def _p3_event_scalar(value: Any) -> str | None:
-    """Return a dated event field as text, or None when it is not a scalar date/actor."""
-    if isinstance(value, (_datetime_cls, _date_cls)):
-        return value.isoformat()
-    if isinstance(value, str) and value:
-        return value
-    return None
+def _p3_bundle_target(pointer: str, source_dir: str, included: set[str]) -> str | None:
+    """Resolve a path pointer lexically to an included bundle file, never clamping.
 
-
-def _p3_event(raw: Any) -> tuple[str, str] | None:
-    """Return a dated ``(by, at)`` event, or None when either part is missing."""
-    if not isinstance(raw, Mapping):
+    Returns None for absolute URIs, pointers leaving the bundle root, and
+    targets outside ``included``.
+    """
+    if not pointer or pointer.startswith("//") or _P3_URI_SCHEME_RE.match(pointer):
         return None
-    by, at = _p3_event_scalar(raw.get("by")), _p3_event_scalar(raw.get("at"))
-    if by is None or at is None:
-        return None
-    return by, at
+    path = unquote(pointer)
+    if path.startswith("/"):
+        base: tuple[str, ...] = ()
+        path = path.lstrip("/")
+    else:
+        base = PurePosixPath(source_dir).parts if source_dir else ()
+    parts: list[str] = []
+    for part in (*base, *path.split("/")):
+        if part in ("", "."):
+            continue
+        if part == "..":
+            if not parts:
+                return None
+            parts.pop()
+            continue
+        parts.append(part)
+    target = "/".join(parts)
+    return target if target in included else None
 
 
-def _p3_has_sanctioned_computation(body: str) -> bool:
-    """True when a fenced block sits under a ``Computation`` heading (OKF v0.3 §10.3)."""
-    under_heading = False
-    for line in body.splitlines():
-        stripped = line.strip()
-        if stripped.startswith("#"):
-            under_heading = bool(_P3_COMPUTATION_HEADING_RE.match(stripped))
-        elif under_heading and (stripped.startswith("```") or stripped.startswith("~~~")):
+def _p3_valid_instant(value: Any) -> bool:
+    """True for an RFC 3339 timestamp with seconds and offset, or a calendar date."""
+    if isinstance(value, _datetime_cls):
+        return value.tzinfo is not None
+    if isinstance(value, _date_cls):
+        return True
+    if not isinstance(value, str):
+        return False
+    try:
+        if _P3_DATE_RE.match(value):
+            _date_cls.fromisoformat(value)
             return True
+        if _P3_TIMESTAMP_RE.match(value):
+            _datetime_cls.fromisoformat(value.upper().replace("Z", "+00:00"))
+            return True
+    except ValueError:
+        return False
     return False
 
 
-def _p3_is_resource(value: Any) -> bool:
-    """True for an explicit portable resource (URI or path), never a bare label."""
-    return isinstance(value, str) and bool(
-        _P3_URI_SCHEME_RE.match(value) or "/" in value or value.endswith(".md")
-    )
+def _p3_event(
+    raw: Any, path: str, kind: str, diagnostics: list[OkfExportDiagnostic]
+) -> tuple[str, str] | None:
+    """Return a dated ``(by, at)`` event, or None (diagnosed) when unusable.
+
+    A malformed actor is kept verbatim and diagnosed, never relabelled.
+    """
+    by = raw.get("by") if isinstance(raw, Mapping) else None
+    at = raw.get("at") if isinstance(raw, Mapping) else None
+    if not isinstance(by, str) or not by or not _p3_valid_instant(at):
+        diagnostics.append(
+            OkfExportDiagnostic(
+                path=path,
+                kind=kind,
+                message=f"{kind} event needs an actor and an RFC 3339 date or timestamp",
+            )
+        )
+        return None
+    if not _P3_ACTOR_RE.match(by):
+        diagnostics.append(
+            OkfExportDiagnostic(
+                path=path,
+                kind="actor",
+                message=f"{kind} actor is not producer/version or scheme:id; kept verbatim",
+            )
+        )
+    return by, at.isoformat() if isinstance(at, (_datetime_cls, _date_cls)) else str(at)
+
+
+def _p3_has_sanctioned_computation(body: str) -> bool:
+    """True when a fenced block sits in a ``Computation`` section (OKF v0.3 §10.3).
+
+    The section runs to the next ATX heading of the same or a higher level;
+    heading-like lines inside a code fence are not headings.
+    """
+    section_level: int | None = None
+    fence: str | None = None
+    for line in body.splitlines():
+        if fence is not None:
+            stripped = line.strip()
+            if stripped.startswith(fence) and set(stripped) == {fence[0]}:
+                fence = None
+            continue
+        fence_match = _P3_FENCE_RE.match(line)
+        if fence_match and not (fence_match.group(1)[0] == "`" and "`" in fence_match.group(2)):
+            if section_level is not None:
+                return True
+            fence = fence_match.group(1)
+            continue
+        heading = _P3_ATX_HEADING_RE.match(line)
+        if heading:
+            level = len(heading.group(1))
+            if section_level is not None and level <= section_level:
+                section_level = None
+            if section_level is None and (heading.group(2) or "").strip().lower() == "computation":
+                section_level = level
+    return False
+
+
+def _p3_is_checker_resource(value: Any, source_dir: str, included: set[str]) -> bool:
+    """True for an http(s) URI or an in-bundle path to an included file; never a label."""
+    if not isinstance(value, str) or not value:
+        return False
+    if _P3_URI_SCHEME_RE.match(value):
+        parts = urlsplit(value)
+        return parts.scheme.lower() in {"http", "https"} and bool(parts.netloc)
+    return _p3_bundle_target(value, source_dir, included) is not None
 
 
 def _p3_superseded_by(page: CompiledPage, page_paths: set[str]) -> str | None:
@@ -893,13 +1012,54 @@ def _p3_superseded_by(page: CompiledPage, page_paths: set[str]) -> str | None:
     if not isinstance(pointer, str):
         return None
     source_dir = _page_dir(page.path)
-    resolved = _resolve_internal_link(pointer, source_dir)
-    if resolved is None or unquote(resolved) not in page_paths:
-        return None
-    target = unquote(resolved)
-    if target == page.path:
+    target = _p3_bundle_target(pointer, source_dir, page_paths)
+    if target is None or target == page.path:
         return None
     return _markdown_link_destination(posixpath.relpath(target, start=source_dir or "."))
+
+
+def _p3_yaml_value(value: Any) -> str:
+    """Render a typed scalar so a YAML 1.2 core reader recovers the same type."""
+    if value is None:
+        return "null"
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    if isinstance(value, int):
+        return str(value)
+    if isinstance(value, float):
+        if value != value:
+            return ".nan"
+        if value in (float("inf"), float("-inf")):
+            return ".inf" if value > 0 else "-.inf"
+        return repr(value)
+    if isinstance(value, Mapping) and not value:
+        return "{}"
+    if isinstance(value, (list, tuple)) and not value:
+        return "[]"
+    # Strings, dates and anything else travel as double-quoted strings.
+    text = value.isoformat() if isinstance(value, (_datetime_cls, _date_cls)) else str(value)
+    return _yaml_scalar(text)
+
+
+def _p3_yaml_block(value: Any, indent: str) -> list[str]:
+    """Emit a mapping or list as block YAML with every string and key double-quoted."""
+    lines: list[str] = []
+    nested = (Mapping, list, tuple)
+    if isinstance(value, Mapping):
+        for key, item in value.items():
+            if isinstance(item, nested) and item:
+                lines.append(f"{indent}{_yaml_scalar(str(key))}:")
+                lines.extend(_p3_yaml_block(item, indent + "  "))
+            else:
+                lines.append(f"{indent}{_yaml_scalar(str(key))}: {_p3_yaml_value(item)}")
+    else:
+        for item in value:
+            if isinstance(item, nested) and item:
+                lines.append(f"{indent}-")
+                lines.extend(_p3_yaml_block(item, indent + "  "))
+            else:
+                lines.append(f"{indent}- {_p3_yaml_value(item)}")
+    return lines
 
 
 def _render_compiled_page_profile3(
@@ -908,6 +1068,8 @@ def _render_compiled_page_profile3(
     authorized_paths: dict[str, str],
     page_relationships: list[Relationship],
     page_paths: set[str],
+    known_paths: set[str],
+    diagnostics: list[OkfExportDiagnostic],
 ) -> str:
     """Render one authorized Compiled Page as an OKF Profile 3 document."""
     source_dir = _page_dir(page.path)
@@ -921,9 +1083,10 @@ def _render_compiled_page_profile3(
         runtime = native.get("runtime")
         attested = (
             isinstance(runtime, str)
-            and bool(runtime)
+            and bool(runtime.strip())
+            and runtime != "pending"
             and native.get("attestation") != "pending"
-            and _p3_is_resource(native.get("attester"))
+            and _p3_is_checker_resource(native.get("attester"), source_dir, known_paths)
             and _p3_has_sanctioned_computation(page.body)
         )
         okf_type = OKF_TYPE_ATTESTED_COMPUTATION if attested else "computation"
@@ -953,13 +1116,21 @@ def _render_compiled_page_profile3(
             source_resource = _okf_v2_source_resource(source)
             if not source_resource:
                 continue
+            # Only a URL is a path; an id/title fallback is a scope descriptor.
+            if source.url:
+                source_resource = _p3_relative_ref(source_resource, source_dir)
             lines.append(f"  - id: {_yaml_scalar(source.id)}")
             lines.append(f"    title: {_yaml_scalar(source.title)}")
-            lines.append(
-                f"    resource: {_yaml_scalar(_p3_relative_ref(source_resource, source_dir))}"
-            )
+            lines.append(f"    resource: {_yaml_scalar(source_resource)}")
     # Only dated native events are exported; nothing is inferred and no tier is written.
-    generated = _p3_event(native.get("generated"))
+    # A declared generation without a usable instant is not absence: its older
+    # checks stay in the extension instead of reading as current standard evidence.
+    declared_generation = native.get("generated") is not None
+    generated = (
+        _p3_event(native["generated"], page.path, "generated", diagnostics)
+        if declared_generation
+        else None
+    )
     if generated is not None:
         lines.append("generated:")
         lines.append(f"  by: {_yaml_scalar(generated[0])}")
@@ -968,8 +1139,11 @@ def _render_compiled_page_profile3(
     verified = [
         parsed
         for raw in (raw_verified if isinstance(raw_verified, list) else [])
-        if (parsed := _p3_event(raw)) is not None
+        if (parsed := _p3_event(raw, page.path, "verified", diagnostics)) is not None
     ]
+    withheld_verified = verified if declared_generation and generated is None else []
+    if withheld_verified:
+        verified = []
     if verified:
         lines.append("verified:")
         for by, at in verified:
@@ -1010,6 +1184,11 @@ def _render_compiled_page_profile3(
             lines.append(f"      title: {_yaml_scalar(source.title)}")
             if source.url is not None:
                 lines.append(f"      url: {_yaml_scalar(source.url)}")
+    if withheld_verified:
+        lines.append("  verified:")
+        for by, at in withheld_verified:
+            lines.append(f"    - by: {_yaml_scalar(by)}")
+            lines.append(f"      at: {_yaml_scalar(at)}")
     included_relationships = [rel for rel in page_relationships if rel.target in authorized_titles]
     if included_relationships:
         lines.append("  relationships:")
@@ -1021,12 +1200,14 @@ def _render_compiled_page_profile3(
         page,
         [rel for rel in included_relationships if rel.type],
         authorized_paths,
+        casefold_labels=True,
     )
-    return "\n".join(lines) + body
+    # The closing delimiter is its own line whatever the body starts with.
+    return "\n".join(lines) + ("" if body.startswith("\n") else "\n") + body
 
 
 def _render_nav_indexes_profile3(
-    pages: list[CompiledPage], bundle: Mapping[str, Any]
+    pages: list[CompiledPage], bundle: Mapping[str, Any], known_paths: set[str]
 ) -> dict[str, str]:
     """Regenerate Profile 3 indexes: root carries frontmatter, subdirectories none."""
     pages_by_dir, index_dirs = _index_structure(pages)
@@ -1044,8 +1225,12 @@ def _render_nav_indexes_profile3(
             value = bundle.get(key)
             if not isinstance(value, str) or not value:
                 continue
-            if key == "license":
-                value = _p3_relative_ref(value, "")
+            if key == "license" and not _P3_URI_SCHEME_RE.match(value):
+                if _P3_LICENSE_PATH_RE.search(value):
+                    target = _p3_bundle_target(value, "", known_paths)
+                    if target is None:
+                        continue
+                    value = _markdown_link_destination(target)
             lines.append(f"{key}: {_yaml_scalar(value)}")
         # Retained foreign root keys from the reviewed bundle mapping, sorted for determinism.
         foreign = {
@@ -1055,7 +1240,7 @@ def _render_nav_indexes_profile3(
             and str(key) not in {"title", "description", "license"}
         }
         if foreign:
-            lines.append(msgspec.yaml.encode(foreign).decode().rstrip("\n"))
+            lines.extend(_p3_yaml_block(foreign, ""))
         lines.append(f"{OKF_PROFILE3_EXTENSION_KEY}:")
         lines.append(f"  artifact: {_yaml_scalar(NAV_INDEX_ARTIFACT)}")
         lines.append(f"  version: {NAV_INDEX_VERSION}")

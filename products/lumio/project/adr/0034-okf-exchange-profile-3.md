@@ -67,5 +67,6 @@ P1 (ee67a5c) and P2 (3fcbb9f) retain their pins, APIs, defaults, bare `lumio` bl
 - Exchange metadata survives in two reviewed blocks, per-page `okf_exchange.frontmatter` and `okf_exchange.bundle` in `lumio.yaml`; all new fields are optional; there is no separate history store.
 - No automatic forwarding files: `superseded_by` is written only for explicitly retained deprecated pages with a reviewed pointer.
 - A computation exports as Attested Computation only with an explicit deterministic checker resource plus the sanctioned computation and runtime; a label or `attestation: pending` never qualifies.
+- **Deferred (owner, 2026-11-29):** the sanctioned-computation file alternative (OKF `computation:` path) and a runnable CLI selector for `okf-3` are not part of the first Profile 3 implementation; tracked in #236.
 
 Source: issue #215; research note [project/research/2026-11-28-okf-v0.3-and-ossie-core-spec.md](../../../../project/research/2026-11-28-okf-v0.3-and-ossie-core-spec.md)
