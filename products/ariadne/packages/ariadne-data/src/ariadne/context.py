@@ -469,25 +469,33 @@ def _page_links(
             if same(tables.get(ref)) and ref not in seen:
                 seen.add(ref)
                 links.append(link(f"table page: {ref}", tables[ref][0]))
-    return "Related pages: " + ", ".join(links) + "\n\n" if links else ""
+    return f"{_LINKS_MARK}Related pages: " + ", ".join(links) + "\n\n" if links else ""
 
 
-# the generated line, recognised by its shape wherever it stands: only
-# ``_page_links`` items (generated labels, file-relative targets), then a blank line
-_LINK_ITEM = r"\[(?:metric page|table page: [^\]\n]*)\]\(\.\./[^)\s]*\)"
-_LINKS_RE = re.compile(rf"^Related pages: {_LINK_ITEM}(?:, {_LINK_ITEM})*\n\n", re.MULTILINE)
+# the generated line is the one right after the marker comment, whatever it looks like;
+# the shape below is only used once, to adopt an unmarked page of an earlier version
+_LINKS_MARK = "<!-- ariadne:related-pages -->\n"
+_LINK_ITEM = r"\[(?:metric page|table page: .*?)\]\(\.\./[^)\s]*\)"
+_MARKED_RE = re.compile(rf"^{re.escape(_LINKS_MARK)}[^\n]*\n\n?", re.MULTILINE)
+_LEGACY_RE = re.compile(rf"^Related pages: {_LINK_ITEM}(?:, {_LINK_ITEM})*\n+\Z", re.MULTILINE)
 
 
 def _relink(text: str, links: str) -> str:
-    """``text`` with its generated link line replaced in place by ``links``
-    (removed when empty; inserted before the SQL fence when absent; any second
-    generated line dropped). Only that line changes: navigation is not
-    executable evidence, so an unchanged link set leaves the bytes identical."""
-    if _LINKS_RE.search(text):
+    """``text`` with its generated link line (marker comment + the line after it)
+    replaced in place by ``links`` (removed when empty). An unmarked page adopts
+    a generated-shaped line directly before the SQL fence once; otherwise the
+    marked line is inserted before the fence. Only that line changes: navigation
+    is not executable evidence, so an unchanged link set leaves the bytes identical."""
+    if _MARKED_RE.search(text):
         first = iter([links])
-        return _LINKS_RE.sub(lambda _m: next(first, ""), text)  # authored prose stays
+        return _MARKED_RE.sub(lambda _m: next(first, ""), text)  # authored prose stays
     fence = text.find("```sql\n")
-    return text if fence < 0 or not links else text[:fence] + links + text[fence:]
+    if fence < 0:
+        return text
+    head = text[:fence]
+    legacy = _LEGACY_RE.search(head)
+    head = head[: legacy.start()] + links if legacy else head + links
+    return head + text[fence:]
 
 
 def _refresh_native_computation_page(text: str, name: str, info: dict, sanctioned: str) -> str:

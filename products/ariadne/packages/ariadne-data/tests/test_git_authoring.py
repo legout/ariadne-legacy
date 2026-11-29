@@ -1543,7 +1543,9 @@ def test_generated_link_slot_leaves_authored_related_pages_prose_alone(tmp_path)
     page = context.finalize_native_candidate(root)[0][0]["content"]
     note = "Related pages: see the operating manual for exceptions.\n\n"
     owner = "\nSee owner notes.\n\n"  # an extra blank line, then a note, before the fence
-    authored = page.replace("Related pages: [metric", note + "Related pages: [metric", 1)
+    mark = "<!-- ariadne:related-pages -->\n"
+    assert page.count(mark) == 1 and mark + "Related pages: [metric" in page
+    authored = page.replace(mark, note + mark, 1)
     authored = authored.replace("\n\n```sql", "\n\n" + owner + "```sql", 1)
     comp = root / "knowledge" / "computations" / "m--d-2en.md"
     comp.parent.mkdir(parents=True)
@@ -1562,10 +1564,48 @@ def test_generated_link_slot_leaves_authored_related_pages_prose_alone(tmp_path)
         table.unlink()
     (spec,) = context.finalize_native_candidate(root)[0]
     generated = (
-        "Related pages: [metric page](../metrics/a%20b.md),"
+        mark + "Related pages: [metric page](../metrics/a%20b.md),"
         " [table page: events.events](../tables/events.md)\n\n"
     )
     assert spec["content"] == authored.replace(generated, "", 1)
+    assert mark not in spec["content"]
+    # (b) a table name containing "]" is recognised by the marker, not its shape:
+    # an unchanged link set leaves the page byte-identical with one generated line
+    root = _link_fixture(tmp_path / "again")
+    comp = root / "knowledge" / "computations" / "m--d-2en.md"
+    comp.parent.mkdir(parents=True)
+    line = (
+        "Related pages: [metric page](../metrics/a%20b.md),"
+        " [table page: orders]2025](../tables/o.md)\n\n"
+    )
+    odd = page.replace(page.split(mark)[1].split("```sql")[0], line, 1)
+    assert context._relink(odd, mark + line) == odd
+    assert odd.count("Related pages: [metric") == 1
+    # (c) authored lines of exactly generated shape (also with a fragment), before and
+    # after the generated line, survive; only the line after the marker is replaced
+    twin = "Related pages: [metric page](../metrics/a%20b.md)\n\n"
+    frag = "Related pages: [metric page](../metrics/a%20b.md#top)\n\n"
+    shaped = page.replace(mark, twin + mark, 1).replace("```sql", frag + "```sql", 1)
+    comp.write_text(shaped, encoding="utf-8")
+    assert context.finalize_native_candidate(root) == ([], [])
+    (root / "knowledge" / "metrics" / "a b.md").rename(root / "knowledge" / "metrics" / "c.md")
+    (spec,) = context.finalize_native_candidate(root)[0]
+    assert spec["content"] == shaped.replace(
+        mark + "Related pages: [metric page](../metrics/a%20b",
+        mark + "Related pages: [metric page](../metrics/c",
+        1,
+    )
+    # (d) a page from before the marker: the shaped line right before the fence is
+    # adopted once; a shaped line elsewhere stays authored and the marked line is inserted
+    (root / "knowledge" / "metrics" / "c.md").rename(root / "knowledge" / "metrics" / "a b.md")
+    old = page.replace(mark, "", 1)
+    comp.write_text(old, encoding="utf-8")
+    assert context.finalize_native_candidate(root)[0][0]["content"] == page
+    gen = page.split(mark)[1].split("```sql")[0]
+    elsewhere = old.replace(gen, twin + "Closing note.\n\n", 1)
+    comp.write_text(elsewhere, encoding="utf-8")
+    (spec,) = context.finalize_native_candidate(root)[0]
+    assert spec["content"] == elsewhere.replace("```sql", mark + gen + "```sql", 1)
 
 
 def test_generated_links_reach_only_targets_of_the_pages_own_visibility(tmp_path):
