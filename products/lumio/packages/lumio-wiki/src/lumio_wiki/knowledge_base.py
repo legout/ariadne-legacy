@@ -2993,6 +2993,7 @@ def _parse_page(
         body=body,
         body_start_line=body_start_line,
         ariadne_profile=profile,
+        okf_exchange=data["okf_exchange"] if isinstance(data.get("okf_exchange"), dict) else None,
     )
     return page, data, claim_issues
 
@@ -3851,6 +3852,25 @@ def _validate_page(
         )
 
     page_issues.extend(_entity_claim_page_issues(page, data, relative))
+
+    # Passive OKF exchange metadata: a non-mapping value is dropped on load or
+    # ignored on export, so warn instead of losing it silently.
+    exchange = data.get("okf_exchange")
+    if exchange is not None and not isinstance(exchange, dict):
+        exchange_problem = "okf_exchange must be a mapping; it is ignored"
+    elif isinstance(exchange, dict) and not isinstance(exchange.get("frontmatter", {}), dict):
+        exchange_problem = "okf_exchange.frontmatter must be a mapping; it is ignored"
+    else:
+        exchange_problem = None
+    if exchange_problem is not None:
+        page_issues.append(
+            ValidationIssue(
+                file=relative,
+                field="okf_exchange",
+                message=exchange_problem,
+                severity="warning",
+            )
+        )
 
     if not page.summary:
         page_issues.append(
