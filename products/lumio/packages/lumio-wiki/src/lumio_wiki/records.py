@@ -963,6 +963,8 @@ class KnowledgeBaseControlFile(msgspec.Struct, frozen=True):
     path: str = "lumio.yaml"
     ontology: Ontology | None = None
     ariadne_context: AriadneContextControl | None = None
+    # Passive reviewed OKF exchange data (ADR-0034): ``bundle`` is the root map.
+    okf_exchange: dict | None = None
 
 
 class ActivityLogEntry(msgspec.Struct, frozen=True):

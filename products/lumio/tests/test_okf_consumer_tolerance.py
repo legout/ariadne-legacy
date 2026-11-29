@@ -21,6 +21,38 @@ def _write_bundle(root: Path, files: dict[str, str]) -> Path:
     return root
 
 
+def test_profile3_tolerates_typeless_readme_and_unknown_status(tmp_path):
+    import yaml
+    from lumio_wiki import export_okf_profile3, import_okf_profile3
+
+    bundle = _write_bundle(
+        tmp_path / "bundle",
+        {
+            "index.md": '---\nokf_version: "0.3"\n---\n',
+            "README.md": "# Not a concept\n",
+            "a.md": (
+                '---\ntype: reference\ntitle: A\ntags: "ops,qa"\n'
+                "status: paused\nverified: null\n---\n# A\n"
+            ),
+        },
+    )
+    result = import_okf_profile3(bundle)
+    assert [p.relative_path for p in result.proposed_pages] == ["a.md"]
+    page = result.proposed_pages[0]
+    front = yaml.safe_load(page.markdown.split("---", 2)[1])
+    assert front["tags"] == ["ops,qa"]
+    assert front["lifecycle"] == "draft" and front["visibility"] == "internal"
+    assert front["okf_exchange"]["frontmatter"]["status"] == "paused"
+    assert not front["okf_exchange"]["frontmatter"].get("verified")
+    kb_root = tmp_path / "kb"
+    kb_root.mkdir()
+    (kb_root / "a.md").write_text(page.markdown, encoding="utf-8")
+    kb, _ = load_knowledge_base(kb_root)
+    exported = export_okf_profile3(kb.pages)
+    output = yaml.safe_load(exported.files["a.md"].split("---", 2)[1])
+    assert output["status"] != "stable" and not output.get("verified")
+
+
 def test_profile1_tolerates_foreign_metadata_and_broken_prose_links(tmp_path):
     """Foreign metadata and missing prose links remain reviewable and disclosed.
 

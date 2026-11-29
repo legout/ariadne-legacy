@@ -22,6 +22,7 @@ byte-identical output.
 
 from __future__ import annotations
 
+import functools
 import hashlib
 import posixpath
 import re
@@ -868,6 +869,8 @@ _P3_VERBATIM_KINDS = frozenset(
 _P3_ATX_HEADING_RE = re.compile(r"^ {0,3}(#{1,6})(?:[ \t]+(.*?))?(?:[ \t]+#+)?[ \t]*$")
 _P3_FENCE_RE = re.compile(r"^ {0,3}(`{3,}|~{3,})(.*)$")
 _P3_URI_SCHEME_RE = re.compile(r"^[A-Za-z][A-Za-z0-9+.-]*:")
+# A value ending in a file extension looks like a path (owner decision 2026-11-29).
+_P3_FILE_EXTENSION_RE = re.compile(r"\.[A-Za-z][A-Za-z0-9]{0,7}$")
 _P3_DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 _P3_TIMESTAMP_RE = re.compile(
     r"^\d{4}-\d{2}-\d{2}[Tt ]\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:[Zz]|[+-]\d{2}:\d{2})$"
@@ -883,19 +886,133 @@ _P3_SPDX_ID_RE = re.compile(
 _P3_LICENSE_FILE_STEMS = frozenset({"license", "licence", "copying", "notice"})
 # Root-index keys the serializer owns; a reviewed bundle mapping cannot override them.
 _P3_RESERVED_ROOT_KEYS = frozenset({"type", "okf_version", OKF_PROFILE3_EXTENSION_KEY, "lumio"})
+# Bound on untrusted exchange data per document (one page or the root index), checked
+# before anything is copied or serialised: nesting depth and total node count. Every
+# mapping key, value and list item is one node, counted once per occurrence (an
+# aliased node counts each time it appears), so alias bombs and cycles stop early.
+P3_EXCHANGE_MAX_DEPTH = 32
+P3_EXCHANGE_MAX_NODES = 10_000
+
+
+def _p3_node_count(value: Any, limit: int) -> int | None:
+    """Return the expanded node count of ``value``, or None past ``limit`` or the depth bound."""
+    count = 0
+    stack: list[tuple[Any, int]] = [(value, 0)]
+    while stack:
+        item, depth = stack.pop()
+        if depth > P3_EXCHANGE_MAX_DEPTH:
+            return None
+        count += 1
+        if isinstance(item, Mapping):
+            count += len(item)  # the keys; the values are counted when popped
+            children: Any = item.values()
+        else:
+            children = item if isinstance(item, (list, tuple)) else ()
+        if count > limit:
+            return None
+        stack.extend((child, depth + 1) for child in children)
+    return count
+
+
+def _p3_bounded(
+    data: Mapping[str, Any], report, used: int = 0, keep: Mapping[str, Any] | None = None
+) -> dict[str, Any]:
+    """Keep the keys of ``data`` that fit the per-document budget; ``report(key)`` the rest.
+
+    ``used`` nodes are already spent (by ``keep``, existing data that is never dropped).
+    """
+    remaining = P3_EXCHANGE_MAX_NODES - used
+    kept: dict[str, Any] = dict(keep or {})
+    for key, value in data.items():
+        count = _p3_node_count(value, remaining - 1)
+        if count is None:
+            report(key)
+            continue
+        remaining -= count + 1  # the key itself is a node
+        kept[key] = value
+    return kept
+
+
+def _p3_same_value(left: Any, right: Any) -> bool:
+    """Typed YAML equality: ``true`` is not ``1``, ``1`` is not ``1.0`` or ``"1"``."""
+    if isinstance(left, Mapping) and isinstance(right, Mapping):
+        # Keys are typed too: {true: x} and {1: x} are equal to Python, not to YAML.
+        right_keys = {(type(key), key): key for key in right}
+        return len(left) == len(right) and all(
+            (type(key), key) in right_keys
+            and _p3_same_value(left[key], right[right_keys[(type(key), key)]])
+            for key in left
+        )
+    if isinstance(left, (list, tuple)) and isinstance(right, (list, tuple)):
+        return len(left) == len(right) and all(map(_p3_same_value, left, right))
+    return type(left) is type(right) and left == right
+
+
+def _p3_bound_message(key: Any) -> str:
+    return (
+        f"exchange value {key!r} is cyclic or exceeds the bound (depth "
+        f"{P3_EXCHANGE_MAX_DEPTH}, {P3_EXCHANGE_MAX_NODES} nodes); not retained"
+    )
+
+
+@functools.cache
+def _p3_core_loader() -> type:
+    """A safe PyYAML loader resolving plain scalars by the YAML 1.2 core schema (OKF §4).
+
+    Only null/bool/int/float are resolved (``on`` stays a string, ``015`` is
+    decimal); dates and instants stay strings, interpreted and validated only in
+    the fields OKF defines as dates (``generated.at``, ``verified[].at``,
+    ``stale_after``), so ``x-part-number: 2026-02-30`` is the string it is.
+    """
+    import yaml  # PyYAML ships with msgspec[yaml]
+
+    base: type[yaml.SafeLoader] = getattr(yaml, "CSafeLoader", yaml.SafeLoader)
+    Loader = type("P3CoreLoader", (base,), {})
+    Loader.yaml_implicit_resolvers = {}
+    for tag, pattern, first in (
+        ("null", r"^(?:~|null|Null|NULL|)$", ["~", "n", "N", ""]),
+        ("bool", r"^(?:true|True|TRUE|false|False|FALSE)$", list("tTfF")),
+        ("int", r"^(?:[-+]?[0-9]+|0o[0-7]+|0x[0-9a-fA-F]+)$", list("-+0123456789")),
+        (
+            "float",
+            r"^(?:[-+]?(?:\.[0-9]+|[0-9]+(?:\.[0-9]*)?)(?:[eE][-+]?[0-9]+)?"
+            r"|[-+]?\.(?:inf|Inf|INF)|\.(?:nan|NaN|NAN))$",
+            list("-+0123456789."),
+        ),
+    ):
+        Loader.add_implicit_resolver(f"tag:yaml.org,2002:{tag}", re.compile(pattern), first)
+
+    def core_int(loader: Any, node: Any) -> int:
+        text = loader.construct_scalar(node)
+        if text.startswith(("0o", "0x")):
+            return int(text[2:], 8 if text[1] == "o" else 16)
+        return int(text, 10)
+
+    Loader.add_constructor("tag:yaml.org,2002:int", core_int)
+    return Loader
+
+
+def _p3_decode_yaml(raw: str) -> Any:
+    """Decode one YAML document with the safe core-schema loader."""
+    loader = _p3_core_loader()(raw)
+    try:
+        return loader.get_single_data()
+    finally:
+        loader.dispose()
 
 
 def _p3_relative_ref(target: str, source_dir: str) -> str:
     """Return the percent-encoded file-relative form of an in-bundle path reference.
 
     Absolute URIs and scheme-qualified scope descriptors travel unchanged;
-    root-relative paths become file-relative; relative paths are encoded once.
+    root-relative paths (decoded inventory names, as import stores them) become
+    file-relative and are encoded once; relative paths are encoded once.
     """
     if target.startswith("//") or _P3_URI_SCHEME_RE.match(target):
         return target
     if not target.startswith("/"):
         return _markdown_link_destination(unquote(target))
-    relative = posixpath.relpath(unquote(target).lstrip("/"), start=source_dir or ".")
+    relative = posixpath.relpath(target.lstrip("/"), start=source_dir or ".")
     return _markdown_link_destination(relative)
 
 
@@ -904,6 +1021,15 @@ def _p3_bundle_target(pointer: str, source_dir: str, included: set[str]) -> str 
 
     Returns None for absolute URIs, pointers leaving the bundle root, and
     targets outside ``included``.
+    """
+    target = _p3_lexical_target(pointer, source_dir)
+    return target if target in included else None
+
+
+def _p3_lexical_target(pointer: str, source_dir: str) -> str | None:
+    """Resolve a path pointer (percent-decoded once) to a bundle-relative path.
+
+    Returns None for empty pointers, absolute URIs and pointers leaving the root.
     """
     if not pointer or pointer.startswith("//") or _P3_URI_SCHEME_RE.match(pointer):
         return None
@@ -923,8 +1049,7 @@ def _p3_bundle_target(pointer: str, source_dir: str, included: set[str]) -> str 
             parts.pop()
             continue
         parts.append(part)
-    target = "/".join(parts)
-    return target if target in included else None
+    return "/".join(parts)
 
 
 def _p3_is_spdx_expression(value: str) -> bool:
@@ -1129,6 +1254,42 @@ def _p3_yaml_block(value: Any, indent: str) -> list[str]:
     return lines
 
 
+def _p3_exchange_frontmatter(page: CompiledPage) -> Mapping[str, Any]:
+    """The page's reviewed ``okf_exchange.frontmatter`` mapping, or ``{}``."""
+    exchange = page.okf_exchange if isinstance(page.okf_exchange, Mapping) else {}
+    frontmatter = exchange.get("frontmatter")
+    return frontmatter if isinstance(frontmatter, Mapping) else {}
+
+
+def _p3_source_extras(
+    exchange: Mapping[str, Any],
+) -> tuple[dict[str, dict[str, Any]], set[str]]:
+    """Retained per-source extras keyed by source id, plus ids that occur more than once."""
+    entries = exchange.get("sources")
+    extras: dict[str, dict[str, Any]] = {}
+    duplicates: set[str] = set()
+    for entry in entries if isinstance(entries, list) else []:
+        if isinstance(entry, Mapping) and isinstance(entry.get("id"), str) and entry["id"]:
+            if entry["id"] in extras:
+                duplicates.add(entry["id"])
+            # ``resource`` stays: a retained scope descriptor (the emitter strips it).
+            extras[entry["id"]] = _p3_extras(entry, {"id", "title", "url"})
+    for source_id in duplicates:
+        del extras[source_id]
+    return extras, duplicates
+
+
+def _p3_extras(raw: Any, owned: set[str] | frozenset[str]) -> dict[str, Any]:
+    """Foreign children of a retained mapping: everything Lumio does not own or reserve."""
+    if not isinstance(raw, Mapping):
+        return {}
+    return {
+        key: value
+        for key, value in raw.items()
+        if key not in owned and key not in _P3_LUMIO_RESERVED_KEYS
+    }
+
+
 def _render_compiled_page_profile3(
     page: CompiledPage,
     authorized_titles: set[str],
@@ -1162,6 +1323,26 @@ def _render_compiled_page_profile3(
     else:
         okf_type = OKF_TYPE_COMPILED_PAGE
 
+    def over_budget(key: Any) -> None:
+        diagnostics.append(
+            OkfExportDiagnostic(path=page.path, kind="exchange", message=_p3_bound_message(key))
+        )
+
+    # Bounded before any traversal: reviewed exchange data may still be cyclic.
+    exchange = _p3_bounded(_p3_exchange_frontmatter(page), over_budget)
+    source_extras, ambiguous_ids = _p3_source_extras(exchange)
+    page_ids = [source.id for source in page.sources if source.id]
+    shared_ids = {sid for sid in page_ids if page_ids.count(sid) > 1}
+    if ambiguous_ids or shared_ids & source_extras.keys():
+        ambiguous_ids |= shared_ids
+        diagnostics.append(
+            OkfExportDiagnostic(
+                path=page.path,
+                kind="sources",
+                message="source metadata matches more than one source id; kept for review",
+            )
+        )
+
     lines: list[str] = ["---"]
     lines.append(f"type: {_yaml_scalar(okf_type)}")
     lines.append(f"title: {_yaml_scalar(page.title)}")
@@ -1174,27 +1355,68 @@ def _render_compiled_page_profile3(
     lines.append(f"status: {_yaml_scalar(_okf_status_for_lifecycle(page.lifecycle))}")
     if page.review_after is not None:
         lines.append(f"stale_after: {_yaml_scalar(page.review_after)}")
-    resource = native.get("resource")
+    # Reviewed exchange data (ADR-0034 retention): data, never authority.
+    resource = native.get("resource") or exchange.get("resource")
     if isinstance(resource, str) and resource:
         lines.append(f"resource: {_yaml_scalar(_p3_relative_ref(resource, source_dir))}")
     if page.sources:
         lines.append("sources:")
         for source in page.sources:
+            # Retained extras follow the source by persisted id, never by position;
+            # an ambiguous id keeps its extras in the exchange data for review.
+            entry = source_extras.get(source.id, {}) if source.id not in ambiguous_ids else {}
+            descriptor = entry.get("resource")
             source_resource = _okf_v2_source_resource(source)
-            if not source_resource:
-                continue
-            # Only a URL is a path; an id/title fallback is a scope descriptor.
+            # Only a URL is a path; a retained descriptor or id/title fallback is text.
             if source.url:
                 source_resource = _p3_relative_ref(source_resource, source_dir)
+            elif isinstance(descriptor, str) and descriptor:
+                source_resource = descriptor
+            if not source_resource:
+                continue
             lines.append(f"  - id: {_yaml_scalar(source.id)}")
             lines.append(f"    title: {_yaml_scalar(source.title)}")
             lines.append(f"    resource: {_yaml_scalar(source_resource)}")
-    # Only dated native events are exported; nothing is inferred and no tier is written.
+            extras = _p3_extras(entry, _P3_SOURCE_MAPPED_KEYS)
+            author = extras.get("author")
+            if author is not None and not (isinstance(author, str) and _P3_ACTOR_RE.match(author)):
+                diagnostics.append(
+                    OkfExportDiagnostic(
+                        path=page.path,
+                        kind="actor",
+                        message="source author is not producer/version or scheme:id; kept verbatim",
+                    )
+                )
+            lines.extend(_p3_yaml_block(extras, "    "))
+    # Only dated events are exported (native, else reviewed exchange equivalents);
+    # nothing is inferred and no tier is written.
     # A declared generation without a usable instant is not absence: its older
     # checks stay in the extension instead of reading as current standard evidence.
-    declared_generation = native.get("generated") is not None
+    events: Mapping[str, Any] = native
+    imported = native.get("generated") is None and native.get("verified") is None
+    unbound: dict[str, Any] = {}
+    if imported:
+        events = {key: exchange.get(key) for key in ("generated", "verified")}
+        # Owner decision 2026-11-29: imported events are standard only while the body
+        # still has the digest recorded at import; any edit (or no digest) ends that.
+        digest = page.okf_exchange.get("content_sha256") if page.okf_exchange else None
+        if (
+            any(value is not None for value in events.values())
+            and digest != hashlib.sha256(page.body.encode("utf-8")).hexdigest()
+        ):
+            unbound = {key: value for key, value in events.items() if value is not None}
+            events = {}
+            diagnostics.append(
+                OkfExportDiagnostic(
+                    path=page.path,
+                    kind="binding",
+                    message="imported generated/verified are not bound to the current "
+                    "body; kept in x-lumio-profile, not standard",
+                )
+            )
+    declared_generation = events.get("generated") is not None
     generated = (
-        _p3_event(native["generated"], page.path, "generated", diagnostics)
+        _p3_event(events["generated"], page.path, "generated", diagnostics)
         if declared_generation
         else None
     )
@@ -1202,28 +1424,49 @@ def _render_compiled_page_profile3(
         lines.append("generated:")
         lines.append(f"  by: {_yaml_scalar(generated[0])}")
         lines.append(f"  at: {_yaml_scalar(generated[1])}")
-    raw_verified = native.get("verified")
-    verified = [
-        parsed
+        if imported:
+            lines.extend(_p3_yaml_block(_p3_extras(events["generated"], {"by", "at"}), "  "))
+    raw_verified = events.get("verified")
+    checks = [
+        (parsed, raw)
         for raw in (raw_verified if isinstance(raw_verified, list) else [])
         if (parsed := _p3_event(raw, page.path, "verified", diagnostics)) is not None
     ]
-    withheld_verified = verified if declared_generation and generated is None else []
+    withheld_verified = checks if declared_generation and generated is None else []
     if withheld_verified:
-        verified = []
-    if verified:
+        checks = []
+    if checks:
         lines.append("verified:")
-        for by, at in verified:
+        for (by, at), raw in checks:
             lines.append(f"  - by: {_yaml_scalar(by)}")
             lines.append(f"    at: {_yaml_scalar(at)}")
+            if imported:
+                lines.extend(_p3_yaml_block(_p3_extras(raw, {"by", "at"}), "    "))
     if attested:
         lines.append(f"runtime: {_yaml_scalar(native['runtime'])}")
         lines.append("attester:")
         attester = _p3_relative_ref(native["attester"], source_dir)
         lines.append(f"  resource: {_yaml_scalar(attester)}")
+        lines.extend(_p3_yaml_block(_p3_extras(exchange.get("attester"), {"resource"}), "  "))
+        executor = exchange.get("executor")
+        run = executor.get("resource") if isinstance(executor, Mapping) else None
+        # A reviewed executor survives only on an attested page and with a followable resource.
+        if isinstance(run, str) and (
+            _p3_is_checker_resource(run, "", set())
+            or (run.startswith("/") and run[1:] in known_paths)
+        ):
+            lines.append("executor:")
+            lines.append(f"  resource: {_yaml_scalar(_p3_relative_ref(run, source_dir))}")
+            lines.extend(_p3_yaml_block(_p3_extras(executor, {"resource"}), "  "))
     superseded_by = _p3_superseded_by(page, page_paths)
     if superseded_by is not None:
         lines.append(f"superseded_by: {_yaml_scalar(superseded_by)}")
+    foreign = {
+        key: value
+        for key, value in exchange.items()
+        if key not in _P3_SERIALIZER_PAGE_KEYS and key not in _P3_LUMIO_RESERVED_KEYS
+    }
+    lines.extend(_p3_yaml_block(foreign, ""))
 
     lines.append(f"{OKF_PROFILE3_EXTENSION_KEY}:")
     lines.extend(
@@ -1253,9 +1496,20 @@ def _render_compiled_page_profile3(
                 lines.append(f"      url: {_yaml_scalar(source.url)}")
     if withheld_verified:
         lines.append("  verified:")
-        for by, at in withheld_verified:
+        for (by, at), raw in withheld_verified:
             lines.append(f"    - by: {_yaml_scalar(by)}")
             lines.append(f"      at: {_yaml_scalar(at)}")
+            if imported:
+                lines.extend(_p3_yaml_block(_p3_extras(raw, {"by", "at"}), "      "))
+    lines.extend(_p3_yaml_block(unbound, "  "))
+    extension_extras = exchange.get(OKF_PROFILE3_EXTENSION_KEY)
+    if isinstance(extension_extras, Mapping):
+        extension_extras = {
+            key: value
+            for key, value in extension_extras.items()
+            if key not in _P3_EXTENSION_OWNED_KEYS and key not in _P3_LUMIO_RESERVED_KEYS
+        }
+        lines.extend(_p3_yaml_block(extension_extras, "  "))
     included_relationships = [rel for rel in page_relationships if rel.target in authorized_titles]
     if included_relationships:
         lines.append("  relationships:")
@@ -1281,6 +1535,14 @@ def _render_nav_indexes_profile3(
 ) -> dict[str, str]:
     """Regenerate Profile 3 indexes: root carries frontmatter, subdirectories none."""
     pages_by_dir, index_dirs = _index_structure(pages)
+    bundle = _p3_bounded(
+        bundle,
+        lambda key: diagnostics.append(
+            OkfExportDiagnostic(
+                path=NAV_INDEX_BASENAME, kind="exchange", message=_p3_bound_message(key)
+            )
+        ),
+    )
     files: dict[str, str] = {}
     for dir_path in sorted(index_dirs):
         if dir_path:
@@ -1313,6 +1575,7 @@ def _render_nav_indexes_profile3(
             str(key): value
             for key, value in sorted(bundle.items(), key=lambda item: str(item[0]))
             if str(key) not in _P3_RESERVED_ROOT_KEYS
+            and str(key) not in _P3_LUMIO_RESERVED_KEYS
             and str(key) not in {"title", "description", "license"}
         }
         if foreign:
@@ -1329,6 +1592,10 @@ def _render_nav_indexes_profile3(
                 okf_pin=OKF_V0_3_PIN,
             )
         )
+        root_extension = _p3_extras(
+            bundle.get(OKF_PROFILE3_EXTENSION_KEY), _P3_EXTENSION_OWNED_KEYS
+        )
+        lines.extend(_p3_yaml_block(root_extension, "  "))
         lines.append("---")
         files[NAV_INDEX_BASENAME] = (
             "\n".join(lines) + "\n\n" + _root_index_body(pages_by_dir) + "\n"
@@ -2041,6 +2308,8 @@ def _diagnose_broken_body_links(
     body: str,
     bundle_paths: set[str],
     diagnostics: list[OkfImportDiagnostic],
+    *,
+    decode: bool = False,
 ) -> None:
     """Report internal Markdown body links absent from the bundle.
 
@@ -2052,7 +2321,7 @@ def _diagnose_broken_body_links(
     source_dir = PurePosixPath(rel).parent.as_posix()
     seen: set[str] = set()
     for target in _iter_markdown_link_targets(body):
-        resolved = _resolve_internal_link(target, source_dir)
+        resolved = _resolve_internal_link(target, source_dir, decode=decode)
         if resolved is None or resolved in seen:
             continue
         seen.add(resolved)
@@ -2169,6 +2438,7 @@ def _render_canonical_page_markdown(
     sources: list[Source],
     body: str,
     review_after: str | None = None,
+    okf_exchange: Mapping[str, Any] | None = None,
 ) -> str:
     """Render canonical Lumio frontmatter plus the unchanged body.
 
@@ -2203,6 +2473,8 @@ def _render_canonical_page_markdown(
             lines.append(f"    title: {_yaml_scalar(source.title)}")
             if source.url is not None:
                 lines.append(f"    url: {_yaml_scalar(source.url)}")
+    if okf_exchange:
+        lines.extend(_p3_yaml_block({"okf_exchange": okf_exchange}, ""))
     lines.append("---")
     return "\n".join(lines) + body
 
@@ -2601,6 +2873,737 @@ def import_okf_profile2(
         bundle_origin,
         _ImportParsingPolicy.GENERIC_OKF_V2,
     )
+
+
+# ---------------------------------------------------------------------------
+# OKF Exchange Profile 3 import (ADR-0034 "Import"). Profiles 1 and 2 above are
+# untouched. A bundle is untrusted input: only the safe inventory scan is read,
+# path fields are resolved lexically against that inventory (never opened, never
+# fetched), and no page is proposed approved, public or with accepted Claims.
+# ---------------------------------------------------------------------------
+
+
+class OkfProfile3Import(OkfProfile1Import, frozen=True):
+    """The Profile 3 import: the Profile 1/2 fields plus ``bundle``.
+
+    ``bundle`` is the proposed root exchange map (``okf_exchange.bundle`` in
+    ``lumio.yaml``): the bundle-root frontmatter minus serializer-owned keys. It
+    is returned for explicit retention; no Control File is created or rewritten.
+    """
+
+    bundle: dict[str, Any] = msgspec.field(default_factory=dict)
+
+
+# Keys carrying Lumio meaning or authority; never retained from a bundle and
+# never exported from reviewed exchange data (ADR-0034: data, not authority).
+_P3_LUMIO_RESERVED_KEYS = frozenset(
+    {
+        "id",
+        "summary",
+        "aliases",
+        "lifecycle",
+        "visibility",
+        "review_after",
+        "claims",
+        "synthetic",
+        "entity_types",
+        "ariadne_profile",
+        "okf_exchange",
+        "relationships",
+        "lumio",
+        "tier",
+    }
+)
+# Page keys the Profile 3 serializer writes itself, or must not emit from exchange data.
+_P3_SERIALIZER_PAGE_KEYS = frozenset(
+    {
+        "type",
+        "title",
+        "description",
+        "tags",
+        "status",
+        "stale_after",
+        "resource",
+        "sources",
+        "generated",
+        "verified",
+        "runtime",
+        "parameters",
+        "computation",
+        "executor",
+        "attester",
+        "attestation",
+        "timestamp",
+        "superseded_by",
+        OKF_PROFILE3_EXTENSION_KEY,
+    }
+)
+# Source-entry keys mapped onto the canonical Source; the rest is retained.
+_P3_SOURCE_MAPPED_KEYS = frozenset({"id", "title", "resource", "url"})
+# x-lumio-profile keys the serializer writes; other nested keys are retained data.
+_P3_EXTENSION_OWNED_KEYS = frozenset(
+    {
+        *_LUMIO_IDENTIFICATION_KEYS,
+        *_RECOGNIZED_LUMIO_KEYS,
+        "generated",
+        "verified",
+        "artifact",
+        "version",
+    }
+)
+_P3_KNOWN_STATUSES = frozenset({"draft", "stable", "deprecated"})
+
+
+def _p3_present(value: Any) -> bool:
+    """OKF v0.3 §11.2: null, "" and [] mean absent."""
+    return value is not None and value != "" and value != []
+
+
+def _p3_singleton_list(value: Any) -> list[Any]:
+    """Accept one item as a singleton list (§11.2); drop absent entries."""
+    if not _p3_present(value):
+        return []
+    items = value if isinstance(value, list) else [value]
+    return [item for item in items if _p3_present(item)]
+
+
+def _p3_declared_version(front: Mapping[str, Any]) -> str | None:
+    """Return the bundle-root ``okf_version`` declaration as text, or None.
+
+    A container is an invalid declaration and is never rendered.
+    """
+    value = front.get("okf_version")
+    if isinstance(value, (Mapping, list, tuple)):
+        return "<not a scalar>"
+    return str(value).strip() if _p3_present(value) else None
+
+
+def _p3_allows_root_fallback(declared: str | None) -> bool:
+    """Root fallback for bare path fields applies only to <=0.2 or undeclared bundles."""
+    if declared is None:
+        return True
+    try:
+        return tuple(int(part) for part in declared.split(".")) <= (0, 2)
+    except ValueError:
+        return False
+
+
+def _p3_import_path(
+    rel: str,
+    field: str,
+    pointer: str,
+    inventory: set[str],
+    fallback: bool,
+    diagnostics: list[OkfImportDiagnostic],
+) -> str | None:
+    """Map a path field to a root-relative ``/path``; URIs pass unchanged.
+
+    Resolution is lexical against the safe inventory only: nothing is opened
+    or fetched. A pointer leaving the root (also after percent-decoding) is
+    dropped with a warning; a missing target keeps its file-relative meaning
+    and is warned, never retargeted (except the <=0.2 bare-path root fallback).
+    """
+    if pointer.startswith("//") or _P3_URI_SCHEME_RE.match(pointer):
+        return pointer
+    target = _p3_lexical_target(pointer, _page_dir(rel))
+    if target is None:
+        diagnostics.append(
+            OkfImportDiagnostic(
+                path=rel,
+                kind=field,
+                severity="warning",
+                message=f"{field} path leaves the bundle root; ignored and never read",
+            )
+        )
+        return None
+    if target in inventory:
+        return f"/{target}"
+    if fallback and not pointer.startswith("/"):
+        root_target = _p3_lexical_target(pointer, "")
+        if root_target is not None and root_target in inventory:
+            diagnostics.append(
+                OkfImportDiagnostic(
+                    path=rel,
+                    kind=field,
+                    severity="mapped",
+                    message=f"{field} path resolved from the bundle root (OKF <=0.2 fallback)",
+                )
+            )
+            return f"/{root_target}"
+    diagnostics.append(
+        OkfImportDiagnostic(
+            path=rel,
+            kind=field,
+            severity="warning",
+            message=f"{field} path target is not in the bundle; kept file-relative",
+        )
+    )
+    return f"/{target}"
+
+
+def _p3_import_sources(
+    rel: str,
+    value: Any,
+    inventory: set[str],
+    fallback: bool,
+    diagnostics: list[OkfImportDiagnostic],
+) -> tuple[list[Source], list[dict[str, Any]]]:
+    """Map OKF v0.3 sources to canonical Sources plus retained per-source extras.
+
+    Extras are keyed by source ``id`` so they follow the same entry through a
+    reorder; extras on an id-less or duplicate-id entry are kept unattached and
+    flagged for review rather than misattached.
+    """
+    sources: list[Source] = []
+    extras: list[dict[str, Any]] = []
+    # Ambiguity is judged on the persisted (string) id: 7 and "7" are one identity.
+    ids = [
+        str(item["id"])
+        for item in _p3_singleton_list(value)
+        if isinstance(item, dict) and _p3_present(item.get("id"))
+    ]
+    # Id-less descriptors: one text used twice is one ambiguity case.
+    bare = [
+        item["resource"].strip()
+        for item in _p3_singleton_list(value)
+        if isinstance(item, dict)
+        and not _p3_present(item.get("id"))
+        and isinstance(item.get("resource"), str)
+    ]
+    taken = set(ids)
+    warned: set[str] = set()
+    for item in _p3_singleton_list(value):
+        if not isinstance(item, dict):
+            diagnostics.append(
+                OkfImportDiagnostic(
+                    path=rel,
+                    kind="sources",
+                    severity="warning",
+                    message="source entry is not a mapping; ignored",
+                )
+            )
+            continue
+        resource = item.get("resource")
+        if not isinstance(resource, str) or not resource.strip():
+            diagnostics.append(
+                OkfImportDiagnostic(
+                    path=rel,
+                    kind="sources",
+                    severity="warning",
+                    message="source entry has no required 'resource'; ignored",
+                )
+            )
+            continue
+        source_id = str(item["id"]) if _p3_present(item.get("id")) else ""
+        resource = resource.strip()
+        # A resource is a path only when it is a URI or resolves to a bundle file;
+        # anything else is a scope descriptor (§5.1): text, re-exported verbatim.
+        target = _p3_lexical_target(resource, _page_dir(rel))
+        root_target = None if resource.startswith("/") else _p3_lexical_target(resource, "")
+        uri = resource.startswith("//") or bool(_P3_URI_SCHEME_RE.match(resource))
+        descriptor = not uri and target is not None and target not in inventory
+        if descriptor and not (fallback and root_target in inventory):
+            if root_target in inventory:
+                diagnostics.append(
+                    OkfImportDiagnostic(
+                        path=rel,
+                        kind="sources",
+                        severity="warning",
+                        message="sources path resolves only from the bundle root, which "
+                        "OKF v0.3 does not allow; kept as given, not retargeted",
+                    )
+                )
+            if fallback and ("/" in resource or _P3_FILE_EXTENSION_RE.search(resource)):
+                diagnostics.append(
+                    OkfImportDiagnostic(
+                        path=rel,
+                        kind="sources",
+                        severity="warning",
+                        message=f"sources path {resource!r} is found neither next to the "
+                        "page nor at the bundle root; kept as given",
+                    )
+                )
+            url = None
+        else:
+            descriptor = False
+            url = _p3_import_path(rel, "sources", resource, inventory, fallback, diagnostics)
+            if url is None:
+                continue  # leaves the bundle root: the whole entry is dropped (warned)
+        ambiguous = False
+        if descriptor and not source_id:
+            # An id-less descriptor is its own id unless the page already uses that
+            # id (explicitly or derived); then the first free ``<text>#<n>``, n >= 2.
+            ambiguous = bare.count(resource) > 1
+            source_id, n = resource, 1
+            while source_id in taken:
+                n += 1
+                source_id = f"{resource}#{n}"
+            taken.add(source_id)
+        sources.append(
+            Source(
+                id=source_id,
+                title=str(item["title"]) if _p3_present(item.get("title")) else "",
+                url=url,
+            )
+        )
+        extra = {
+            key: entry
+            for key, entry in item.items()
+            if key not in _P3_SOURCE_MAPPED_KEYS and _p3_present(entry)
+        }
+        if descriptor:
+            extra["resource"] = resource
+        if not extra:
+            continue
+        if ambiguous:
+            # The descriptor stays on its own source; other extras attach to neither.
+            extras.append({"id": source_id, "resource": extra.pop("resource")})
+        if ambiguous or not source_id or ids.count(source_id) > 1:
+            if not ambiguous or resource not in warned:
+                warned.add(resource)
+                diagnostics.append(
+                    OkfImportDiagnostic(
+                        path=rel,
+                        kind="sources",
+                        severity="warning",
+                        message=(
+                            "source metadata cannot be attached to one entry (missing or "
+                            "duplicate id); retained unattached for review"
+                        ),
+                    )
+                )
+            if extra:
+                extras.append(extra)
+            continue
+        extras.append({"id": source_id, **extra})
+    return sources, extras
+
+
+def _p3_retain_page_fields(
+    rel: str,
+    data: dict[str, Any],
+    inventory: set[str],
+    fallback: bool,
+    diagnostics: list[OkfImportDiagnostic],
+) -> tuple[dict[str, Any], str | None]:
+    """Return the retained ``okf_exchange.frontmatter`` and a proposed ``review_after``."""
+    retained: dict[str, Any] = {}
+    review_after: str | None = None
+    for key, value in data.items():
+        if key in {"title", "description", "tags", "sources"} or not _p3_present(value):
+            continue
+        if key in _P3_LUMIO_RESERVED_KEYS:
+            diagnostics.append(
+                OkfImportDiagnostic(
+                    path=rel,
+                    kind="external-key",
+                    severity="dropped",
+                    message=f"reserved Lumio key {key!r} grants nothing on import; dropped",
+                )
+            )
+            continue
+        if key == OKF_PROFILE3_EXTENSION_KEY:
+            if isinstance(value, dict):
+                nested = {
+                    k: v
+                    for k, v in value.items()
+                    if k not in _P3_EXTENSION_OWNED_KEYS and _p3_present(v)
+                }
+                if nested:
+                    retained[key] = nested
+            diagnostics.append(
+                OkfImportDiagnostic(
+                    path=rel,
+                    kind="extension",
+                    severity="warning",
+                    message=(
+                        "x-lumio-profile lifecycle, visibility and synthetic are not "
+                        "applied; the page is proposed draft/internal for review"
+                    ),
+                )
+            )
+            continue
+        if key == "stale_after":
+            if isinstance(value, _datetime_cls) or (
+                isinstance(value, str) and not _P3_DATE_RE.match(value.strip())
+            ):
+                retained[key] = value  # a full instant or malformed value: data, never fresh
+            else:
+                review_after = _okf_stale_after_to_review_after(rel, value, diagnostics)
+                if review_after is None:
+                    retained[key] = value
+            continue
+        if key == "verified":
+            checks = []
+            for check in _p3_singleton_list(value):
+                if isinstance(check, dict) and all(_p3_present(check.get(k)) for k in ("by", "at")):
+                    checks.append(check)
+                else:
+                    diagnostics.append(
+                        OkfImportDiagnostic(
+                            path=rel,
+                            kind="verified",
+                            severity="warning",
+                            message="verified entry lacks required 'by'/'at'; ignored",
+                        )
+                    )
+            if checks:
+                retained[key] = checks
+            continue
+        if key == "parameters":
+            params = []
+            for param in _p3_singleton_list(value):
+                if isinstance(param, dict) and all(
+                    _p3_present(param.get(k)) for k in ("name", "type")
+                ):
+                    params.append(param)
+                else:
+                    diagnostics.append(
+                        OkfImportDiagnostic(
+                            path=rel,
+                            kind="parameters",
+                            severity="warning",
+                            message="parameter lacks required 'name'/'type'; ignored",
+                        )
+                    )
+            if params:
+                retained[key] = params
+            continue
+        if key in {"executor", "attester"} and isinstance(value, dict):
+            nested = dict(value)
+            pointer = nested.pop("resource", None)
+            if isinstance(pointer, str) and pointer.strip():
+                field = f"{key}.resource"
+                resolved = _p3_import_path(
+                    rel, field, pointer.strip(), inventory, fallback, diagnostics
+                )
+                if resolved is not None:
+                    nested = {"resource": resolved, **nested}
+            if nested:
+                retained[key] = nested
+            continue
+        if key in {"resource", "superseded_by"} and isinstance(value, str):
+            pointer = _p3_import_path(rel, key, value.strip(), inventory, fallback, diagnostics)
+            if pointer is not None:
+                retained[key] = pointer
+            continue
+        if key == "status" and str(value) not in _P3_KNOWN_STATUSES:
+            diagnostics.append(
+                OkfImportDiagnostic(
+                    path=rel,
+                    kind="status",
+                    severity="warning",
+                    message=f"unknown OKF status {value!r} kept raw; treated as non-current",
+                )
+            )
+        retained[key] = value
+    return retained, review_after
+
+
+def _p3_tags(value: Any) -> list[str]:
+    """Tags as a list; a single string is one tag, never split on commas."""
+    return [str(tag) for tag in _p3_singleton_list(value)]
+
+
+def _parse_okf_page_profile3(
+    rel: str,
+    data: dict[str, Any],
+    body: str,
+    bundle_identity: str,
+    bundle_origin: str | None,
+    inventory: set[str],
+    fallback: bool,
+    diagnostics: list[OkfImportDiagnostic],
+) -> OkfImportPage:
+    """Map one typed OKF v0.3 concept to a proposed draft/internal Compiled Page."""
+    data = _p3_bounded(
+        data,
+        lambda key: diagnostics.append(
+            OkfImportDiagnostic(
+                path=rel, kind="exchange", severity="warning", message=_p3_bound_message(key)
+            )
+        ),
+    )
+    title = str(data["title"]).strip() if _p3_present(data.get("title")) else ""
+    if not title:
+        title = _first_level_one_heading(body) or _humanize_filename_stem(rel)
+        diagnostics.append(
+            OkfImportDiagnostic(
+                path=rel,
+                kind="title",
+                severity="mapped",
+                message="missing title; derived from the first H1 or the filename",
+            )
+        )
+    description = data.get("description")
+    summary = str(description).strip() if _p3_present(description) else None
+    sources, source_extras = _p3_import_sources(
+        rel, data.get("sources"), inventory, fallback, diagnostics
+    )
+    retained, review_after = _p3_retain_page_fields(rel, data, inventory, fallback, diagnostics)
+    if source_extras:
+        retained["sources"] = source_extras
+    provenance = Source(id=f"okf-profile3:{bundle_identity}:{rel}", title=rel, url=bundle_origin)
+    _diagnose_broken_body_links(rel, body, inventory, diagnostics, decode=True)
+    # Owner decision 2026-11-29: bind imported events to the proposed body (the
+    # exact text the page loader returns for this markdown, UTF-8, unnormalised).
+    exchange: dict[str, Any] = {"frontmatter": retained} if retained else {}
+    exchange["content_sha256"] = hashlib.sha256(body.encode("utf-8")).hexdigest()
+    markdown = _render_canonical_page_markdown(
+        title=title,
+        tags=_p3_tags(data.get("tags")),
+        summary=summary or None,
+        aliases=[],
+        lifecycle="draft",
+        visibility="internal",
+        synthetic=False,
+        sources=[provenance, *sources],
+        body=body,
+        review_after=review_after,
+        okf_exchange=exchange,
+    )
+    diagnostics.append(
+        OkfImportDiagnostic(
+            path=rel,
+            kind="page",
+            severity="accepted",
+            message="typed OKF concept proposed as a draft/internal Compiled Page",
+        )
+    )
+    return OkfImportPage(relative_path=rel, title=title, markdown=markdown)
+
+
+def _p3_read_frontmatter(raw: bytes, path: Path) -> tuple[dict[str, Any], str] | str:
+    """Decode a bundle document: ``(frontmatter, body)``, or the reason it is unreadable.
+
+    A document without frontmatter has an empty mapping; that is not unreadable.
+    """
+    try:
+        text = raw.decode("utf-8")
+        if not text.startswith("---"):
+            return {}, ""
+        data, body, _line = _parse_frontmatter(text, path, _p3_decode_yaml)
+    except (FrontmatterError, UnicodeDecodeError) as exc:
+        return str(exc).splitlines()[0][:200]
+    return data, body
+
+
+def _okf_root_frontmatter(
+    root: Path, markdown_files: list[tuple[str, Path]]
+) -> dict[str, Any] | str:
+    """Return the bundle-root ``index.md`` frontmatter (``{}`` if absent), or why unreadable."""
+    for rel, path in markdown_files:
+        if rel.lower() == NAV_INDEX_BASENAME:
+            decoded = _p3_read_frontmatter(path.read_bytes(), path)
+            return decoded if isinstance(decoded, str) else decoded[0]
+    return {}
+
+
+def import_okf_profile3(
+    bundle_path: str | Path,
+    bundle_origin: str | None = None,
+) -> OkfProfile3Import:
+    """Parse an OKF v0.3 (or earlier, §12.1) bundle into reviewable proposals.
+
+    Only non-reserved ``.md`` files with a non-empty string ``type`` are concepts.
+    Every proposal is draft/internal/non-synthetic; foreign keys and typed values
+    are retained in the page's ``okf_exchange.frontmatter`` and the root map in
+    :attr:`OkfProfile3Import.bundle`. Nothing outside the bundle root is read and
+    nothing is fetched or executed.
+    """
+    root = Path(bundle_path).resolve()
+    if not root.exists():
+        raise OkfImportError(f"bundle path does not exist: {bundle_path}")
+    if not root.is_dir():
+        raise OkfImportError(f"bundle path is not a directory: {bundle_path}")
+    markdown_files, skipped = _scan_okf_bundle(root)
+    texts = {rel: path.read_bytes() for rel, path in markdown_files}
+    bundle_identity = _okf_bundle_identity(list(texts.items()))
+    inventory = {rel for rel, _ in markdown_files} | set(skipped)
+    diagnostics: list[OkfImportDiagnostic] = []
+    root_front = _okf_root_frontmatter(root, markdown_files)
+    if isinstance(root_front, str):
+        diagnostics.append(
+            OkfImportDiagnostic(
+                path=NAV_INDEX_BASENAME,
+                kind="frontmatter",
+                severity="warning",
+                message=f"root frontmatter cannot be decoded ({root_front}); root map not retained",
+            )
+        )
+        root_front = {}
+    fallback = _p3_allows_root_fallback(_p3_declared_version(root_front))
+
+    proposed: list[OkfImportPage] = []
+    nav_count = log_count = 0
+    for rel, path in markdown_files:
+        kind = _classify_okf_doc(rel)
+        if kind == "hot-index":
+            _record_reserved_artifact(
+                rel,
+                path,
+                "hot.md",
+                "a reserved Hot Index artifact path",
+                "a conflicting path that is not proposed as a Compiled Page",
+                diagnostics,
+            )
+            continue
+        if kind in {"navigation-index", "log"} or any(
+            part.startswith(".") for part in PurePosixPath(rel).parts
+        ):
+            nav_count += kind == "navigation-index"
+            log_count += kind == "log"
+            diagnostics.append(
+                OkfImportDiagnostic(
+                    path=rel,
+                    kind="reserved-artifact" if kind != "page" else "dot-path",
+                    severity="ignored",
+                    message="index, log or dot path; never a concept or an authority",
+                )
+            )
+            continue
+        decoded = _p3_read_frontmatter(texts[rel], path)
+        if isinstance(decoded, str):
+            diagnostics.append(
+                OkfImportDiagnostic(
+                    path=rel,
+                    kind="frontmatter",
+                    severity="warning",
+                    message=f"frontmatter cannot be decoded ({decoded}); not proposed",
+                )
+            )
+            continue
+        data, body = decoded
+        okf_type = data.get("type")
+        if not isinstance(okf_type, str) or not okf_type.strip():
+            diagnostics.append(
+                OkfImportDiagnostic(
+                    path=rel,
+                    kind="type",
+                    severity="ignored",
+                    message="Markdown without a non-empty string 'type' is not a concept",
+                )
+            )
+            continue
+        proposed.append(
+            _parse_okf_page_profile3(
+                rel, data, body, bundle_identity, bundle_origin, inventory, fallback, diagnostics
+            )
+        )
+    for rel in skipped:
+        diagnostics.append(
+            OkfImportDiagnostic(
+                path=rel,
+                kind="skipped",
+                severity="ignored",
+                message="non-Markdown asset; available for path lookup, never a page",
+            )
+        )
+    root_front = _p3_bounded(
+        root_front,
+        lambda key: diagnostics.append(
+            OkfImportDiagnostic(
+                path=NAV_INDEX_BASENAME,
+                kind="exchange",
+                severity="warning",
+                message=_p3_bound_message(key),
+            )
+        ),
+    )
+    bundle = {
+        key: value
+        for key, value in root_front.items()
+        if key not in _P3_RESERVED_ROOT_KEYS and _p3_present(value)
+    }
+    # Foreign children of the root extension block stay at their level.
+    root_extension = {
+        key: value
+        for key, value in _p3_extras(
+            root_front.get(OKF_PROFILE3_EXTENSION_KEY), _P3_EXTENSION_OWNED_KEYS
+        ).items()
+        if _p3_present(value)
+    }
+    if root_extension:
+        bundle[OKF_PROFILE3_EXTENSION_KEY] = root_extension
+    return OkfProfile3Import(
+        profile=OKF_PROFILE3_NAME,
+        profile_version=OKF_PROFILE3_VERSION,
+        okf_version=OKF_V0_3_VERSION,
+        okf_pin=OKF_V0_3_PIN,
+        bundle_identity=bundle_identity,
+        proposed_pages=sorted(proposed, key=lambda page: page.relative_path),
+        diagnostics=sorted(diagnostics, key=lambda d: (d.path, d.kind, d.severity, d.message)),
+        navigation_index_count=nav_count,
+        log_count=log_count,
+        skipped_files=sorted(skipped),
+        bundle=bundle,
+    )
+
+
+def _okf_root_markers(front: Mapping[str, Any]) -> tuple[list[int], bool]:
+    """Return the profile versions both root marker namespaces declare, and whether one is invalid.
+
+    A namespace without ``profile_version`` is absent; a non-mapping block or a
+    non-integer version is invalid, never absent.
+    """
+    versions: list[int] = []
+    invalid = False
+    for key in (OKF_PROFILE3_EXTENSION_KEY, "lumio"):
+        if key not in front:
+            continue
+        block = front[key]
+        if not isinstance(block, dict):
+            invalid = True
+            continue
+        if "profile_version" not in block:
+            continue
+        version = block["profile_version"]
+        if isinstance(version, int) and not isinstance(version, bool):
+            versions.append(version)
+        else:
+            invalid = True
+    return versions, invalid
+
+
+def import_okf(
+    bundle_path: str | Path,
+    bundle_origin: str | None = None,
+) -> OkfProfile1Import:
+    """Select the import profile from the bundle-root declaration (ADR-0034 Identity).
+
+    ``okf_version`` "0.3" -> Profile 3, "0.2" -> Profile 2, "0.1" -> Profile 1;
+    absent -> the recognized root profile marker, else Profile 1. A conflicting
+    or unknown declaration yields a generic Profile 3 preview (draft/internal,
+    no trusted Lumio fields) with a blocking diagnostic.
+    """
+    root = Path(bundle_path).resolve()
+    if not root.is_dir():
+        raise OkfImportError(f"bundle path is not a directory: {bundle_path}")
+    markdown_files, _skipped = _scan_okf_bundle(root)
+    front = _okf_root_frontmatter(root, markdown_files)
+    # An unreadable root is not an absent declaration: it gets the generic preview.
+    unreadable = isinstance(front, str)
+    front = {} if isinstance(front, str) else front
+    declared = "<unreadable root>" if unreadable else _p3_declared_version(front)
+    markers, invalid = _okf_root_markers(front)
+    marker = markers[0] if markers else None
+    by_version = {"0.1": 1, "0.2": 2, "0.3": 3}
+    selected = by_version.get(declared) if declared is not None else marker or 1
+    readers = {1: import_okf_profile1, 2: import_okf_profile2, 3: import_okf_profile3}
+    agreed = not invalid and all(value == selected for value in markers)
+    if selected in readers and agreed:
+        return readers[selected](bundle_path, bundle_origin)
+    preview = import_okf_profile3(bundle_path, bundle_origin)
+    notice = OkfImportDiagnostic(
+        path=NAV_INDEX_BASENAME,
+        kind="profile",
+        severity="blocking",
+        message=(
+            f"unknown or conflicting OKF declaration (okf_version={declared!r}, "
+            f"profile markers={markers!r}, invalid marker={invalid}); generic preview only"
+        ),
+    )
+    return msgspec.structs.replace(preview, diagnostics=[notice, *preview.diagnostics])
 
 
 def import_external_compiled_markdown(
