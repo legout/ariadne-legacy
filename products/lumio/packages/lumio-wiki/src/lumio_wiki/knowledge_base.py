@@ -4584,6 +4584,20 @@ def _load_and_validate_control_file(
             ValidationIssue(file=CONTROL_FILE_BASENAME, field="ariadne_context", message=message)
             for message in profile_errors
         )
+    # Passive OKF exchange data: a non-mapping is ignored with a warning, as on pages.
+    okf_exchange = raw.get("okf_exchange")
+    if okf_exchange is not None and not (
+        isinstance(okf_exchange, dict) and isinstance(okf_exchange.get("bundle", {}), dict)
+    ):
+        issues.append(
+            ValidationIssue(
+                file=CONTROL_FILE_BASENAME,
+                field="okf_exchange",
+                message="okf_exchange and okf_exchange.bundle must be mappings; ignored",
+                severity="warning",
+            )
+        )
+        okf_exchange = None
     control = KnowledgeBaseControlFile(
         version=parsed_version,
         categories=categories,
@@ -4592,6 +4606,7 @@ def _load_and_validate_control_file(
         path=CONTROL_FILE_BASENAME,
         ontology=ontology,
         ariadne_context=ariadne_context,
+        okf_exchange=okf_exchange,
     )
     return control, issues
 
@@ -4719,6 +4734,13 @@ def write_control_file(path: str | Path, control: KnowledgeBaseControlFile) -> P
                     }
                 }
             )
+            .decode("utf-8")
+            .rstrip("\n")
+            .splitlines()
+        )
+    if control.okf_exchange:
+        lines.extend(
+            yaml.encode({"okf_exchange": control.okf_exchange})
             .decode("utf-8")
             .rstrip("\n")
             .splitlines()
