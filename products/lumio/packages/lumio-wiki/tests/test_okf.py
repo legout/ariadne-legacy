@@ -444,6 +444,196 @@ def test_profile3_exchange_frontmatter_survives_page_loading(tmp_path):
         ] == ["warning"]
 
 
+def test_profile3_import_relative_source_paths(tmp_path):
+    from lumio_wiki import export_okf_profile3, import_okf_profile3
+
+    bundle = tmp_path / "bundle"
+    (bundle / "metrics").mkdir(parents=True)
+    (bundle / "refs").mkdir()
+    index = bundle / "index.md"
+    index.write_text('---\nokf_version: "0.2"\n---\n', encoding="utf-8")
+    (bundle / "metrics/a.md").write_text(
+        "---\ntype: metric\ntitle: A\ntags: [ops]\n"
+        "sources: {id: s, resource: refs/r.md}\n---\n# A\n",
+        encoding="utf-8",
+    )
+    (bundle / "refs/r.md").write_text(
+        "---\ntype: reference\ntitle: R\ntags: [ops]\n---\n# R\n", encoding="utf-8"
+    )
+
+    def imported():
+        result = import_okf_profile3(bundle)
+        page = next(p for p in result.proposed_pages if p.relative_path == "metrics/a.md")
+        return result, _frontmatter(page.markdown)[0]
+
+    result, front = imported()
+    assert next(s for s in front["sources"] if s["id"] == "s")["url"] == "/refs/r.md"
+    kb_dir = tmp_path / "kb"
+    for page in result.proposed_pages:
+        target = kb_dir / page.relative_path
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(page.markdown, encoding="utf-8")
+    kb, _ = load_knowledge_base(kb_dir)
+    exported = export_okf_profile3(kb.pages)
+    source = next(
+        s for s in _frontmatter(exported.files["metrics/a.md"])[0]["sources"] if s["id"] == "s"
+    )
+    assert source["resource"] == "../refs/r.md"
+
+    (bundle / "metrics/refs").mkdir()
+    local = bundle / "metrics/refs/r.md"
+    local.write_text("---\ntype: reference\n---\n# Local\n", encoding="utf-8")
+    _, front = imported()
+    assert next(s for s in front["sources"] if s["id"] == "s")["url"] == "/metrics/refs/r.md"
+    local.unlink()
+    index.write_text('---\nokf_version: "0.3"\n---\n', encoding="utf-8")
+    result, front = imported()
+    assert next(s for s in front["sources"] if s["id"] == "s").get("url") != "/refs/r.md"
+    assert any(d.severity == "warning" and d.path == "metrics/a.md" for d in result.diagnostics)
+
+
+def test_profile3_import_foreign_metadata_survives_reload_and_reorder(tmp_path):
+    import msgspec
+    from lumio_wiki import export_okf_profile3, import_okf_profile3
+    from lumio_wiki.knowledge_base import load_control_file
+
+    bundle = tmp_path / "bundle"
+    bundle.mkdir()
+    (bundle / "index.md").write_text(
+        '---\nokf_version: "0.3"\nx-vendor-catalog: ops\n---\n', encoding="utf-8"
+    )
+    (bundle / "a.md").write_text(
+        "---\ntype: reference\ntitle: A\ntags: [ops]\nsources:\n"
+        '  - {id: s, title: S, resource: "https://example.org/s", x-vendor-rank: 7}\n'
+        '  - {id: t, title: T, resource: "https://example.org/t"}\n---\n# A\n',
+        encoding="utf-8",
+    )
+    result = import_okf_profile3(bundle)
+    assert result.bundle["x-vendor-catalog"] == "ops"
+    kb_dir = tmp_path / "kb"
+    kb_dir.mkdir()
+    (kb_dir / "a.md").write_text(result.proposed_pages[0].markdown, encoding="utf-8")
+    kb, _ = load_knowledge_base(kb_dir)
+    page = kb.pages[0]
+    page = msgspec.structs.replace(page, sources=list(reversed(page.sources)))
+
+    control_dir = tmp_path / "control"
+    shutil.copytree(FIXTURES / "categorized_kb", control_dir)
+    control_path = control_dir / "lumio.yaml"
+    control_path.write_text(
+        control_path.read_text(encoding="utf-8")
+        + "\nokf_exchange:\n  bundle:\n    x-vendor-catalog: ops\n",
+        encoding="utf-8",
+    )
+    control = load_control_file(control_dir)
+    assert control is not None
+    assert control.okf_exchange["bundle"]["x-vendor-catalog"] == "ops"
+    files = export_okf_profile3([page], bundle=control.okf_exchange["bundle"]).files
+    assert _frontmatter(files["index.md"])[0]["x-vendor-catalog"] == "ops"
+    sources = _frontmatter(files["a.md"])[0]["sources"]
+    assert next(s for s in sources if s["id"] == "s")["x-vendor-rank"] == 7
+    assert type(next(s for s in sources if s["id"] == "s")["x-vendor-rank"]) is int
+    assert all("x-vendor-rank" not in s for s in sources if s["id"] != "s")
+
+
+def test_import_okf_selects_profile_and_previews_unknown(tmp_path):
+    from lumio_wiki import import_okf
+
+    bundle = tmp_path / "bundle"
+    bundle.mkdir()
+    (bundle / "a.md").write_text(
+        "---\ntype: reference\ntitle: A\ntags: [ops]\n"
+        "x-lumio-profile: {profile_version: 3, visibility: public, lifecycle: approved}\n"
+        "---\n# A\n",
+        encoding="utf-8",
+    )
+    for version, expected in (("0.3", 3), ("0.2", 2), ("0.1", 1)):
+        (bundle / "index.md").write_text(f'---\nokf_version: "{version}"\n---\n', encoding="utf-8")
+        assert import_okf(bundle).profile_version == expected
+    (bundle / "index.md").write_text('---\nokf_version: "9.9"\n---\n', encoding="utf-8")
+    result = import_okf(bundle)
+    assert result.proposed_pages and result.diagnostics
+    front = _frontmatter(result.proposed_pages[0].markdown)[0]
+    assert front["lifecycle"] == "draft" and front["visibility"] == "internal"
+
+
+def test_profile3_import_never_reads_outside_or_grants_authority(tmp_path):
+    from lumio_wiki import import_okf_profile3
+    from lumio_wiki.okf import OkfImportError
+
+    secret = tmp_path / "secret.md"
+    secret.write_text("OUTSIDE_SECRET_CONTENT", encoding="utf-8")
+    bundle = tmp_path / "bundle"
+    (bundle / "nested").mkdir(parents=True)
+    (bundle / "index.md").write_text('---\nokf_version: "0.3"\n---\n', encoding="utf-8")
+    (bundle / "nested/a.md").write_text(
+        "---\ntype: reference\ntitle: A\ntags: [ops]\n"
+        'sources: [{id: s, resource: "..%2F..%2Fsecret.md"}]\n'
+        "x-lumio-profile: {profile_version: 3, lifecycle: approved, visibility: public}\n"
+        "---\n# A\n",
+        encoding="utf-8",
+    )
+    result = import_okf_profile3(bundle)
+    assert result.proposed_pages
+    for page in result.proposed_pages:
+        assert "OUTSIDE_SECRET_CONTENT" not in page.markdown
+        front = _frontmatter(page.markdown)[0]
+        assert front.get("lifecycle") != "approved" and front.get("visibility") != "public"
+        assert not any(c.get("status") == "accepted" for c in front.get("claims", []))
+        assert not {"rename_from", "move_from_path", "removal", "publication"} & front.keys()
+    assert any(d.severity in {"warning", "blocking"} for d in result.diagnostics)
+    (bundle / "outside.md").symlink_to(secret)
+    try:
+        result = import_okf_profile3(bundle)
+    except OkfImportError:
+        pass
+    else:
+        assert all("OUTSIDE_SECRET_CONTENT" not in page.markdown for page in result.proposed_pages)
+
+
+def test_profile3_reviewed_standard_metadata_round_trips(tmp_path):
+    from lumio_wiki import export_okf_profile3, import_okf_profile3
+
+    bundle = tmp_path / "bundle"
+    bundle.mkdir()
+    (bundle / "index.md").write_text('---\nokf_version: "0.3"\n---\n', encoding="utf-8")
+    (bundle / "a.md").write_text(
+        '---\ntype: reference\ntitle: A\ntags: [ops]\nresource: "https://example.org/asset"\n'
+        'generated: {by: writer/1, at: "2026-06-01"}\n'
+        'verified: [{by: "human:ann", at: "2026-06-02"}]\n'
+        'sources:\n  - id: s\n    title: S\n    resource: "https://example.org/s"\n'
+        '    author: "human:ann"\n    usage_count: 4\n    last_modified: "2026-05-01"\n'
+        '    usage_window: "30d"\n---\n# A\n',
+        encoding="utf-8",
+    )
+    result = import_okf_profile3(bundle)
+    kb_dir = tmp_path / "kb"
+    kb_dir.mkdir()
+    (kb_dir / "a.md").write_text(result.proposed_pages[0].markdown, encoding="utf-8")
+    kb, _ = load_knowledge_base(kb_dir)
+    page = kb.pages[0]
+    # Exchange data is passive even if a reviewer stored reserved/trust keys there.
+    assert page.okf_exchange is not None
+    page.okf_exchange["frontmatter"].update(
+        {"tier": "human-reviewed", "lifecycle": "approved", "visibility": "public"}
+    )
+    front = _frontmatter(export_okf_profile3([page]).files["a.md"])[0]
+    assert front["resource"] == "https://example.org/asset"
+    assert front["generated"] == {"by": "writer/1", "at": "2026-06-01"}
+    assert front["verified"] == [{"by": "human:ann", "at": "2026-06-02"}]
+    source = next(s for s in front["sources"] if s["id"] == "s")
+    assert {k: source[k] for k in ("author", "usage_count", "last_modified", "usage_window")} == {
+        "author": "human:ann",
+        "usage_count": 4,
+        "last_modified": "2026-05-01",
+        "usage_window": "30d",
+    }
+    assert "tier" not in front and "lifecycle" not in front and "visibility" not in front
+    assert front["status"] == "draft"
+    assert front["x-lumio-profile"].get("lifecycle") != "approved"
+    assert front["x-lumio-profile"].get("visibility") != "public"
+
+
 def test_profile3_export_root_foreign_metadata_stays_typed():
     from lumio_wiki.okf import export_okf_profile3
     from lumio_wiki.records import CompiledPage
