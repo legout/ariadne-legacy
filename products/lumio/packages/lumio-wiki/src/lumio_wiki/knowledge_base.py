@@ -3960,13 +3960,29 @@ def _validate_page(
         exchange_problem = "okf_exchange.frontmatter must be a mapping; it is ignored"
     else:
         exchange_problem = None
-    if exchange_problem is not None:
+    exchange_warnings = [exchange_problem] if exchange_problem is not None else []
+    # Key presence, not value: an explicit null is a non-list value, an absent key is silent.
+    has_listed = isinstance(exchange, dict) and "generated_source_ids" in exchange
+    listed = exchange.get("generated_source_ids") if isinstance(exchange, dict) else None
+    if has_listed and not isinstance(listed, list):
+        exchange_warnings.append("okf_exchange.generated_source_ids must be a list; it is ignored")
+    # A generated id names an id-less descriptor (no URL); a vanished id or one now on a
+    # URL source was reused by a reviewer and its export id would be dropped (#263).
+    # Several sources may share an id: the entry is stale if ANY of them has a URL.
+    by_id: dict[str, list[Any]] = {}
+    for source in page.sources:
+        by_id.setdefault(source.id, []).append(source)
+    for entry in listed if isinstance(listed, list) else []:
+        sources = by_id.get(entry, []) if isinstance(entry, str) else []
+        if not sources or any(source.url for source in sources):
+            exchange_warnings.append(
+                f"okf_exchange.generated_source_ids entry {entry!r} is stale (no source "
+                "without URL has this id); remove it so a reused id is exported"
+            )
+    for message in exchange_warnings:
         page_issues.append(
             ValidationIssue(
-                file=relative,
-                field="okf_exchange",
-                message=exchange_problem,
-                severity="warning",
+                file=relative, field="okf_exchange", message=message, severity="warning"
             )
         )
 
