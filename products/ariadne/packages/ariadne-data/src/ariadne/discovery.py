@@ -236,6 +236,7 @@ class _DiscoverySession:
 
     def _init_artifacts(self, semantic_dir, db_path, sources, admission_record, project_root):
         self._graph: SemanticGraph | None = None
+        self._solo_graph: SemanticGraph | None = None
         self._admission: dict | None = None
         self._admission_reason: str | None = None
         self._admission_db = db_path
@@ -287,6 +288,10 @@ class _DiscoverySession:
                     f"the admitted graph under {semantic_dir} does not load: {exc}"
                 ) from exc
             return
+        try:  # the models alone plan a single-dataset metric (#208); never a multi-fact admission
+            self._solo_graph = load_graph(semantic_dir)
+        except Exception:
+            self._solo_graph = None
         self._admission_reason = (
             "the pinned snapshot carries no multi-fact graph (semantic_layer/graph.yml) "
             "— query_metrics/query_detail stay refused; governed single-metric answers "

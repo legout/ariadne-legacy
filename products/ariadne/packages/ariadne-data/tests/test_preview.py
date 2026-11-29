@@ -569,6 +569,25 @@ def test_a_cli_filter_changes_the_query_aggregate(tmp_path, capsys):
     assert list(json.loads(out)["rows"][0].values()) == [300.0]
 
 
+def test_a_cli_query_filter_on_a_single_dataset_model_answers_without_a_graph(served, capsys):
+    """#208: a one-dataset model has no graph.yml; a declared-dimension filter serves."""
+    base = ["--json", "--project", str(served)]
+    code, out, err = _run(["query", "event_count", "--filter", "label in a,b", *base], capsys)
+    assert code == 0, out + err
+    assert list(json.loads(out)["rows"][0].values()) == [2]  # labels a,b of ids 1..3
+
+    code, out, err = _run(["query", "event_count", "--filter", "nope = a", *base], capsys)
+    assert code == 1 and "unknown_filter" in out + err and "nope" in out + err
+
+
+def test_a_cli_preview_filter_refuses_an_undeclared_field_naming_it(served, capsys):
+    _edit(served, EDITED)
+    _validate(served)
+    base = ["--json", "--project", str(served)]
+    code, out, err = _run(["preview", "event_count", "--filter", "nope = a", *base], capsys)
+    assert code == 1 and "unknown_filter" in out + err and "nope" in out + err
+
+
 def test_an_unfiltered_cross_fact_metric_answers_through_the_cli_query(tmp_path, capsys):
     from tests.test_data_signals import _admit_multifact_project
 

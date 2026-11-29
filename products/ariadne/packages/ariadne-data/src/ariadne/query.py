@@ -606,7 +606,7 @@ class _QueryRuntimeSession(_DiscoverySession):
             dependencies[identity] = resolved
         return dependencies
 
-    def _admitted(self) -> tuple[SemanticGraph, dict]:
+    def _admitted(self, solo: bool = False) -> tuple[SemanticGraph, dict]:
         """The admitted graph + record, or the structured refusal (spec rev 1
         "Failure and compatibility behavior": a stable error code, before any
         SELECT executes). The MANAGED Git route pins the
@@ -619,6 +619,10 @@ class _QueryRuntimeSession(_DiscoverySession):
                 "a valid Git admission is required for governed serving — the "
                 "managed Git route never serves mutable project files",
             )
+        if self._graph is None and solo and self._solo_graph is not None:
+            # solo only opts in; query_metrics then limits it to ONE dataset (#208)
+            self._recheck_pinned()
+            return self._solo_graph, self._managed
         if self._graph is None:
             raise PlannerError(
                 # a context-only admitted snapshot names the
@@ -631,6 +635,22 @@ class _QueryRuntimeSession(_DiscoverySession):
             )
         self._recheck_pinned()
         return self._graph, self._managed
+
+    def _require_one_dataset(self, graph: SemanticGraph, request: dict) -> None:
+        """Graphless serving answers only a plan on ONE dataset with no join
+        (compile-only, before any SELECT). Width comes from the metrics alone first,
+        so an invalid filter/dimension cannot change it; the full request then
+        decides for related-dataset dimensions/filters."""
+        reason = self._admission_reason or "the request needs more than one dataset"
+        try:
+            probe = plan_query(graph, {"metrics": request.get("metrics")})
+        except PlannerError:
+            probe = None  # the full plan below owns this refusal
+        if probe is not None and len(probe.branches) > 1:
+            raise PlannerError("not_admitted", reason)
+        plan = plan_query(graph, request)
+        if len(plan.branches) != 1 or plan.branches[0].joins:
+            raise PlannerError("not_admitted", reason)
 
     def _sdk_metric_contexts(self, request: dict) -> dict[str, dict]:
         """on an integrated Bound Release, resolve every
@@ -972,7 +992,7 @@ class _QueryRuntimeSession(_DiscoverySession):
                         "labeling the narrative enforced",
                     )
 
-    async def query_metrics(self, request: dict) -> dict:
+    async def query_metrics(self, request: dict, *, solo: bool = False) -> dict:
         """Governed multi-fact query (issue #30, spec rev 1 "Query and result
         contract"): a nonempty list of PREDEFINED metric names over the ADMITTED
         served graph — never agent-authored SQL. The request carries declared
@@ -987,13 +1007,16 @@ class _QueryRuntimeSession(_DiscoverySession):
         provenance — ``governed: true`` only because a human admitted the exact
         validated revision."""
         self._refuse_unsupported("query_metrics")
-        graph, admission = self._admitted()
+        # solo (CLI, one single-dataset metric): serves without graph.yml, nothing cross-fact
+        graph, admission = self._admitted(solo)
         # on an integrated Bound Release, every requested
         # metric's exact SDK binding and complete Policy Closure resolve as ONE
         # unit, and the COMBINED mandatory context must fit the complete-response
         # budget — BEFORE planning, the live relationship audits, bind or SELECT.
         # An answer that cannot carry its required Context never executes.
         sdk_contexts = self._sdk_metric_contexts(request)
+        if self._graph is None:  # graphless solo: the width decision follows the preflight
+            self._require_one_dataset(graph, request)
         # compile-only (no live audit): a refusal stays the live planner's
         self._refuse_skipped(_compiled(lambda: plan_query(graph, request).sql))
         # the shared budget covers the planner's
