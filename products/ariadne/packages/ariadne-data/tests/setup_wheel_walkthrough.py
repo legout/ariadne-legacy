@@ -49,7 +49,7 @@ datasets:
 """
 
 
-def native_page(kind, title, resource, body):
+def native_page(kind, title, resource, body, links=""):
     """One producer-native knowledge page in the accepted conventions (typed
     Entity identity, producer envelope, KB-relative citations). The TABLE page
     anchors its canonical ``core_ref`` resource identity WITHOUT the
@@ -114,6 +114,7 @@ def native_page(kind, title, resource, body):
         + f"# {title}\n\n"
         + body
         + "\n"
+        + links
     )
 
 
@@ -283,6 +284,9 @@ def main():
                     "event_count",
                     "references/event-rule.md",
                     "Count all events.",
+                    "\nGoverned by [Event rule](../references/event-rule.md) and "
+                    "[All events count](../policies/all-events-count.md); data: "
+                    "[events](../tables/events.md).\n",
                 ),
             },
         ]
@@ -332,6 +336,21 @@ def main():
         assert result["admission"]["route"] == "git-review-admission"
         report = cli("status")
         assert report["ready"] is True and report["project"]["admission"]["state"] == "valid"
+
+        # #219: discovery edges on the PUBLISHED Knowledge Base, via Lumio's extracted refs
+        from lumio_wiki.location import PublishedFilesystemLocation, open_knowledge_base
+
+        from ariadne import profile_pair
+
+        published = profile_pair.load(project)["publication_destination"]
+        kb = open_knowledge_base(PublishedFilesystemLocation(published))
+        computation = next(p for p in kb.pages if "computations/" in str(p.path))
+
+        def targets(title):
+            return {r.target_title for r in kb.extracted_references(title)}
+
+        assert {"events", "event_count"} <= targets(computation.title), targets(computation.title)
+        assert "Event rule" in targets("event_count"), targets("event_count")
     print(
         f"PASS: installed wheel at {ariadne.__file__}; only `ariadne` is installed; owner path "
         "with pty approvals gives governed event_count=3; no optional agent/MCP/provider."
