@@ -57,6 +57,7 @@ unrenderable served models -> fail fast at query runtime initialization.
 import re
 from collections.abc import Callable
 from contextlib import contextmanager
+from dataclasses import replace
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -152,6 +153,7 @@ class _QueryRuntimeSession(_DiscoverySession):
         query_limits: dict | None = None,
         response_measure=None,
         deadline_budget: DeadlineBudget | None = None,
+        skipped_sources: dict[str, str] | None = None,
     ):
         """The public ``QueryRuntime.open_project`` factory supplies the
         already-resolved approved ``registry``, pinned Git-review
@@ -168,6 +170,9 @@ class _QueryRuntimeSession(_DiscoverySession):
         construction (CLI invocation / lazy MCP factory) shares between source
         setup and its first operation — long-lived
         eager runtimes omit it and every operation starts a fresh budget."""
+        # admitted sources whose binding is unresolvable or not current: never
+        # opened; a read of one refuses with its message (#205, spec 0040 §3.4.2.7)
+        self._skipped = skipped_sources or {}
         self._load_catalog(semantic_dir, context_dir, admission_record)
         models = Path(semantic_dir) / "models"
         try:
@@ -249,6 +254,7 @@ class _QueryRuntimeSession(_DiscoverySession):
         self._refuse_unsupported("list_datasets")
         if self._managed is not None:
             self._recheck_pinned()
+        self._refuse_skipped(None)  # the whole approved catalog is the answer
         self._discard_request_budget()  # fix pass 2, finding 1b (list_datasets)
         annotations = self._contract_annotations()
         datasets: list[dict] = []
@@ -346,6 +352,21 @@ class _QueryRuntimeSession(_DiscoverySession):
         every result operation either claims the current request's budget or
         starts a fresh one."""
         self._request_budget = None
+
+    def _refuse_skipped(self, statements: tuple[str, ...] | None) -> None:
+        """Refuse, before any execution, a read of a source skipped at open
+        (#205): ``statements`` are the compiled SQL to run, ``None`` a
+        catalog-wide operation, which refuses while any admitted source is skipped."""
+        if not self._skipped:
+            return
+        names = (
+            set(self._skipped)
+            if statements is None
+            else set().union(*(_sources_read(sql, set(self._skipped)) for sql in statements))
+        )
+        if names:
+            self._discard_request_budget()  # 0014 §6: never strand it for the next request
+            raise ValueError(self._skipped[min(names)])
 
     @contextmanager
     def _phase(self, budget: DeadlineBudget):
@@ -445,6 +466,7 @@ class _QueryRuntimeSession(_DiscoverySession):
             budget = self._claim_operation_budget()
         if budget.expired():
             raise query_results.deadline_refusal(budget.seconds)
+        self._refuse_skipped((sql,))
         with self._phase(budget):
             # Same gauntlet as the ad-hoc path: the renderer compiles
             # structurally, so a column missing from the source only surfaces at
@@ -976,6 +998,8 @@ class _QueryRuntimeSession(_DiscoverySession):
         # budget — BEFORE planning, the live relationship audits, bind or SELECT.
         # An answer that cannot carry its required Context never executes.
         sdk_contexts = self._sdk_metric_contexts(request)
+        # compile-only (no live audit): a refusal stays the live planner's
+        self._refuse_skipped(_compiled(lambda: plan_query(graph, request).sql))
         # the shared budget covers the planner's
         # live relationship/grain audits, the EXPLAIN bind and the bounded
         # collection — one allowance for the whole operation.
@@ -1089,6 +1113,7 @@ class _QueryRuntimeSession(_DiscoverySession):
                 detail_context = self._input_context_preflight(
                     "query_detail", resources, check_targets={"detail.path_proof": set(resources)}
                 )
+        self._refuse_skipped(_compiled(lambda: plan_detail(graph, request).sql))
         budget = self._claim_operation_budget()
         with self._phase(budget):
             plan = plan_detail(graph, request, self.con)
@@ -1150,6 +1175,7 @@ class _QueryRuntimeSession(_DiscoverySession):
             # approved-source rechecks; a stale pin or withdrawn approval
             # refuses here, never a legacy fallback.
             self._recheck_pinned()
+        self._refuse_skipped(None)  # a record dataset resolves against the whole catalog
         # stage 3 static resolution of the ONE named
         # catalog dataset's canonical resource, then the stage-4 complete
         # Context/enforcement/budget preflight — an integrated Bound Release
@@ -1315,6 +1341,7 @@ class _QueryRuntimeSession(_DiscoverySession):
         if self._managed is not None:
             self._recheck_pinned()
         params = _normalize_definition(definition)
+        self._refuse_skipped(None)  # ad-hoc reads resolve against the whole catalog
         budget = self._claim_operation_budget()
         with self._phase(budget):
             # the IO-authority boundary BEFORE the
@@ -1464,12 +1491,18 @@ class QueryRuntime:
                 raise ValueError("discovery does not pin an admission for this project")
             discovery._recheck_pinned()
             record, snapshot = discovery._managed, discovery.context_dir.parent
+        # #205: a source whose binding is unresolvable or differs from the admitted
+        # one is left out of the registry; every other source opens eagerly
+        skipped = {name: msg for name, (_state, msg) in admission.binding_states(record).items()}
+        registry = admission.approved_registry(record)
+        registry = replace(registry, sources=[s for s in registry.sources if s.name not in skipped])
         return _QueryRuntimeSession(
             snapshot / "semantic_layer",
             snapshot / "context_layer",
             None,
-            registry=admission.approved_registry(record),
+            registry=registry,
             admission_record=record,
+            skipped_sources=skipped,
             project_root=root,
             query_limits=query_results.load_host_query_limits(root),
             deadline_budget=deadline_budget,
@@ -1529,6 +1562,27 @@ class DeferredQueryRuntime:
     def close(self) -> None:
         if self._runtime is not None:
             self._runtime.con.close()
+
+
+def _compiled(compile_: Callable[[], str]) -> tuple[str, ...]:
+    """The compile-only statement, or none when compiling refuses (the live
+    planner then raises that refusal unchanged)."""
+    try:
+        return (compile_(),)
+    except Exception:
+        return ()
+
+
+def _sources_read(sql: str, names: set[str]) -> set[str]:
+    """The ``names`` one compiled statement reads, by PHYSICAL identity: each
+    relation's catalog, or its schema when it has none (file views live in schema
+    ``<source>``) — the authoring gate's rule; a schema merely sharing another
+    source's name never counts for that source."""
+    return {
+        owner
+        for table in sqlglot.parse_one(sql, dialect="duckdb").find_all(exp.Table)
+        if (owner := (table.catalog or table.db).lower()) in names
+    }
 
 
 def _timestamp_refusal(exc: BaseException) -> QueryResultError | None:

@@ -1443,39 +1443,48 @@ def validate_admission_record(project: str | Path, record: dict) -> tuple[dict, 
                 "claimed effective source digest — a mutated binding never serves; "
                 "this needs human resolution and re-admission, never a fallback"
             )
+    from ariadne import lumio_context  # pyright: ignore[reportAttributeAccessIssue]
+
+    lumio_context.verify_release(record, snapshot)
+    return record, snapshot
+
+
+def binding_states(record: dict, names: set[str] | None = None) -> dict[str, tuple[str, str]]:
+    """``{source: (state, refusal message)}`` for the admitted sources (only
+    ``names`` when given) whose CURRENT effective binding is ``unresolved`` or
+    ``not-current`` against the pinned one (spec 0025 §4, spec 0040 §3.4.2.7).
+    Source-free reads call nothing here; the query runtime checks exactly the
+    sources a statement reads, before opening them, and refuses a listed one —
+    it is never read from another binding. Environment reads only, no network."""
+    stored = record.get("storage_bindings") or {}
+    out: dict[str, tuple[str, str]] = {}
+    for entry in record.get("sources") or []:
+        keys = _entry_keys(entry)
+        if not keys or (names is not None and entry["name"] not in names):
+            continue
         try:
-            current = authoring_sources.storage_bindings_from_identity(record.get("sources"))
+            current = authoring_sources.storage_bindings_from_identity([entry])
         except ValueError as exc:
-            # spec 0040 §3.4: the served binding no longer resolves (e.g. a retired
-            # variable); this release is never read from a newer granted binding
-            raise ValueError(
+            out[entry["name"]] = (
+                "unresolved",
                 f"{exc} — the served release cannot resolve its admitted binding and is "
                 "never read from another one. If you granted a changed source with "
                 "'ariadne approve', a calculation approval is still pending: run "
-                "'ariadne approve' again on a new draft to serve the current binding"
-            ) from None
-        if current != bindings:
-            changed = sorted(
-                {
-                    entry["name"]
-                    for entry in record.get("sources") or []
-                    if authoring_sources.storage_bindings_from_identity([entry])
-                    != {k: v for k, v in bindings.items() if k in _entry_keys(entry)}
-                }
+                "'ariadne approve' again on a new draft to serve the current binding",
             )
-            raise ValueError(
-                f"source(s) {', '.join(changed) or 'unknown'}: the environment resolves a "
+            continue
+        if current != {k: v for k, v in stored.items() if k in keys}:
+            out[entry["name"]] = (
+                "not-current",
+                f"source(s) {entry['name']}: the environment resolves a "
                 "different effective storage binding than the admitted one (spec 0025 §4) — "
                 "the served release stays pinned to its exact endpoint and is not read "
                 "from the new one. If you granted the changed source with 'ariadne approve', "
                 "a calculation approval is still pending: run 'ariadne approve' again on a "
                 "new draft to serve the current binding; or restore the previous "
-                "environment value to keep reading the served one"
+                "environment value to keep reading the served one",
             )
-    from ariadne import lumio_context  # pyright: ignore[reportAttributeAccessIssue]
-
-    lumio_context.verify_release(record, snapshot)
-    return record, snapshot
+    return out
 
 
 def _entry_keys(entry: dict) -> set[str]:
