@@ -613,7 +613,7 @@ def _iter_markdown_link_targets(text: str, *, casefold_labels: bool = False):
             yield definitions[key]
 
 
-def _resolve_internal_link(target: str, source_dir: str) -> str | None:
+def _resolve_internal_link(target: str, source_dir: str, *, decode: bool = False) -> str | None:
     """Resolve a Markdown link destination to a normalized posix path, or None.
 
     Returns the normalized path for internal references; ``None`` for external
@@ -632,6 +632,9 @@ def _resolve_internal_link(target: str, source_dir: str) -> str | None:
         return None
     if ":" in target.split("/", 1)[0]:
         return None
+    if decode:
+        # Percent-decode once BEFORE normalising, so ``..%2Fx.md`` is a parent step.
+        target = unquote(target).replace("\\", "/")
     # A leading slash is root-relative: resolve from the bundle root, not the
     # source page's directory.
     if target.startswith("/"):
@@ -763,7 +766,7 @@ def _export_okf_profile(
         # serializer detects them only against the authorized set it holds.
         source_dir = _page_dir(page.path)
         for raw_target in _iter_markdown_link_targets(page.body, casefold_labels=p3):
-            resolved = _resolve_internal_link(raw_target, source_dir)
+            resolved = _resolve_internal_link(raw_target, source_dir, decode=True)
             if resolved is None:
                 continue
             if not resolved.lower().endswith(".md"):

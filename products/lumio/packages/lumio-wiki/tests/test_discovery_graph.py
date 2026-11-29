@@ -376,6 +376,37 @@ def test_escaping_paths_are_not_extracted():
     assert kb.extracted_references("Alpha") == []
 
 
+@pytest.mark.parametrize(
+    ("link", "expect_edge"),
+    [
+        ("../metrics/event-count.md", True),  # file-relative parent traversal
+        ("../metrics/event-count.md#top", True),  # fragment ignored
+        ("..%2Fmetrics/event-count.md", True),  # percent-decoded once
+        ("/metrics/event-count.md", True),  # root-relative (unchanged)
+        ("metrics/event-count.md", True),  # root fallback (backward compat)
+        ("../../outside.md", False),  # escapes the KB root
+        ("%2e%2e/%2e%2e/outside.md", False),  # encoded escape
+    ],
+)
+def test_links_resolve_from_the_containing_page(link, expect_edge):
+    source = _page("Alpha", path="computations/x.md", body=f"[m]({link})\n")
+    metric = _page("Event Count", path="metrics/event-count.md")
+    outside = _page("Outside", path="outside.md")
+    kb = _kb([source, metric, outside])
+
+    refs = kb.extracted_references("Alpha")
+    assert [r.target_title for r in refs] == (["Event Count"] if expect_edge else [])
+
+
+def test_file_relative_link_wins_over_root_fallback():
+    source = _page("Alpha", path="guide/a.md", body="[b](sub/b.md)\n")
+    near = _page("Near", path="guide/sub/b.md")
+    far = _page("Far", path="sub/b.md")
+    kb = _kb([source, near, far])
+
+    assert [r.target_title for r in kb.extracted_references("Alpha")] == ["Near"]
+
+
 def test_broken_target_is_dropped_with_diagnostic():
     # Target does not exist as a Compiled Page.
     source = _page("Alpha", body="[b](no-such-page.md)\n")
@@ -866,3 +897,51 @@ def test_legacy_pages_without_entity_id_fall_back_to_titles():
             )
         ]
     }
+
+
+def test_wikilink_title_with_colon_is_not_a_uri_scheme():
+    source = _page("Alpha", body="[[Runbook: On-call]]\n")
+    runbook = _page("Runbook: On-call", path="runbook-on-call.md")
+    kb = _kb([source, runbook])
+
+    assert [r.target_title for r in kb.extracted_references("Alpha")] == ["Runbook: On-call"]
+
+
+def test_percent_encoded_file_destination_wins_over_title_lookup():
+    source = _page("Alpha", path="guides/a.md", body="[e](event%20count.md)\n")
+    local = _page("Local Count", path="guides/event count.md")
+    titled = _page("Event Count", path="elsewhere/other.md")
+    kb = _kb([source, local, titled])
+
+    assert [r.target_title for r in kb.extracted_references("Alpha")] == ["Local Count"]
+
+    # Owner rule (2026-11-29): the named page file wins over a title even unencoded.
+    plain = _page("Source", path="concepts/source.md", body="[p](b.md)\n")
+    file_b = _page("Path B", path="concepts/b.md")
+    titled_b = _page("b", path="elsewhere/detail.md")
+    kb = _kb([plain, file_b, titled_b])
+
+    assert [r.target_title for r in kb.extracted_references("Source")] == ["Path B"]
+
+    # The file lookup uses the exact path; a case-folded sibling never wins it.
+    exact = _page("Source", path="concepts/source.md", body="[m](b.md#top)\n")
+    upper = _page("Upper", path="concepts/B.md")
+    lower = _page("b", path="concepts/b.md")
+    kb = _kb([exact, upper, lower])
+
+    assert [r.target_title for r in kb.extracted_references("Source")] == ["b"]
+
+
+def test_trailing_slash_destination_is_a_directory_not_a_page():
+    source = _page("Alpha", path="computations/x.md", body="[m](../metrics/a.md/)\n")
+    target = _page("A", path="metrics/a.md")
+    kb = _kb([source, target])
+
+    assert kb.extracted_references("Alpha") == []
+
+    # Not through the bare-title fallback either.
+    collection = _page("Beta", path="b.md", body="[c](api/v1/)\n")
+    titled = _page("api/v1/", path="api-v1.md")
+    kb = _kb([collection, titled])
+
+    assert kb.extracted_references("Beta") == []

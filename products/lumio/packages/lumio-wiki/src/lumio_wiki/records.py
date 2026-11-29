@@ -227,7 +227,7 @@ class Ontology(msgspec.Struct, frozen=True):
 # The version of the internal-link extractor that produced an
 # ``ExtractedReference``. Bumped only when the
 # extraction algorithm changes in a way that would alter the derived set.
-EXTRACTOR_VERSION = "1"
+EXTRACTOR_VERSION = "2"
 
 
 class ExtractedReference(msgspec.Struct, frozen=True):

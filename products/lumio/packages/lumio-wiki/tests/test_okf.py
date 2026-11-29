@@ -71,6 +71,36 @@ def test_legacy_okf_module_aliases_the_new_owner():
     assert importlib.import_module("lumio.core.okf") is importlib.import_module("lumio_wiki.okf")
 
 
+def test_okf_percent_encoded_link_to_included_target_is_not_broken():
+    from lumio_wiki.knowledge_base import CompiledPage
+    from lumio_wiki.okf import export_okf_profile1, export_okf_profile2
+
+    def page(title: str, path: str, body: str = "") -> CompiledPage:
+        return CompiledPage(
+            path=path,
+            title=title,
+            id=f"entity:{title.lower().replace(' ', '-')}",
+            entity_types=["concept"],
+            summary=f"{title} summary",
+            lifecycle="approved",
+            visibility="public",
+            body=body,
+        )
+
+    pages = [
+        page(
+            "X",
+            "computations/x.md",
+            "[m](../metrics/event%20count.md#top) [g](../gone.md)\n"
+            "[n](..%2Fmetrics/event%20count.md#top)\n",
+        ),
+        page("Event Count", "metrics/event count.md"),
+    ]
+    for export in (export_okf_profile1, export_okf_profile2):
+        broken = export(pages).broken_body_links
+        assert [(b.source_path, b.count) for b in broken] == [("computations/x.md", 1)]
+
+
 def _profile3_pages():
     from lumio_wiki.records import Claim, CompiledPage
 
