@@ -5,6 +5,7 @@ import importlib.util
 import json
 import re
 import shutil
+from datetime import datetime, timedelta, timezone
 from hashlib import sha256
 from pathlib import Path
 
@@ -333,6 +334,63 @@ def test_profile3_export_row3_retains_verification_history(tmp_path):
     front, diagnostics = load_overview("2026-06-02T10:15:00+01:60")
     assert "generated" not in front and "verified" not in front
     assert [d.kind for d in diagnostics].count("generated") == 1
+
+    # #270 fix pass: load an overview whose profile block is arbitrary frontmatter.
+    def load_raw(tag: str, profile_yaml: str, extra: str = ""):
+        kb_dir = tmp_path / f"raw-{tag}"
+        shutil.copytree(FIXTURES / "valid", kb_dir)
+        path = kb_dir / "overview.md"
+        path.write_text(
+            path.read_text(encoding="utf-8").replace(
+                'title: "Lumio Overview"',
+                'title: "Lumio Overview"\n' + profile_yaml + extra,
+                1,
+            ),
+            encoding="utf-8",
+        )
+        return load_knowledge_base(kb_dir)
+
+    # A: a malformed native.verified never aborts the load (as on main).
+    for tag, verified in (
+        ("bool", "true"),
+        ("num", "3"),
+        ("str", "x"),
+        ("null", "null"),
+        ("map", "{by: a, at: 2026-06-02T10:15:00+01:60}"),
+        ("items", "[1, null, [2]]"),
+    ):
+        _kb, report = load_raw(
+            tag,
+            "ariadne_profile:\n  version: 1\n  kind: reference\n  native:\n"
+            "    generated: { by: writer/1, at: 2026-06-01T00:00:00Z }\n"
+            f"    verified: {verified}\n",
+        )
+        assert any("verified must be a list" in i.message for i in report.issues), tag
+    for tag, native in (("generated-bool", "{generated: true, verified: []}"), ("native-str", "x")):
+        load_raw(tag, f"ariadne_profile:\n  version: 1\n  kind: reference\n  native: {native}\n")
+
+    # B + C: an anchored verified entry shared with another field stays untouched,
+    # and an `at` inherited through a merge key is still read as authored.
+    kb, _report = load_raw(
+        "alias",
+        "ariadne_profile:\n  version: 1\n  kind: reference\n  required_policies: []\n"
+        "  native:\n    type: reference\n    title: T\n    description: D\n    tags: [t]\n"
+        "    sources:\n      - { id: s, title: S }\n"
+        "    verified:\n"
+        "      - &base { by: human:di, at: 2026-06-02T10:15:00+01:60 }\n"
+        "      - { <<: *base, by: human:ed }\n"
+        "okf_exchange:\n  frontmatter:\n    seen: *base\n",
+    )
+    (page,) = [p for p in kb.pages if p.path == "overview.md"]
+    assert page.okf_exchange is not None and page.ariadne_profile is not None
+    assert page.okf_exchange["frontmatter"]["seen"]["at"] == datetime(
+        2026, 6, 2, 10, 15, tzinfo=timezone(timedelta(hours=2))
+    )
+    bad = "2026-06-02T10:15:00+01:60"
+    assert [e["at"] for e in page.ariadne_profile.native["verified"]] == [bad, bad]
+    exported = export_okf_profile3([page])
+    assert "verified" not in _frontmatter(exported.files["overview.md"])[0]
+    assert [d.kind for d in exported.diagnostics].count("verified") == 2
 
 
 def test_profile3_export_row4_only_explicit_included_forwarding():

@@ -3058,6 +3058,9 @@ def _classify_reserved_artifact(
     return ReservedArtifactClassification(valid=True)
 
 
+_UNRECOVERED_INSTANT = "unrecovered: authored instant text could not be re-read"
+
+
 def _restore_invalid_event_instants(data: dict[str, Any], text: str, relative: str) -> None:
     """Keep the authored spelling of an unquoted out-of-RFC-3339 event instant.
 
@@ -3065,28 +3068,69 @@ def _restore_invalid_event_instants(data: dict[str, Any], text: str, relative: s
     exporter can see it. For ``ariadne_profile.native.generated.at`` and
     ``verified[].at`` only, an aware datetime whose authored text is not a valid
     RFC 3339 instant is replaced by that text, so the exporter withholds and
-    diagnoses it like the quoted form. Every other value is left as decoded.
+    diagnoses it like the quoted form. If the authored text cannot be re-read,
+    the instant becomes ``_UNRECOVERED_INSTANT`` (never a valid instant) instead
+    of passing as verified. Never raises; only fresh copies of the affected
+    mappings are replaced, because YAML aliases may share them with other fields.
     """
+
+    def is_dt_event(event: Any) -> bool:
+        return isinstance(event, dict) and isinstance(event.get("at"), datetime)
+
     profile = data.get("ariadne_profile")
-    native = profile.get("native") if isinstance(profile, dict) else None
+    if not isinstance(profile, dict):
+        return
+    native = profile.get("native")
     if not isinstance(native, dict):
         return
-    events = [native.get("generated"), *(native.get("verified") or [])]
-    if not any(isinstance(e, dict) and isinstance(e.get("at"), datetime) for e in events if e):
+    generated, verified = native.get("generated"), native.get("verified")
+    verified = verified if isinstance(verified, list) else []
+    if not is_dt_event(generated) and not any(is_dt_event(e) for e in verified):
         return
-    from lumio_wiki.okf import _p3_decode_yaml, _p3_valid_instant
+    from lumio_wiki.okf import _p3_core_loader, _p3_valid_instant
 
+    raw_native: Any = None
     try:
-        raw = _parse_frontmatter(text, Path(relative), _p3_decode_yaml)[0]
+        # The default decoder applies merge keys; the core loader drops that
+        # resolver, so restore it to read an inherited ``at`` as authored.
+        loader = _p3_core_loader()
+        recover = type("P3MergeLoader", (loader,), {})
+        recover.add_implicit_resolver("tag:yaml.org,2002:merge", re.compile(r"^(?:<<)$"), ["<"])
+
+        def decode(raw: str) -> Any:
+            ld = recover(raw)
+            try:
+                return ld.get_single_data()
+            finally:
+                ld.dispose()
+
+        raw = _parse_frontmatter(text, Path(relative), decode)[0]
         raw_native = raw["ariadne_profile"]["native"]
-        raw_events = [raw_native.get("generated"), *(raw_native.get("verified") or [])]
-        for event, raw_event in zip(events, raw_events, strict=True):
-            if isinstance(event, dict) and isinstance(event.get("at"), datetime):
-                at = raw_event["at"]
-                if isinstance(at, str) and not _p3_valid_instant(at):
-                    event["at"] = at
-    except (FrontmatterError, KeyError, TypeError, AttributeError, ValueError):
-        return  # shortcut: keep the default decoding if the pinned re-read disagrees
+    except Exception:  # noqa: BLE001 - recovery must never abort the load
+        raw_native = None
+
+    def authored(raw_event: Any) -> str:
+        at = raw_event.get("at") if isinstance(raw_event, dict) else None
+        return at if isinstance(at, str) else _UNRECOVERED_INSTANT
+
+    def restored(event: Any, raw_event: Any) -> Any:
+        if not is_dt_event(event):
+            return event
+        at = authored(raw_event)
+        return event if _p3_valid_instant(at) else {**event, "at": at}
+
+    raw_generated = raw_native.get("generated") if isinstance(raw_native, dict) else None
+    raw_verified = raw_native.get("verified") if isinstance(raw_native, dict) else None
+    raw_verified = raw_verified if isinstance(raw_verified, list) else []
+    new_native = dict(native)
+    if is_dt_event(generated):
+        new_native["generated"] = restored(generated, raw_generated)
+    if verified:
+        new_native["verified"] = [
+            restored(e, raw_verified[i] if i < len(raw_verified) else None)
+            for i, e in enumerate(verified)
+        ]
+    data["ariadne_profile"] = {**profile, "native": new_native}
 
 
 def _parse_page(
