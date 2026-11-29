@@ -1543,7 +1543,9 @@ def test_generated_link_slot_leaves_authored_related_pages_prose_alone(tmp_path)
     page = context.finalize_native_candidate(root)[0][0]["content"]
     note = "Related pages: see the operating manual for exceptions.\n\n"
     owner = "\nSee owner notes.\n\n"  # an extra blank line, then a note, before the fence
-    authored = page.replace("Related pages: [metric", note + "Related pages: [metric", 1)
+    mark = "<!-- ariadne:related-pages -->\n"
+    assert page.count(mark) == 1 and mark + "Related pages: [metric" in page
+    authored = page.replace(mark, note + mark, 1)
     authored = authored.replace("\n\n```sql", "\n\n" + owner + "```sql", 1)
     comp = root / "knowledge" / "computations" / "m--d-2en.md"
     comp.parent.mkdir(parents=True)
@@ -1562,10 +1564,93 @@ def test_generated_link_slot_leaves_authored_related_pages_prose_alone(tmp_path)
         table.unlink()
     (spec,) = context.finalize_native_candidate(root)[0]
     generated = (
-        "Related pages: [metric page](../metrics/a%20b.md),"
+        mark + "Related pages: [metric page](../metrics/a%20b.md),"
         " [table page: events.events](../tables/events.md)\n\n"
     )
     assert spec["content"] == authored.replace(generated, "", 1)
+    assert mark not in spec["content"]
+    # (b) a table name containing "]" is recognised by the marker, not its shape:
+    # an unchanged link set leaves the page byte-identical with one generated line
+    root = _link_fixture(tmp_path / "again")
+    comp = root / "knowledge" / "computations" / "m--d-2en.md"
+    comp.parent.mkdir(parents=True)
+    line = (
+        "Related pages: [metric page](../metrics/a%20b.md),"
+        " [table page: orders]2025](../tables/o.md)\n\n"
+    )
+    odd = page.replace(page.split(mark)[1].split("```sql")[0], line, 1)
+    assert context._relink(odd, mark + line) == odd
+    assert odd.count("Related pages: [metric") == 1
+    # (c) authored lines of exactly generated shape (also with a fragment), before and
+    # after the generated line, survive; only the line after the marker is replaced
+    twin = "Related pages: [metric page](../metrics/a%20b.md)\n\n"
+    frag = "Related pages: [metric page](../metrics/a%20b.md#top)\n\n"
+    shaped = page.replace(mark, twin + mark, 1).replace("```sql", frag + "```sql", 1)
+    comp.write_text(shaped, encoding="utf-8")
+    assert context.finalize_native_candidate(root) == ([], [])
+    (root / "knowledge" / "metrics" / "a b.md").rename(root / "knowledge" / "metrics" / "c.md")
+    (spec,) = context.finalize_native_candidate(root)[0]
+    assert spec["content"] == shaped.replace(
+        mark + "Related pages: [metric page](../metrics/a%20b",
+        mark + "Related pages: [metric page](../metrics/c",
+        1,
+    )
+    # (d) ADOPTION IS DROPPED: an unmarked line is authored text whatever its shape; a page
+    # without a marker gets the marked slot inserted before the fence, the line stays
+    (root / "knowledge" / "metrics" / "c.md").rename(root / "knowledge" / "metrics" / "a b.md")
+    gen = page.split(mark)[1].split("```sql")[0]
+    old = page.replace(mark, "", 1)  # a pre-change page: unmarked generated line before the fence
+    comp.write_text(old, encoding="utf-8")
+    (spec,) = context.finalize_native_candidate(root)[0]
+    assert spec["content"] == old.replace("```sql", mark + gen + "```sql", 1)
+    assert spec["content"].count("Related pages: [metric") == 2  # old line kept, one slot added
+    # a pre-change line for a table named  orders](2025  is kept and exactly ONE slot added
+    legacy = (
+        "Related pages: [metric page](../metrics/a%20b.md),"
+        " [table page: orders](2025](../tables/o.md)\n\n"
+    )
+    odd = page.replace(gen, legacy, 1).replace(mark, "", 1)
+    out = context._relink(odd, mark + gen)
+    assert out == odd.replace("```sql", mark + gen + "```sql", 1) and out.count(mark) == 1
+    # with an empty link set a page with only an unmarked line is byte-identical
+    assert context._relink(odd, "") == odd
+    assert context._relink(old, "") == old
+    # (e) line boundary: prose directly after the generated line (no blank line) and a
+    # slot at the very end without a final newline are kept as they stand, never doubled
+    line = "Related pages: [metric page](../metrics/a%20b.md)"
+    tight = "head\n" + mark + line + "\nprose\n```sql\n"
+    assert context._relink(tight, mark + line + "\n\n") == tight
+    tail = "head\n" + mark + line
+    assert context._relink(tail, mark + line + "\n\n") == tail
+    swapped = context._relink(tail, mark + "Related pages: X\n\n")
+    assert swapped == "head\n" + mark + "Related pages: X"
+    # (f) an unmarked line of any shape, with authored text after the items, survives byte
+    # for byte directly before the fence; the marked slot goes in before the fence
+    mixed = (
+        "Related pages: [table page: events.events][ev];"
+        " compare [owner guidance](../policies/guide.md)\n"
+    )
+    page2 = "head\n\n" + mixed + "```sql\nselect 1\n```\n"
+    assert context._relink(page2, mark + line + "\n\n") == page2.replace(
+        "```sql", mark + line + "\n\n```sql", 1
+    )
+    assert context._relink(page2, "") == page2
+    # (g) all marked slots become ONE: first replaced, later ones removed (marker, line and
+    # at most the one blank line after it); an empty set removes every slot
+    new = mark + "Related pages: NEW\n\n"
+    two = "a\n" + mark + "Related pages: X\n\nb\n" + mark + "Related pages: Y\n\n```sql\n"
+    assert context._relink(two, new) == "a\n" + new + "b\n```sql\n"
+    assert context._relink(two, "") == "a\nb\n```sql\n"
+    # the reviewer's page: a slot before the fence plus one at the very end, no final newline
+    rev = "a\n" + mark + "Related pages: X\n\n```sql\nq\n```\n" + mark + "Related pages: Y"
+    assert context._relink(rev, new) == "a\n" + new + "```sql\nq\n```\n"
+    assert context._relink(rev, "") == "a\n```sql\nq\n```\n"
+    assert context._relink(two, mark + "Related pages: X\n\n").count(mark) == 1  # changed target
+    one = "a\n" + mark + "Related pages: X\n\nb\n"
+    assert context._relink(one, mark + "Related pages: X\n\n") == one
+    assert context._relink(one, "") == "a\nb\n"
+    spaced = "head\n\n" + mark + "Related pages: X\n```sql\n"  # removed blank line not put back
+    assert context._relink(spaced, mark + "Related pages: X\n\n") == spaced
 
 
 def test_generated_links_reach_only_targets_of_the_pages_own_visibility(tmp_path):

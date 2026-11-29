@@ -469,25 +469,38 @@ def _page_links(
             if same(tables.get(ref)) and ref not in seen:
                 seen.add(ref)
                 links.append(link(f"table page: {ref}", tables[ref][0]))
-    return "Related pages: " + ", ".join(links) + "\n\n" if links else ""
+    return f"{_LINKS_MARK}Related pages: " + ", ".join(links) + "\n\n" if links else ""
 
 
-# the generated line, recognised by its shape wherever it stands: only
-# ``_page_links`` items (generated labels, file-relative targets), then a blank line
-_LINK_ITEM = r"\[(?:metric page|table page: [^\]\n]*)\]\(\.\./[^)\s]*\)"
-_LINKS_RE = re.compile(rf"^Related pages: {_LINK_ITEM}(?:, {_LINK_ITEM})*\n\n", re.MULTILINE)
+# the generated line is the one right after the marker comment, whatever it looks like;
+# an unmarked line is always authored text and is never recognised by its shape
+_LINKS_MARK = "<!-- ariadne:related-pages -->\n"
+_MARKED_RE = re.compile(rf"^{re.escape(_LINKS_MARK)}[^\n]*(?:\n|\Z)", re.MULTILINE)
+_MARKED_GONE_RE = re.compile(rf"^{re.escape(_LINKS_MARK)}[^\n]*(?:\n\n?|\Z)", re.MULTILINE)
 
 
 def _relink(text: str, links: str) -> str:
-    """``text`` with its generated link line replaced in place by ``links``
-    (removed when empty; inserted before the SQL fence when absent; any second
-    generated line dropped). Only that line changes: navigation is not
-    executable evidence, so an unchanged link set leaves the bytes identical."""
-    if _LINKS_RE.search(text):
-        first = iter([links])
-        return _LINKS_RE.sub(lambda _m: next(first, ""), text)  # authored prose stays
+    """``text`` with all its marked slots (marker comment + the line after it)
+    merged into one: the first is replaced in place by ``links``, every later one
+    is removed with the one blank line the generator wrote after it; all are
+    removed when ``links`` is empty. A page without a marker gets ``links`` before
+    the SQL fence (unchanged when empty). Only marked slots change: navigation
+    is not executable evidence, so an unchanged link set leaves the bytes identical."""
+    if _MARKED_RE.search(text):
+        if links:  # only marker + generated line are replaced; the separator after stays
+            text = _MARKED_RE.sub(
+                lambda m: links[:-1] if m.group(0).endswith("\n") else links.rstrip("\n"),
+                text,
+                count=1,
+            )
+            head = _MARKED_RE.search(text)
+            end = head.end() if head else 0
+            return text[:end] + _MARKED_GONE_RE.sub("", text[end:])
+        return _MARKED_GONE_RE.sub("", text)
     fence = text.find("```sql\n")
-    return text if fence < 0 or not links else text[:fence] + links + text[fence:]
+    if fence < 0 or not links:
+        return text
+    return text[:fence] + links + text[fence:]
 
 
 def _refresh_native_computation_page(text: str, name: str, info: dict, sanctioned: str) -> str:
