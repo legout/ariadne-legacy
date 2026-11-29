@@ -158,6 +158,25 @@ def test_relationship_repair_drops_edges_and_repairs_exactly_resolved_links(tmp_
     assert after.control.hot_index == []
 
 
+def test_removal_repairs_the_live_link_not_the_code_span_copy(tmp_path):
+    root = _categorized_kb(tmp_path)
+    _write(
+        root,
+        "concepts/alpha.md",
+        _page(
+            "Alpha",
+            body='`[x](beta.md)` then [x](beta.md); `[[Beta]]` then [[Beta]].\n\n'
+            '[x](beta.md "[[Beta]]") KEEP THIS LINE.',
+        ),
+    )
+    _write(root, "concepts/beta.md", _page("Beta"))
+    kb, _ = load_knowledge_base(root)
+    repair = assemble_page_removal_candidate(kb, "Beta").proposed_pages[0]
+    assert "`[x](beta.md)` then x; `[[Beta]]` then Beta." in repair.markdown
+    # A wikilink inside a link title is consumed by the outer unwrap, never double-edited.
+    assert "\nx KEEP THIS LINE." in repair.markdown
+
+
 def test_external_images_code_and_ambiguous_links_are_untouched(tmp_path):
     """External URLs, images, inline code, and ambiguous targets stay verbatim."""
     root = _categorized_kb(tmp_path)

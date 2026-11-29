@@ -671,21 +671,31 @@ def test_graphless_multi_dataset_snapshot_serves_only_one_dataset_plans(tmp_path
     review = _validated_ready(AuthoringProject(project), project, _policy_edit("Body."))
     assert admit(project, review) == 0
     runtime = QueryRuntime.open_project(project)
+    time_id = "  - name: id\n    expression:\n      sql: id\n"
     models = tmp_path / "two" / "models"
     models.mkdir(parents=True)
     (models / "events.yml").write_text(
-        MODEL_YML.replace(
+        MODEL_YML.replace(time_id, time_id + "    dimension:\n      is_time: true\n").replace(
             "    description: Count of all events\n",
             "    description: Count of all events\n"
             "- name: tags\n  source: events.events\n  primary_key:\n  - id\n"
             "  fields:\n  - name: id\n    expression:\n      sql: id\n"
+            "    dimension:\n      is_time: true\n"
             "  - name: tag\n    expression:\n      sql: label\n    dimension: {}\n"
             "  metrics:\n  - name: tag_count\n    expression:\n      sql: COUNT(*)\n"
             "    description: n\n"
             "relationships:\n- name: tag_of\n  from: events\n  to: tags\n"
             "  from_columns:\n  - id\n  to_columns:\n  - id\n"
             "metrics:\n- name: both\n  description: cross-fact\n  expression:\n"
-            "    sql: AGG(events.event_count) + AGG(tags.tag_count)\n",
+            "    sql: AGG(events.event_count) + AGG(tags.tag_count)\n"
+            "- name: both_cumulative\n  description: cross-fact, windowed\n  expression:\n"
+            "    sql: AGG(events.event_count) + AGG(tags.tag_count)\n"
+            "  nonportable_extensions:\n  - vendor_name: ARIADNE\n    data:\n"
+            "      window:\n        kind: cumulative\n        function: sum\n"
+            "nonportable_extensions:\n- vendor_name: ARIADNE\n  data:\n"
+            "    conformed_dimensions:\n    - name: day\n      members:\n"
+            "      - dataset: events\n        field: id\n        native_grain: day\n"
+            "      - dataset: tags\n        field: id\n        native_grain: day\n",
         ),
         encoding="utf-8",
     )
@@ -695,7 +705,7 @@ def test_graphless_multi_dataset_snapshot_serves_only_one_dataset_plans(tmp_path
     # the substituted metric has no published Context binding: stub only its preflight
     real_preflight = runtime._sdk_metric_contexts
     runtime._sdk_metric_contexts = lambda request: (
-        {} if "both" in request["metrics"] else real_preflight(request)
+        {} if set(request["metrics"]) & {"both", "both_cumulative"} else real_preflight(request)
     )
 
     def refusal(request):
@@ -717,6 +727,9 @@ def test_graphless_multi_dataset_snapshot_serves_only_one_dataset_plans(tmp_path
     typo = {"field": "regoin", "op": "=", "value": "NA"}
     assert refusal({"metrics": ["both"], "filters": [typo]}) == "not_admitted"
     assert refusal({"metrics": ["both"], "dimensions": ["nope"]}) == "not_admitted"
+    # a windowed cross-fact metric: the metrics-only compile fails (time), width still decides
+    windowed = {"metrics": ["both_cumulative"], "time": {"dimension": "day", "grain": "day"}}
+    assert refusal({**windowed, "filters": [typo]}) == "not_admitted"
     with pytest.raises(PlannerError) as single:  # one dataset: normal validation keeps its code
         asyncio.run(
             runtime.query_metrics({"metrics": ["event_count"], "filters": [typo]}, solo=True)

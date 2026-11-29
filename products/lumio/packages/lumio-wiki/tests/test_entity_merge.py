@@ -489,6 +489,23 @@ def test_entity_merge_repairs_alias_links_and_prefers_title_over_alias(tmp_path)
     assert "[[Gamma]]" in alpha_markdown and "[[Beta]]" not in alpha_markdown
 
 
+def test_entity_merge_repairs_the_live_link_not_the_code_span_copy(tmp_path):
+    root = _categorized_kb(tmp_path)
+    _write(
+        root,
+        "concepts/alpha.md",
+        _page("Alpha", body="`[[Beta]]` then [[Beta]]; `[x](beta.md)` then [x](beta.md)."),
+    )
+    _write(root, "concepts/beta.md", _page("Beta"))
+    _write(root, "concepts/gamma.md", _page("Gamma"))
+
+    _git_authoring_worktree(root)
+    merge_entities_in_worktree(root, "entity:beta", "entity:gamma")
+
+    alpha = (root / "concepts/alpha.md").read_text(encoding="utf-8")
+    assert "`[[Beta]]` then [[Gamma]]; `[x](beta.md)` then [x](/concepts/gamma.md)." in alpha
+
+
 def test_merge_entity_cli_edits_the_authoring_worktree(tmp_path, capsys):
     # G3 (spec 0008 §2/§6/§7): the CLI merge edits the selected Git authoring
     # worktree as ordinary files — the retired page is an explicit tree
