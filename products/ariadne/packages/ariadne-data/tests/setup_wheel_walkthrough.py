@@ -191,7 +191,9 @@ def main():
                 text=True,
                 check=False,
             )
-            assert result.returncode == 0, f"ariadne {args}: {result.stdout}\n{result.stderr}"
+            assert result.returncode == 0, (
+                f"ariadne {args} (exit {result.returncode}): {result.stdout}\n{result.stderr}"
+            )
             print(f"PASS ariadne {' '.join(args)}")
             return json.loads(result.stdout) if structured else result.stdout
 
