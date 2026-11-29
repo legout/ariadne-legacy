@@ -3058,6 +3058,77 @@ def _classify_reserved_artifact(
     return ReservedArtifactClassification(valid=True)
 
 
+def _restore_invalid_event_instants(data: dict[str, Any], text: str, relative: str) -> None:
+    """Keep the authored spelling of an unquoted out-of-RFC-3339 event instant.
+
+    msgspec normalises e.g. ``+01:60`` to ``+02:00`` before the Profile 3
+    exporter can see it. For ``ariadne_profile.native.generated.at`` and
+    ``verified[].at`` only, an aware datetime whose authored text is not a valid
+    RFC 3339 instant is replaced by that text, so the exporter withholds and
+    diagnoses it like the quoted form. When the authored text cannot be
+    re-read, the value stays what the default decoder gave (as on main).
+    Only ``MemoryError``/``RecursionError`` of the second decode propagate, as
+    the first decode of the same text would; only fresh copies of the affected
+    mappings are replaced, because YAML aliases may share them with other fields.
+    """
+
+    def is_dt_event(event: Any) -> bool:
+        return isinstance(event, dict) and isinstance(event.get("at"), datetime)
+
+    profile = data.get("ariadne_profile")
+    if not isinstance(profile, dict):
+        return
+    native = profile.get("native")
+    if not isinstance(native, dict):
+        return
+    generated, verified = native.get("generated"), native.get("verified")
+    verified = verified if isinstance(verified, list) else []
+    if not is_dt_event(generated) and not any(is_dt_event(e) for e in verified):
+        return
+    from lumio_wiki.okf import _p3_core_loader, _p3_valid_instant
+
+    raw_native: Any = None
+    try:
+        # The default decoder applies merge keys; the core loader drops that
+        # resolver, so restore it to read an inherited ``at`` as authored.
+        loader = _p3_core_loader()
+        recover = type("P3MergeLoader", (loader,), {})
+        recover.add_implicit_resolver("tag:yaml.org,2002:merge", re.compile(r"^(?:<<)$"), ["<"])
+
+        def decode(raw: str) -> Any:
+            ld = recover(raw)
+            try:
+                return ld.get_single_data()
+            finally:
+                ld.dispose()
+
+        raw = _parse_frontmatter(text, Path(relative), decode)[0]
+        raw_native = raw["ariadne_profile"]["native"]
+    except (MemoryError, RecursionError):
+        raise
+    except Exception:  # noqa: BLE001 - unreadable second decode keeps main's values
+        raw_native = None
+
+    def restored(event: Any, raw_event: Any) -> Any:
+        at = raw_event.get("at") if isinstance(raw_event, dict) else None
+        if not is_dt_event(event) or not isinstance(at, str) or _p3_valid_instant(at):
+            return event
+        return {**event, "at": at}
+
+    raw_generated = raw_native.get("generated") if isinstance(raw_native, dict) else None
+    raw_verified = raw_native.get("verified") if isinstance(raw_native, dict) else None
+    raw_verified = raw_verified if isinstance(raw_verified, list) else []
+    new_native = dict(native)
+    if is_dt_event(generated):
+        new_native["generated"] = restored(generated, raw_generated)
+    if verified:
+        new_native["verified"] = [
+            restored(e, raw_verified[i] if i < len(raw_verified) else None)
+            for i, e in enumerate(verified)
+        ]
+    data["ariadne_profile"] = {**profile, "native": new_native}
+
+
 def _parse_page(
     text: str, relative: str
 ) -> tuple[CompiledPage, dict[str, Any], list[ValidationIssue]]:
@@ -3071,6 +3142,7 @@ def _parse_page(
     without reparsing Claim frontmatter downstream.
     """
     data, body, body_start_line = _parse_frontmatter(text, Path(relative))
+    _restore_invalid_event_instants(data, text, relative)
     claims, claim_issues = _as_claims(data.get("claims"), relative)
     review_after, _review_issues = _as_review_after(data.get("review_after"), relative)
     profile, _profile_errors = parse_ariadne_profile(data.get("ariadne_profile"), where=relative)
