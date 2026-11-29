@@ -506,6 +506,27 @@ def test_entity_merge_repairs_the_live_link_not_the_code_span_copy(tmp_path):
     assert "`[[Beta]]` then [[Gamma]]; `[x](beta.md)` then [x](/concepts/gamma.md)." in alpha
 
 
+def test_entity_merge_repairs_a_wikilink_nested_in_a_retained_query(tmp_path):
+    """#245: the path edit must not swallow a wikilink inside the kept suffix."""
+    root = _categorized_kb(tmp_path)
+    _write(
+        root,
+        "concepts/alpha.md",
+        _page("Alpha", body="[r](beta.md?topic=[[Beta]]) [s](beta.md?topic=[[Beta#rev(2)]])."),
+    )
+    _write(root, "concepts/beta.md", _page("Beta"))
+    _write(root, "concepts/gamma.md", _page("Gamma"))
+
+    _git_authoring_worktree(root)
+    merge_entities_in_worktree(root, "entity:beta", "entity:gamma")
+
+    alpha = (root / "concepts/alpha.md").read_text(encoding="utf-8")
+    assert (
+        "[r](/concepts/gamma.md?topic=[[Gamma]]) [s](/concepts/gamma.md?topic=[[Gamma#rev(2)]])."
+        in alpha
+    )
+
+
 def test_merge_entity_cli_edits_the_authoring_worktree(tmp_path, capsys):
     # G3 (spec 0008 §2/§6/§7): the CLI merge edits the selected Git authoring
     # worktree as ordinary files — the retired page is an explicit tree
