@@ -3058,9 +3058,6 @@ def _classify_reserved_artifact(
     return ReservedArtifactClassification(valid=True)
 
 
-_UNRECOVERED_INSTANT = "unrecovered: authored instant text could not be re-read"
-
-
 def _restore_invalid_event_instants(data: dict[str, Any], text: str, relative: str) -> None:
     """Keep the authored spelling of an unquoted out-of-RFC-3339 event instant.
 
@@ -3068,9 +3065,10 @@ def _restore_invalid_event_instants(data: dict[str, Any], text: str, relative: s
     exporter can see it. For ``ariadne_profile.native.generated.at`` and
     ``verified[].at`` only, an aware datetime whose authored text is not a valid
     RFC 3339 instant is replaced by that text, so the exporter withholds and
-    diagnoses it like the quoted form. If the authored text cannot be re-read,
-    the instant becomes ``_UNRECOVERED_INSTANT`` (never a valid instant) instead
-    of passing as verified. Never raises; only fresh copies of the affected
+    diagnoses it like the quoted form. When the authored text cannot be
+    re-read, the value stays what the default decoder gave (as on main).
+    Only ``MemoryError``/``RecursionError`` of the second decode propagate, as
+    the first decode of the same text would; only fresh copies of the affected
     mappings are replaced, because YAML aliases may share them with other fields.
     """
 
@@ -3106,18 +3104,16 @@ def _restore_invalid_event_instants(data: dict[str, Any], text: str, relative: s
 
         raw = _parse_frontmatter(text, Path(relative), decode)[0]
         raw_native = raw["ariadne_profile"]["native"]
-    except Exception:  # noqa: BLE001 - recovery must never abort the load
+    except (MemoryError, RecursionError):
+        raise
+    except Exception:  # noqa: BLE001 - unreadable second decode keeps main's values
         raw_native = None
 
-    def authored(raw_event: Any) -> str:
-        at = raw_event.get("at") if isinstance(raw_event, dict) else None
-        return at if isinstance(at, str) else _UNRECOVERED_INSTANT
-
     def restored(event: Any, raw_event: Any) -> Any:
-        if not is_dt_event(event):
+        at = raw_event.get("at") if isinstance(raw_event, dict) else None
+        if not is_dt_event(event) or not isinstance(at, str) or _p3_valid_instant(at):
             return event
-        at = authored(raw_event)
-        return event if _p3_valid_instant(at) else {**event, "at": at}
+        return {**event, "at": at}
 
     raw_generated = raw_native.get("generated") if isinstance(raw_native, dict) else None
     raw_verified = raw_native.get("verified") if isinstance(raw_native, dict) else None

@@ -5,7 +5,7 @@ import importlib.util
 import json
 import re
 import shutil
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta, timezone
 from hashlib import sha256
 from pathlib import Path
 
@@ -391,6 +391,31 @@ def test_profile3_export_row3_retains_verification_history(tmp_path):
     exported = export_okf_profile3([page])
     assert "verified" not in _frontmatter(exported.files["overview.md"])[0]
     assert [d.kind for d in exported.diagnostics].count("verified") == 2
+
+    # D: a VALID instant keeps its check as on main even when the authored text
+    # cannot be re-read (the second decode fails on the unrelated `!!int 0b10`).
+    for tag, at in (
+        ("valid-unquoted", "2026-06-02T10:15:00Z"),
+        ("valid-tagged", "!!timestamp 2026-06-02T10:15:00Z"),
+    ):
+        kb, _report = load_raw(
+            tag,
+            "ariadne_profile:\n  version: 1\n  kind: reference\n  required_policies: []\n"
+            "  native:\n    type: reference\n    title: T\n    description: D\n    tags: [t]\n"
+            "    sources:\n      - { id: s, title: S }\n"
+            f"    verified:\n      - {{ by: human:ann, at: {at} }}\n"
+            "okf_exchange:\n  frontmatter:\n    x-mode: !!int 0b10\n",
+        )
+        (page,) = [p for p in kb.pages if p.path == "overview.md"]
+        assert page.ariadne_profile is not None
+        assert page.ariadne_profile.native["verified"][0]["at"] == datetime(
+            2026, 6, 2, 10, 15, tzinfo=UTC
+        ), tag
+        exported = export_okf_profile3([page])
+        assert _frontmatter(exported.files["overview.md"])[0]["verified"] == [
+            {"by": "human:ann", "at": "2026-06-02T10:15:00+00:00"}
+        ], tag
+        assert not [d for d in exported.diagnostics if d.kind == "verified"], tag
 
 
 def test_profile3_export_row4_only_explicit_included_forwarding():
