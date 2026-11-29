@@ -1464,7 +1464,9 @@ def test_an_over_long_computation_page_name_is_bounded_and_validates(tmp_path):
     assert page is not None and identity.encode() in page
 
 
-def _link_fixture(tmp_path, *, metric_visibility="public", metric_dir="metrics"):
+def _link_fixture(
+    tmp_path, *, metric_visibility="public", metric_dir="metrics", table_visibility="public"
+):
     """A model over events.events plus anchored pages: the metric, the table of
     events.events and a NAMESAKE table of source other (all by profile anchor)."""
     models = tmp_path / "semantic_layer" / "models"
@@ -1493,7 +1495,7 @@ def _link_fixture(tmp_path, *, metric_visibility="public", metric_dir="metrics")
     for source in ("events", "other"):
         page(
             f"tables/{source}.md",
-            "public",
+            table_visibility,
             f'  kind: table\n  core_ref:\n    kind: resource\n    id: "{uri(source)}"\n',
         )
     return tmp_path
@@ -1528,6 +1530,48 @@ def test_generated_computation_links_are_file_relative_identity_matched_and_audi
     (spec,) = context.finalize_native_candidate(hidden)[0]
     assert "metrics/" not in spec["content"]
     assert "(../tables/events.md)" in spec["content"]
+
+
+def test_generated_link_slot_leaves_authored_related_pages_prose_alone(tmp_path):
+    """Issue #219: an authored paragraph opening with ``Related pages: `` above
+    the generated line is preserved byte for byte; one generated line remains."""
+    from ariadne import context
+
+    root = _link_fixture(tmp_path)
+    page = context.finalize_native_candidate(root)[0][0]["content"]
+    note = "Related pages: see the operating manual for exceptions.\n\n"
+    authored = page.replace("Related pages: [metric", note + "Related pages: [metric", 1)
+    comp = root / "knowledge" / "computations" / "m--d-2en.md"
+    comp.parent.mkdir(parents=True)
+    comp.write_text(authored, encoding="utf-8")
+    assert context.finalize_native_candidate(root) == ([], [])  # current: untouched
+    (root / "knowledge" / "metrics" / "a b.md").rename(root / "knowledge" / "metrics" / "c.md")
+    (spec,) = context.finalize_native_candidate(root)[0]
+    assert spec["content"] == authored.replace("a%20b.md", "c.md")
+    assert spec["content"].count(note) == 1
+    assert spec["content"].count("Related pages: [metric") == 1
+
+
+def test_generated_links_reach_only_targets_of_the_pages_own_visibility(tmp_path):
+    """Owner rule (#219): public -> public, internal -> internal, no hierarchy,
+    on first generation and on refresh."""
+    from ariadne import context
+
+    # public page: links the public table, not the internal metric
+    root = _link_fixture(tmp_path / "pub", metric_visibility="internal")
+    (spec,) = context.finalize_native_candidate(root)[0]
+    assert "(../tables/events.md)" in spec["content"] and "metrics/" not in spec["content"]
+    # refresh of an internal page: links the internal metric, not the public table
+    root = _link_fixture(tmp_path / "int", metric_visibility="internal")
+    page = context.finalize_native_candidate(root)[0][0]["content"]
+    internal = page.replace("visibility: public", "visibility: internal", 1)
+    comp = root / "knowledge" / "computations" / "m--d-2en.md"
+    comp.parent.mkdir(parents=True)
+    comp.write_text(internal, encoding="utf-8")
+    (spec,) = context.finalize_native_candidate(root)[0]
+    line = spec["content"].split("```sql")[0].split("Related pages:")[1]
+    assert "(../metrics/a%20b.md)" in line and "tables/" not in line
+    assert spec["content"].count("visibility: internal") == 1
 
 
 def test_a_new_page_never_takes_a_path_an_anchored_page_holds(tmp_path):

@@ -290,10 +290,24 @@ def finalize_native_candidate(staging: Path) -> tuple[list[dict], list[str]]:
         if state == "stale" and sanctioned is not None:
             updated = _refresh_native_computation_page(raw, name, info, sanctioned)
         if state in ("stale", "current"):  # core-generated: keep its link line current
-            updated = _relink(updated, _page_links(identity, info, metric_pages, table_pages))
+            updated = _relink(
+                updated,
+                _page_links(identity, info, metric_pages, table_pages, _page_visibility(updated)),
+            )
         if updated != raw and sanctioned is not None:
             specs.append({"path": f"knowledge/computations/{rel_name}", "content": updated})
     return specs, errors
+
+
+def _page_visibility(text: str) -> str:
+    from lumio_wiki import (  # pyright: ignore[reportMissingImports] — SDK now mandatory
+        parse_frontmatter,
+    )
+
+    try:
+        return parse_frontmatter(text, Path("page.md"))[0].get("visibility") or ""
+    except Exception:  # noqa: BLE001 — a page without visibility links nothing
+        return ""
 
 
 def _page_file(identity: str, model: str, key: str) -> str:
@@ -390,12 +404,14 @@ def _native_computation_state(
     )
 
 
-def _link_targets(staging: Path) -> tuple[dict[str, str], dict[str, str]]:
-    """``(metric identity -> page path, qualified physical table -> page path)``
-    of the candidate's PUBLIC metric and table pages, found by their profile
+def _link_targets(
+    staging: Path,
+) -> tuple[dict[str, tuple[str, str]], dict[str, tuple[str, str]]]:
+    """``(metric identity -> (page path, visibility), qualified physical table ->
+    (page path, visibility))`` of the candidate's metric and table pages, found by their profile
     anchors (``metric_ref`` / canonical table ``core_ref``) anywhere under
-    ``knowledge/``. Paths are KB-relative (``metrics/x.md``). A page not visible
-    to the generated page's audience (public) is never a target (spec 0035 §4)."""
+    ``knowledge/``. Paths are KB-relative (``metrics/x.md``). ``_page_links`` links
+    only targets of the SAME visibility as the generated page (owner rule, #219)."""
     from lumio_wiki import (  # pyright: ignore[reportMissingImports] — SDK now mandatory
         parse_frontmatter,
     )
@@ -408,29 +424,34 @@ def _link_targets(staging: Path) -> tuple[dict[str, str], dict[str, str]]:
     for page in sorted(kb.rglob("*.md")) if kb.is_dir() else []:
         try:
             full, _b, _s = parse_frontmatter(page.read_text(encoding="utf-8"), page)
-            if full.get("visibility") != "public":
-                continue
+            visibility = full["visibility"]
             profile = full["ariadne_profile"]
             rel = page.relative_to(kb).as_posix()
             if profile["kind"] == "metric":
                 ref = profile["metric_ref"]
-                metrics.setdefault(f"{ref['model']}::{ref['metric']}", rel)
+                metrics.setdefault(f"{ref['model']}::{ref['metric']}", (rel, visibility))
             elif profile["kind"] == "table" and profile["core_ref"]["kind"] == "resource":
                 source, catalog, schema, table = parse_resource(profile["core_ref"]["id"])[1]
                 # the execution catalog's qualified name (query.py
                 # _catalog_resource_map): attach <source>.<schema>.<table>,
                 # file view <source>.<table>
                 name = f"{source}.{schema}.{table}" if catalog else f"{source}.{table}"
-                tables.setdefault(name, rel)
+                tables.setdefault(name, (rel, visibility))
         except Exception:  # noqa: BLE001 — a page without the anchor is simply no link target
             continue
     return metrics, tables
 
 
-def _page_links(identity: str, info: dict, metrics: dict[str, str], tables: dict[str, str]) -> str:
+def _page_links(
+    identity: str,
+    info: dict,
+    metrics: dict[str, tuple[str, str]],
+    tables: dict[str, tuple[str, str]],
+    visibility: str = "public",
+) -> str:
     """The generated ``Related pages:`` line of one Computation page: FILE-RELATIVE
     Markdown links (from ``knowledge/computations/``, percent-encoded) to pages
-    that exist and are public; empty when there are none."""
+    that exist with the page's own ``visibility``; empty when there are none."""
     from urllib.parse import quote
 
     from ariadne.query import _qualified_source_refs
@@ -438,17 +459,21 @@ def _page_links(identity: str, info: dict, metrics: dict[str, str], tables: dict
     def link(label: str, target: str) -> str:
         return f"[{label}](../{quote(target)})"
 
-    links = [link("metric page", metrics[identity])] if identity in metrics else []
+    def same(hit: tuple[str, str] | None) -> bool:
+        return hit is not None and hit[1] == visibility
+
+    links = [link("metric page", metrics[identity][0])] if same(metrics.get(identity)) else []
     seen: set[str] = set()
     for source in info["dataset_sources"]:
         for ref in _qualified_source_refs(source):
-            if ref in tables and ref not in seen:
+            if same(tables.get(ref)) and ref not in seen:
                 seen.add(ref)
-                links.append(link(f"table page: {ref}", tables[ref]))
+                links.append(link(f"table page: {ref}", tables[ref][0]))
     return "Related pages: " + ", ".join(links) + "\n\n" if links else ""
 
 
-_LINKS_RE = re.compile(r"^Related pages: [^\n]*\n\n", re.MULTILINE)
+# the generated slot is the link line directly before the sanctioned SQL fence
+_LINKS_RE = re.compile(r"^Related pages: [^\n]*\n\n(?=```sql\n)", re.MULTILINE)
 
 
 def _relink(text: str, links: str) -> str:
@@ -456,7 +481,7 @@ def _relink(text: str, links: str) -> str:
     before the SQL fence when absent). Only that line changes: navigation is not
     executable evidence, so an unchanged link set leaves the bytes identical."""
     if _LINKS_RE.search(text):
-        return _LINKS_RE.sub(lambda _m: links, text, count=1)
+        return _LINKS_RE.sub(lambda _m: links, text, count=1)  # authored prose stays
     fence = text.find("```sql\n")
     return text if fence < 0 or not links else text[:fence] + links + text[fence:]
 
