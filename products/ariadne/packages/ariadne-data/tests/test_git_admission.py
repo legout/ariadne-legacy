@@ -45,6 +45,7 @@ from ariadne.query import QueryRuntime  # noqa: E402
 from ariadne.validate import candidate_scope_digest  # noqa: E402
 from tests.test_git_authoring import (  # noqa: E402
     MODEL_YML,
+    NATIVE_METRIC_PAGE,
     NATIVE_METRIC_REL,
     NATIVE_POLICY_PAGE,
     NATIVE_POLICY_REL,
@@ -1334,3 +1335,31 @@ def test_post_rename_publication_failure_preserves_the_serving_admission(
     assert not (fresh / admission_module.CURRENT_REL).exists()
     with pytest.raises(ValueError, match="no valid admission"):
         QueryRuntime.open_project(fresh)
+
+
+def test_published_pages_form_a_discovery_graph_through_markdown_links(tmp_path, capsys):
+    """Issue #219: the generated Computation page links its metric page and an
+    authored metric page links its Policy, so the PUBLISHED version has Lumio
+    discovery edges and the metric's related pages include the Policy."""
+    from lumio_wiki.location import PublishedFilesystemLocation, open_knowledge_base
+
+    project = complete_bundle_project(tmp_path)
+    api = AuthoringProject(project)
+    link = "\nGoverned by [All events count](../policies/all-events-count.md).\n"
+    metric = NATIVE_METRIC_PAGE + link
+    review = _validated_ready(api, project, [{"path": NATIVE_METRIC_REL, "content": metric}])
+    assert admit(project, review) == 0
+    capsys.readouterr()
+
+    snapshot = open_knowledge_base(PublishedFilesystemLocation(project.parent / "published"))
+    computation = next(p for p in snapshot.pages if "computations/" in str(p.path))
+    assert "(../metrics/event-count.md)" in computation.body
+    related = snapshot.related_pages("event_count", scope="discovery", direction="both")
+    assert "All events count" in related
+    assert any("sanctioned SQL" in title for title in related)
+    # the edges themselves, read through Lumio's extracted references
+    def targets(title):
+        return {r.target_title for r in snapshot.extracted_references(title)}
+
+    assert "All events count" in targets("event_count")  # governing Reference
+    assert targets(computation.title) == {"event_count"}  # metric edge; no table page is published

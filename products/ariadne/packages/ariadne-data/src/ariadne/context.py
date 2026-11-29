@@ -253,6 +253,7 @@ def finalize_native_candidate(staging: Path) -> tuple[list[dict], list[str]]:
             if isinstance(core_ref, dict) and core_ref.get("kind") == "semantic":
                 existing[str(core_ref.get("id"))] = (page.name, raw)
                 occupied[page.name] = str(core_ref.get("id"))
+    metric_pages, table_pages = _link_targets(staging)
     specs: list[dict] = []
     errors: list[str] = []
     for identity, info in sorted(models.items()):
@@ -272,7 +273,12 @@ def finalize_native_candidate(staging: Path) -> tuple[list[dict], list[str]]:
                 specs.append(
                     {
                         "path": f"knowledge/computations/{file}",
-                        "content": _build_native_computation_page(name, info, sanctioned),
+                        "content": _build_native_computation_page(
+                            name,
+                            info,
+                            sanctioned,
+                            _page_links(identity, info, metric_pages, table_pages),
+                        ),
                     }
                 )
             continue  # no resolvable definition: the compile gate owns the failure
@@ -280,14 +286,28 @@ def finalize_native_candidate(staging: Path) -> tuple[list[dict], list[str]]:
         state, refusal = _native_computation_state(raw, name, info, sanctioned)
         if refusal is not None:
             errors.append(refusal)
+        updated = raw
         if state == "stale" and sanctioned is not None:
-            specs.append(
-                {
-                    "path": f"knowledge/computations/{rel_name}",
-                    "content": _refresh_native_computation_page(raw, name, info, sanctioned),
-                }
+            updated = _refresh_native_computation_page(raw, name, info, sanctioned)
+        if state in ("stale", "current"):  # core-generated: keep its link line current
+            updated = _relink(
+                updated,
+                _page_links(identity, info, metric_pages, table_pages, _page_visibility(updated)),
             )
+        if updated != raw and sanctioned is not None:
+            specs.append({"path": f"knowledge/computations/{rel_name}", "content": updated})
     return specs, errors
+
+
+def _page_visibility(text: str) -> str:
+    from lumio_wiki import (  # pyright: ignore[reportMissingImports] — SDK now mandatory
+        parse_frontmatter,
+    )
+
+    try:
+        return parse_frontmatter(text, Path("page.md"))[0].get("visibility") or ""
+    except Exception:  # noqa: BLE001 — a page without visibility links nothing
+        return ""
 
 
 def _page_file(identity: str, model: str, key: str) -> str:
@@ -384,6 +404,92 @@ def _native_computation_state(
     )
 
 
+def _link_targets(
+    staging: Path,
+) -> tuple[dict[str, tuple[str, str]], dict[str, tuple[str, str]]]:
+    """``(metric identity -> (page path, visibility), qualified physical table ->
+    (page path, visibility))`` of the candidate's metric and table pages, found by their profile
+    anchors (``metric_ref`` / canonical table ``core_ref``) anywhere under
+    ``knowledge/``. Paths are KB-relative (``metrics/x.md``). ``_page_links`` links
+    only targets of the SAME visibility as the generated page (owner rule, #219)."""
+    from lumio_wiki import (  # pyright: ignore[reportMissingImports] — SDK now mandatory
+        parse_frontmatter,
+    )
+
+    from ariadne.sources import parse_resource
+
+    kb = staging / "knowledge"
+    metrics: dict[str, str] = {}
+    tables: dict[str, str] = {}
+    for page in sorted(kb.rglob("*.md")) if kb.is_dir() else []:
+        try:
+            full, _b, _s = parse_frontmatter(page.read_text(encoding="utf-8"), page)
+            visibility = full["visibility"]
+            profile = full["ariadne_profile"]
+            rel = page.relative_to(kb).as_posix()
+            if profile["kind"] == "metric":
+                ref = profile["metric_ref"]
+                metrics.setdefault(f"{ref['model']}::{ref['metric']}", (rel, visibility))
+            elif profile["kind"] == "table" and profile["core_ref"]["kind"] == "resource":
+                source, catalog, schema, table = parse_resource(profile["core_ref"]["id"])[1]
+                # the execution catalog's qualified name (query.py
+                # _catalog_resource_map): attach <source>.<schema>.<table>,
+                # file view <source>.<table>
+                name = f"{source}.{schema}.{table}" if catalog else f"{source}.{table}"
+                tables.setdefault(name, (rel, visibility))
+        except Exception:  # noqa: BLE001 — a page without the anchor is simply no link target
+            continue
+    return metrics, tables
+
+
+def _page_links(
+    identity: str,
+    info: dict,
+    metrics: dict[str, tuple[str, str]],
+    tables: dict[str, tuple[str, str]],
+    visibility: str = "public",
+) -> str:
+    """The generated ``Related pages:`` line of one Computation page: FILE-RELATIVE
+    Markdown links (from ``knowledge/computations/``, percent-encoded) to pages
+    that exist with the page's own ``visibility``; empty when there are none."""
+    from urllib.parse import quote
+
+    from ariadne.query import _qualified_source_refs
+
+    def link(label: str, target: str) -> str:
+        return f"[{label}](../{quote(target)})"
+
+    def same(hit: tuple[str, str] | None) -> bool:
+        return hit is not None and hit[1] == visibility
+
+    links = [link("metric page", metrics[identity][0])] if same(metrics.get(identity)) else []
+    seen: set[str] = set()
+    for source in info["dataset_sources"]:
+        for ref in _qualified_source_refs(source):
+            if same(tables.get(ref)) and ref not in seen:
+                seen.add(ref)
+                links.append(link(f"table page: {ref}", tables[ref][0]))
+    return "Related pages: " + ", ".join(links) + "\n\n" if links else ""
+
+
+# the generated line, recognised by its shape wherever it stands: only
+# ``_page_links`` items (generated labels, file-relative targets), then a blank line
+_LINK_ITEM = r"\[(?:metric page|table page: [^\]\n]*)\]\(\.\./[^)\s]*\)"
+_LINKS_RE = re.compile(rf"^Related pages: {_LINK_ITEM}(?:, {_LINK_ITEM})*\n\n", re.MULTILINE)
+
+
+def _relink(text: str, links: str) -> str:
+    """``text`` with its generated link line replaced in place by ``links``
+    (removed when empty; inserted before the SQL fence when absent; any second
+    generated line dropped). Only that line changes: navigation is not
+    executable evidence, so an unchanged link set leaves the bytes identical."""
+    if _LINKS_RE.search(text):
+        first = iter([links])
+        return _LINKS_RE.sub(lambda _m: next(first, ""), text)  # authored prose stays
+    fence = text.find("```sql\n")
+    return text if fence < 0 or not links else text[:fence] + links + text[fence:]
+
+
 def _refresh_native_computation_page(text: str, name: str, info: dict, sanctioned: str) -> str:
     """The surgical refresh of one STALE core-generated Computation page: the
     derived facts (resolved sanctioned SQL fence, runtime, dataset sources)
@@ -415,7 +521,7 @@ def _refresh_native_computation_page(text: str, name: str, info: dict, sanctione
     return f"---\n{front}\n---\n\n{body}"
 
 
-def _build_native_computation_page(name: str, info: dict, sanctioned: str) -> str:
+def _build_native_computation_page(name: str, info: dict, sanctioned: str, links: str = "") -> str:
     """One honest generated native Computation page: the same
     sanctioned-SQL provenance the classic finalize pass produced, as a
     producer-native Computation profile anchored by its exact core_ref
@@ -467,8 +573,7 @@ def _build_native_computation_page(name: str, info: dict, sanctioned: str) -> st
         "command (`ariadne get-metric`); independent attestation pending — no "
         "expected-value oracle is cited (compile and grain checks are not "
         "independent numeric attestation). "
-        "Business rules: cited metric page.\n\n"
-        "```sql\n" + sanctioned + "\n```\n"
+        "Business rules: cited metric page.\n\n" + links + "```sql\n" + sanctioned + "\n```\n"
     )
     return f"---\n{front}\n---\n\n{body}"
 
