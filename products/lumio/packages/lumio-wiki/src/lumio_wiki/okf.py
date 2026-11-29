@@ -870,6 +870,8 @@ _P3_VERBATIM_KINDS = frozenset(
 )
 _P3_ATX_HEADING_RE = re.compile(r"^ {0,3}(#{1,6})(?:[ \t]+(.*?))?(?:[ \t]+#+)?[ \t]*$")
 _P3_SETEXT_UNDERLINE_RE = re.compile(r"^ {0,3}(=+|-+)[ \t]*$")
+_P3_BLOCK_START_RE = re.compile(r"^ {0,3}(?:>|[-+*](?:[ \t]|$)|\d{1,9}[.)](?:[ \t]|$))")
+_P3_BAD_URI_RE = re.compile(r"[\s<>\"\\^`{|}]|%(?![0-9A-Fa-f]{2})")
 _P3_FENCE_RE = re.compile(r"^ {0,3}(`{3,}|~{3,})(.*)$")
 _P3_URI_SCHEME_RE = re.compile(r"^[A-Za-z][A-Za-z0-9+.-]*:")
 # A value ending in a file extension looks like a path (owner decision 2026-11-29).
@@ -1167,7 +1169,14 @@ def _p3_has_sanctioned_computation(body: str) -> bool:
     section_level: int | None = None
     fence: str | None = None
     paragraph: list[str] = []
+    container = in_comment = False  # inside a list item/quote, or an HTML comment
     for line in body.splitlines():
+        if in_comment:
+            in_comment = "-->" not in line
+            continue
+        if fence is None and "<!--" in line and "-->" not in line.split("<!--", 1)[1]:
+            in_comment = True
+            continue
         if fence is not None:
             stripped = line.strip()
             if stripped.startswith(fence) and set(stripped) == {fence[0]}:
@@ -1191,10 +1200,12 @@ def _p3_has_sanctioned_computation(body: str) -> bool:
             level = 1 if underline.group(1)[0] == "=" else 2
             title = " ".join(part.strip() for part in paragraph)
             paragraph = []
-        elif line.strip():
+        elif not line.strip():
+            paragraph, container = [], False
+        elif _P3_BLOCK_START_RE.match(line):
+            paragraph, container = [], True
+        elif not container and (paragraph or not line.startswith("    ")):
             paragraph.append(line)
-        else:
-            paragraph = []
         if level is None:
             continue
         if section_level is not None and level <= section_level:
@@ -1209,16 +1220,14 @@ def _p3_is_checker_resource(value: Any, source_dir: str, included: set[str]) -> 
     if not isinstance(value, str) or not value:
         return False
     if _P3_URI_SCHEME_RE.match(value):
-        parts = urlsplit(value)
-        try:
-            host = parts.hostname
+        if not value.isascii() or _P3_BAD_URI_RE.search(value):
+            return False
+        try:  # urlsplit, hostname and port raise on a malformed IPv6 literal or port
+            parts = urlsplit(value)
+            host, _ = parts.hostname, parts.port
         except ValueError:
             return False
-        return (
-            parts.scheme.lower() in {"http", "https"}
-            and bool(host)
-            and not any(ch.isspace() for ch in value)
-        )
+        return parts.scheme.lower() in {"http", "https"} and bool(host)
     return _p3_bundle_target(value, source_dir, included) is not None
 
 

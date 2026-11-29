@@ -398,6 +398,28 @@ def test_profile3_export_row6_computation_requires_checker():
     assert exported_type({**duckdb, "attester": url}, rule) == "Attested Computation"
     fenced_rule = "\n## Computation\n\n```\nNotes\n-----\n```\n\n" + fence
     assert exported_type({**duckdb, "attester": url}, fenced_rule) == "Attested Computation"
+    # Setext text is paragraph text: a list item, a quote, indented code or a comment is not.
+    for lead in ("- Note", "> Note", "- Note\n  more"):
+        thematic = f"\n## Computation\n\n{lead}\n---\n\n" + fence
+        assert exported_type({**duckdb, "attester": url}, thematic) == "Attested Computation"
+    commented = "\n<!--\n\nComputation\n===\n\n-->\n\n" + fence
+    assert exported_type({**duckdb, "attester": url}, commented) == "computation"
+    indented = "\n    Computation\n===\n\n" + fence
+    assert exported_type({**duckdb, "attester": url}, indented) == "computation"
+    # Only a valid ASCII http(s) URI is a checker; no input may abort the export.
+    valid = ("https://example.org:8443/c", "https://[::1]/c", "https://u:p@example.org/c%20x",
+             "https://xn--bcher-kva.example/c", "https://example.org./c", "https://example.org",
+             "http://localhost")  # fmt: skip
+    for good in valid:
+        assert exported_type({**duckdb, "attester": good}, "\n## Computation\n\n" + fence) == (
+            "Attested Computation"
+        ), good
+    invalid = ("https://example.org:port/check", "https://example.org/check%xy",
+               "https://[::1/check", "https://bücher.example/check")  # fmt: skip
+    for bad in invalid:
+        assert exported_type({**duckdb, "attester": bad}, "\n## Computation\n\n" + fence) == (
+            "computation"
+        ), bad
     # A checker URL must be a valid http(s) URI; an in-bundle path to an included file still works.
     spaced = {**duckdb, "attester": "https://data team/check"}
     assert exported_type(spaced, "\n## Computation\n\n" + fence) == "computation"
