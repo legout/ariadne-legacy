@@ -886,6 +886,8 @@ _P3_SPDX_TOKEN_RE = re.compile(r"\(|\)|[^\s()]+")
 _P3_SPDX_ID_RE = re.compile(
     r"^(?:(?:DocumentRef-[A-Za-z0-9.-]+:)?LicenseRef-[A-Za-z0-9.-]+|[A-Za-z0-9.-]+\+?)$"
 )
+# A bare license id ending in a dot and a letter is a file name, not an SPDX id (TERMS.md).
+_P3_LICENSE_FILE_EXT_RE = re.compile(r"\.[A-Za-z][A-Za-z0-9]*$")
 # Conventional license file stems are file names, never SPDX ids (``Unlicense`` is one).
 _P3_LICENSE_FILE_STEMS = frozenset({"license", "licence", "copying", "notice"})
 # Root-index keys the serializer owns; a reviewed bundle mapping cannot override them.
@@ -1064,7 +1066,12 @@ def _p3_is_spdx_expression(value: str) -> bool:
     def simple() -> bool:
         nonlocal pos
         if pos < len(tokens) and tokens[pos] not in {"AND", "OR", "WITH", "(", ")"}:
-            if _P3_SPDX_ID_RE.match(tokens[pos]):
+            tok = tokens[pos]
+            # A bare id ending in a file extension is a file name (TERMS.md), not an SPDX id.
+            if _P3_SPDX_ID_RE.match(tok) and (
+                tok.startswith(("LicenseRef-", "DocumentRef-"))
+                or not _P3_LICENSE_FILE_EXT_RE.search(tok)
+            ):
                 pos += 1
                 return True
         return False
@@ -1099,7 +1106,7 @@ def _p3_is_spdx_expression(value: str) -> bool:
 
 def _p3_license(value: str, known_paths: set[str]) -> str | None:
     """Classify a bundle license: URI, included file path, SPDX expression, else None."""
-    if value.startswith("//") or _P3_URI_SCHEME_RE.match(value):
+    if _P3_URI_SCHEME_RE.match(value):
         return value
     if (target := _p3_bundle_target(value, "", known_paths)) is not None:
         return _markdown_link_destination(target)
@@ -1581,7 +1588,9 @@ def _render_nav_indexes_profile3(
         lines.append(f"okf_version: {_yaml_scalar(OKF_V0_3_BUNDLE_VERSION)}")
         for key in ("title", "description", "license"):
             value = bundle.get(key)
-            if not isinstance(value, str) or not value:
+            if key == "license" and value is not None and not isinstance(value, str):
+                value = ""  # supplied but unusable: omitted with a diagnostic below
+            elif not isinstance(value, str) or not value:
                 continue
             if key == "license":
                 if (license_value := _p3_license(value, known_paths)) is None:
