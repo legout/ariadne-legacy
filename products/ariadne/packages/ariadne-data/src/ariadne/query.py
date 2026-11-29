@@ -606,7 +606,9 @@ class _QueryRuntimeSession(_DiscoverySession):
             dependencies[identity] = resolved
         return dependencies
 
-    def _admitted(self, solo: bool = False) -> tuple[SemanticGraph, dict]:
+    def _admitted(
+        self, solo: bool = False, request: dict | None = None
+    ) -> tuple[SemanticGraph, dict]:
         """The admitted graph + record, or the structured refusal (spec rev 1
         "Failure and compatibility behavior": a stable error code, before any
         SELECT executes). The MANAGED Git route pins the
@@ -619,9 +621,13 @@ class _QueryRuntimeSession(_DiscoverySession):
                 "a valid Git admission is required for governed serving — the "
                 "managed Git route never serves mutable project files",
             )
-        if self._graph is None and solo and self._solo_graph is not None:
-            self._recheck_pinned()
-            return self._solo_graph, self._managed
+        if self._graph is None and solo and self._solo_graph is not None and request is not None:
+            # solo only opts in: the runtime still serves just a plan on ONE dataset
+            # with no join (compile-only, before any SELECT); wider keeps not_admitted
+            plan = plan_query(self._solo_graph, request)
+            if len(plan.branches) == 1 and not plan.branches[0].joins:
+                self._recheck_pinned()
+                return self._solo_graph, self._managed
         if self._graph is None:
             raise PlannerError(
                 # a context-only admitted snapshot names the
@@ -991,7 +997,7 @@ class _QueryRuntimeSession(_DiscoverySession):
         validated revision."""
         self._refuse_unsupported("query_metrics")
         # solo (CLI, one single-dataset metric): serves without graph.yml, nothing cross-fact
-        graph, admission = self._admitted(solo)
+        graph, admission = self._admitted(solo, request)
         # on an integrated Bound Release, every requested
         # metric's exact SDK binding and complete Policy Closure resolve as ONE
         # unit, and the COMBINED mandatory context must fit the complete-response
