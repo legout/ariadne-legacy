@@ -386,26 +386,11 @@ def test_profile3_export_row6_computation_requires_checker():
     assert exported_type({**duckdb, "attester": url}, sibling) == "computation"
     fenced_heading = "\n```md\n## Computation\n```\n\n" + fence
     assert exported_type({**duckdb, "attester": url}, fenced_heading) == "computation"
-    # Setext headings are headings: "=" is level 1, "-" level 2.
-    setext_end = "\n## Computation\n\nText.\n\nNotes\n-----\n\n" + fence
-    assert exported_type({**duckdb, "attester": url}, setext_end) == "computation"
-    setext_open = "\nComputation\n===========\n\n" + fence
-    assert exported_type({**duckdb, "attester": url}, setext_open) == "Attested Computation"
-    # A deeper Setext heading stays inside; dashes in a fence or after a blank line are no heading.
-    deeper = "\nComputation\n===========\n\nQuery\n-----\n\n" + fence
-    assert exported_type({**duckdb, "attester": url}, deeper) == "Attested Computation"
-    rule = "\n## Computation\n\nText.\n\n-----\n\n" + fence
-    assert exported_type({**duckdb, "attester": url}, rule) == "Attested Computation"
-    fenced_rule = "\n## Computation\n\n```\nNotes\n-----\n```\n\n" + fence
-    assert exported_type({**duckdb, "attester": url}, fenced_rule) == "Attested Computation"
-    # Setext text is paragraph text: a list item, a quote, indented code or a comment is not.
-    for lead in ("- Note", "> Note", "- Note\n  more"):
-        thematic = f"\n## Computation\n\n{lead}\n---\n\n" + fence
-        assert exported_type({**duckdb, "attester": url}, thematic) == "Attested Computation"
-    commented = "\n<!--\n\nComputation\n===\n\n-->\n\n" + fence
-    assert exported_type({**duckdb, "attester": url}, commented) == "computation"
-    indented = "\n    Computation\n===\n\n" + fence
-    assert exported_type({**duckdb, "attester": url}, indented) == "computation"
+    # Heading recognition stays ATX-only; comment-like text is no heading either.
+    comment = "\nComputation\n<!-- editorial note\n-->\n---\n\n" + fence
+    assert exported_type({**duckdb, "attester": url}, comment) == "computation"
+    inline = "\n## Computation\n\nText `<!--` here.\n\n## Notes\n\nMore `-->` text.\n\n" + fence
+    assert exported_type({**duckdb, "attester": url}, inline) == "computation"
     # Only a valid ASCII http(s) URI is a checker; no input may abort the export.
     valid = ("https://example.org:8443/c", "https://[::1]/c", "https://u:p@example.org/c%20x",
              "https://xn--bcher-kva.example/c", "https://example.org./c", "https://example.org",

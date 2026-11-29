@@ -869,8 +869,6 @@ _P3_VERBATIM_KINDS = frozenset(
     {"dataset", "table", "reference", "metric", "policy", "skill", "answer_example"}
 )
 _P3_ATX_HEADING_RE = re.compile(r"^ {0,3}(#{1,6})(?:[ \t]+(.*?))?(?:[ \t]+#+)?[ \t]*$")
-_P3_SETEXT_UNDERLINE_RE = re.compile(r"^ {0,3}(=+|-+)[ \t]*$")
-_P3_BLOCK_START_RE = re.compile(r"^ {0,3}(?:>|[-+*](?:[ \t]|$)|\d{1,9}[.)](?:[ \t]|$))")
 _P3_BAD_URI_RE = re.compile(r"[\s<>\"\\^`{|}]|%(?![0-9A-Fa-f]{2})")
 _P3_FENCE_RE = re.compile(r"^ {0,3}(`{3,}|~{3,})(.*)$")
 _P3_URI_SCHEME_RE = re.compile(r"^[A-Za-z][A-Za-z0-9+.-]*:")
@@ -1162,21 +1160,12 @@ def _p3_event(
 def _p3_has_sanctioned_computation(body: str) -> bool:
     """True when a fenced block sits in a ``Computation`` section (OKF v0.3 §10.3).
 
-    The section runs to the next ATX or Setext heading of the same or a higher
-    level; heading-like lines inside a code fence are not headings, and an
-    underline only counts directly under paragraph text (else it is a break).
+    The section runs to the next ATX heading of the same or a higher level;
+    heading-like lines inside a code fence are not headings.
     """
     section_level: int | None = None
     fence: str | None = None
-    paragraph: list[str] = []
-    container = in_comment = False  # inside a list item/quote, or an HTML comment
     for line in body.splitlines():
-        if in_comment:
-            in_comment = "-->" not in line
-            continue
-        if fence is None and "<!--" in line and "-->" not in line.split("<!--", 1)[1]:
-            in_comment = True
-            continue
         if fence is not None:
             stripped = line.strip()
             if stripped.startswith(fence) and set(stripped) == {fence[0]}:
@@ -1187,31 +1176,14 @@ def _p3_has_sanctioned_computation(body: str) -> bool:
             if section_level is not None:
                 return True
             fence = fence_match.group(1)
-            paragraph = []
             continue
-        level: int | None = None
-        title = ""
         heading = _P3_ATX_HEADING_RE.match(line)
-        underline = _P3_SETEXT_UNDERLINE_RE.match(line)
         if heading:
-            level, title = len(heading.group(1)), heading.group(2) or ""
-            paragraph = []
-        elif underline and paragraph:
-            level = 1 if underline.group(1)[0] == "=" else 2
-            title = " ".join(part.strip() for part in paragraph)
-            paragraph = []
-        elif not line.strip():
-            paragraph, container = [], False
-        elif _P3_BLOCK_START_RE.match(line):
-            paragraph, container = [], True
-        elif not container and (paragraph or not line.startswith("    ")):
-            paragraph.append(line)
-        if level is None:
-            continue
-        if section_level is not None and level <= section_level:
-            section_level = None
-        if section_level is None and title.strip().lower() == "computation":
-            section_level = level
+            level = len(heading.group(1))
+            if section_level is not None and level <= section_level:
+                section_level = None
+            if section_level is None and (heading.group(2) or "").strip().lower() == "computation":
+                section_level = level
     return False
 
 
