@@ -113,6 +113,7 @@ from ariadne.query_results import QueryResultError  # pyright: ignore[reportMiss
 from ariadne.render import Slice, render  # pyright: ignore[reportMissingImports]
 from ariadne.semantic_graph import (  # pyright: ignore[reportMissingImports] — drift
     SemanticGraph,
+    resolve_metric,
 )
 from ariadne.sources import (  # pyright: ignore[reportMissingImports] — new-module resolver drift
     Registry,
@@ -638,16 +639,22 @@ class _QueryRuntimeSession(_DiscoverySession):
 
     def _require_one_dataset(self, graph: SemanticGraph, request: dict) -> None:
         """Graphless serving answers only a plan on ONE dataset with no join
-        (compile-only, before any SELECT). Width comes from the metrics alone first,
-        so an invalid filter/dimension cannot change it; the full request then
-        decides for related-dataset dimensions/filters."""
+        (compile-only, before any SELECT). Width comes from the metrics' dependency
+        closure (never a compile), so nothing else in the request can change it;
+        the full request then decides for related-dataset dimensions/filters."""
         reason = self._admission_reason or "the request needs more than one dataset"
-        try:
-            probe = plan_query(graph, {"metrics": request.get("metrics")})
-        except PlannerError:
-            probe = None  # the full plan below owns this refusal
-        if probe is not None and len(probe.branches) > 1:
-            raise PlannerError("not_admitted", reason)
+        names = request.get("metrics")
+        if isinstance(names, list) and all(isinstance(name, str) for name in names):
+            owners: set[str] = set()
+            for name in names:
+                identity, _ = resolve_metric(graph, name)
+                if identity is not None:  # unknown/ambiguous: the full plan owns it
+                    for member in _closure(graph, identity):
+                        node = graph.metrics[member]
+                        if not node.derived and node.owner is not None:
+                            owners.add(node.owner)
+            if len(owners) > 1:
+                raise PlannerError("not_admitted", reason)
         plan = plan_query(graph, request)
         if len(plan.branches) != 1 or plan.branches[0].joins:
             raise PlannerError("not_admitted", reason)
