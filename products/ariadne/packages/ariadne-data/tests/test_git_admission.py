@@ -691,6 +691,11 @@ def test_graphless_multi_dataset_snapshot_serves_only_one_dataset_plans(tmp_path
     # what discovery loads from a graphless snapshot of a two-dataset model
     runtime._solo_graph = load_graph(models.parent)
     assert runtime._graph is None
+    # the substituted metric has no published Context binding: stub only its preflight
+    real_preflight = runtime._sdk_metric_contexts
+    runtime._sdk_metric_contexts = lambda request: (
+        {} if "both" in request["metrics"] else real_preflight(request)
+    )
 
     def refusal(request):
         with pytest.raises(PlannerError) as refused:
@@ -707,6 +712,15 @@ def test_graphless_multi_dataset_snapshot_serves_only_one_dataset_plans(tmp_path
     assert refusal({"metrics": ["event_count"], "dimensions": ["tag"]}) == "not_admitted"
     related = {"metrics": ["event_count"], "filters": [{"field": "tag", "op": "=", "value": "a"}]}
     assert refusal(related) == "not_admitted"
+    # width is decided from the metric first: a bad filter field cannot change it
+    typo = {"field": "regoin", "op": "=", "value": "NA"}
+    assert refusal({"metrics": ["both"], "filters": [typo]}) == "not_admitted"
+    assert refusal({"metrics": ["both"], "dimensions": ["nope"]}) == "not_admitted"
+    with pytest.raises(PlannerError) as single:  # one dataset: normal validation keeps its code
+        asyncio.run(
+            runtime.query_metrics({"metrics": ["event_count"], "filters": [typo]}, solo=True)
+        )
+    assert single.value.code == "unknown_filter"
 
 
 def test_managed_sources_resolve_through_operator_identity_not_snapshot_paths(
