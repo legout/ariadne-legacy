@@ -475,12 +475,34 @@ def test_profile3_export_file_relative_encoded_paths():
         ("LICENSE.md", [odd], None),
         ("copying.txt", [odd], None),
         ("MIT OR", [odd], None),
+        ("TERMS.md", [odd], None),
+        ("TERMS.md", [odd, CompiledPage(path="TERMS.md", title="T", body="\n# T\n")], "TERMS.md"),
+        ("MIT OR notes.txt", [odd], None),
+        (
+            "GPL-2.0-only WITH Classpath-exception-2.0",
+            [odd],
+            "GPL-2.0-only WITH Classpath-exception-2.0",
+        ),
+        ("OLDAP-2.0.1", [odd], "OLDAP-2.0.1"),
+        ("LPPL-1.3c", [odd], "LPPL-1.3c"),
+        ("BSD-4.3RENO", [odd], "BSD-4.3RENO"),
+        (42, [odd], None),
+        ("//host/terms", [odd], None),
+        ("MIT OR notes.txt+", [odd], None),
+        ("GPL-2.0+", [odd], "GPL-2.0+"),
+        ("MIT OR DocumentRef-terms.md", [odd], None),
+        ("DocumentRef-x:LicenseRef-y.md", [odd], "DocumentRef-x:LicenseRef-y.md"),
+        ("DocumentRef-x:LicenseRef-y.md OR notes.txt", [odd], None),
     ):
         exported = export_okf_profile3(pages, bundle={"license": license_value})
         root, _ = _frontmatter(exported.files["index.md"])
         assert root.get("license") == expected, license_value
         notes = [d.path for d in exported.diagnostics if d.kind == "license"]
         assert notes == ([] if expected else ["index.md"]), license_value
+    # An explicit null is absent (ADR-0034): no license and no diagnostic.
+    absent = export_okf_profile3([odd], bundle={"license": None})
+    assert "license" not in _frontmatter(absent.files["index.md"])[0]
+    assert not [d for d in absent.diagnostics if d.kind == "license"]
 
 
 def test_profile3_exchange_frontmatter_survives_page_loading(tmp_path):
