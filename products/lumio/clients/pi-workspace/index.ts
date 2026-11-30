@@ -48,7 +48,7 @@ export default function (pi: ExtensionAPI) {
   function applyModelPolicy(ctx: ExtensionContext): void {
     modelAllowed = !guardOn || allowedModels.has(modelName(ctx));
     const message = !guardOn
-      ? "Disclosure guard OFF — workspace content/history may go to the selected model (not checked)"
+      ? "Disclosure guard OFF — model recipient not checked; workspace content/history may be sent"
       : modelAllowed
         ? `workspace model allowed: ${modelName(ctx)}`
         : `workspace reads blocked for model: ${modelName(ctx)}`;
@@ -226,7 +226,7 @@ export default function (pi: ExtensionAPI) {
         return;
       }
       const policy = !guardOn
-        ? "disclosure guard OFF (not checked)"
+        ? "Disclosure guard OFF — model recipient not checked; workspace content/history may be sent"
         : modelAllowed
           ? "allowed"
           : "blocked";

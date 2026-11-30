@@ -43,7 +43,8 @@ disclosure status) and `/mcp` (inspect `lumio-workspace`). Reads use
 `workspace_status`, `read_knowledge`, `search_knowledge`, and
 `retrieve_knowledge` (bounded citation-ready Evidence; pass the exact
 `published_version` a citation names to reread that admitted publication, and
-use the returned stable Entity IDs for follow-ups). Reads are blocked for any
+use the returned stable Entity IDs for follow-ups). With the guard enforced
+(`LUMIO_WORKSPACE_DISCLOSURE_GUARD=enforce`), reads are blocked for any
 provider/model outside the owner's allowlist — including after a model switch
 — and history carrying workspace results never travels to a nonallowed model.
 

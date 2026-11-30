@@ -382,21 +382,30 @@ test("forbidden model cannot send retained workspace history after switch or res
 });
 
 const OFF_STATUS =
-  "Disclosure guard OFF — workspace content/history may go to the selected model (not checked)";
+  "Disclosure guard OFF — model recipient not checked; workspace content/history may be sent";
 
 // Drives the real extension with a minimal Pi stub to read status and tool_call decisions.
 function stubbedExtension(env: Record<string, string | undefined>, modelId: string) {
   const names = [
     "LUMIO_WORKSPACE_ALLOWED_MODELS",
     "LUMIO_WORKSPACE_DISCLOSURE_GUARD",
+    "LUMIO_WORKSPACE_URL",
+    "LUMIO_WORKSPACE_AUTH_MODE",
+    "LUMIO_WORKSPACE_API_TOKEN",
   ];
   const previous = names.map((name) => [name, process.env[name]] as const);
   for (const name of names) delete process.env[name];
-  Object.assign(process.env, env);
+  Object.assign(process.env, {
+    LUMIO_WORKSPACE_URL: "http://workspace.invalid",
+    LUMIO_WORKSPACE_AUTH_MODE: "local-token",
+    LUMIO_WORKSPACE_API_TOKEN: "t",
+    ...env,
+  });
   const handlers = new Map<string, (...args: any[]) => any>();
+  const commands = new Map<string, any>();
   workspaceExtension({
     registerMcpServer() {},
-    registerCommand() {},
+    registerCommand: (name: string, def: any) => commands.set(name, def),
     appendEntry() {},
     on: (name: string, handler: any) => handlers.set(name, handler),
   } as never);
@@ -405,16 +414,21 @@ function stubbedExtension(env: Record<string, string | undefined>, modelId: stri
     else process.env[name] = value;
   }
   const statuses: string[] = [];
+  const notices: string[] = [];
   const ctx = {
     model: { provider: "fixture", id: modelId },
-    ui: { setStatus: (_key: string, text: string) => statuses.push(text) },
+    ui: {
+      setStatus: (_key: string, text: string) => statuses.push(text),
+      notify: (text: string) => notices.push(text),
+    },
     sessionManager: { getBranch: () => [] },
   };
   handlers.get("session_start")!({}, ctx);
   const toolCall = handlers.get("tool_call")!({
     toolName: "mcp__lumio-workspace__read_knowledge",
   });
-  return { statuses, toolCall };
+  commands.get("workspace").handler("", ctx);
+  return { statuses, toolCall, notices };
 }
 
 test("disclosure guard is OFF without the exact enforce value and denies nothing", () => {
@@ -424,8 +438,9 @@ test("disclosure guard is OFF without the exact enforce value and denies nothing
     { LUMIO_WORKSPACE_ALLOWED_MODELS: "fixture/allowed", LUMIO_WORKSPACE_DISCLOSURE_GUARD: "true" },
     { LUMIO_WORKSPACE_DISCLOSURE_GUARD: "ENFORCE" },
   ]) {
-    const { statuses, toolCall } = stubbedExtension(env, "forbidden");
+    const { statuses, toolCall, notices } = stubbedExtension(env, "forbidden");
     expect(statuses).toEqual([OFF_STATUS]);
+    expect(notices[0]).toContain(`Model fixture/forbidden: ${OFF_STATUS}`);
     expect(toolCall).toBeUndefined();
   }
 });
