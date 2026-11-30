@@ -298,3 +298,154 @@ def test_deadline_is_pinned_and_off_has_no_clock_or_operation_limit(
             assert operation is not None
             saved = json.dumps(operation.response).lower()
             assert all(name not in saved for name in ('"ledger"', '"deadline"', '"budget_policy"'))
+
+
+def _tree(root):
+    return {p.relative_to(root).as_posix(): p.read_bytes() for p in root.rglob("*") if p.is_file()}
+
+
+def _text(result):
+    return json.dumps(result.get("content", [])).lower()
+
+
+@pytest.mark.parametrize("mode", ["local", "path"])
+def test_graph_plan_never_writes_into_the_publication(workspace, mode):
+    config, token, _, _, v2, _ = workspace
+    seeds = ["Restart Runbook"] + (["Network Topology"] if mode == "path" else [])
+    query = {"question": "quiesce", "mode": mode, "seeds": seeds, "scope": "discovery"}
+    before = _tree(config.published_path)
+    with TestClient(create_app(config), base_url="https://workspace.test") as client:
+        ok(client, token, "start", "graph-" + mode, understanding={**query, "depth": 1})
+        assert _tree(config.published_path) == before
+        arguments = {"title": "Restart Runbook", "published_version": v2}
+        reread = fixture._tool_result(client, token, "read_knowledge", arguments, 2)
+        assert reread["found"] is True
+
+
+def test_reuse_rechecks_version_pin_and_view_binding(workspace, monkeypatch):
+    import lumio_workspace.app as app_module
+
+    config, token, _, v1, v2, _ = workspace
+    query = {"question": "quiesce", "mode": "basic"}
+    with TestClient(create_app(config), base_url="https://workspace.test") as client:
+        ok(client, token, "start", "pinned", understanding=query, published_version=v1)
+        other = call(client, token, "start", "pinned", understanding=query, published_version=v2)
+        assert other["isError"] and "conflict" in _text(other)
+        current = ok(client, token, "start", "current", understanding=query)
+        evidence_id = current["evidence"][0]["evidence"]["id"]
+    steps = (
+        ("resume", {"understanding": query}),
+        ("refine", {"understanding": query}),
+        ("assess", {"supporting": [evidence_id]}),
+    )
+    pinned = replace(config, published_version=v1)
+    with TestClient(create_app(pinned), base_url="https://workspace.test") as client:
+        for action, arguments in steps:
+            result = call(client, token, action, "current", **arguments)
+            assert result["isError"] and "conflict" in _text(result), action
+        resumed = ok(client, token, "resume", "pinned", understanding=query)
+        assert resumed["plan"]["published_version"] == v1
+    monkeypatch.setattr(app_module, "_SHARED_AUDIENCE", frozenset({"public"}))
+    with TestClient(create_app(config), base_url="https://workspace.test") as client:
+        for action, arguments in steps[::2]:
+            result = call(client, token, action, "current", **arguments)
+            assert result["isError"] and "conflict" in _text(result), action
+
+
+@pytest.mark.parametrize("workspace", [True], indirect=True)
+def test_explicit_version_is_verified_after_reservation_and_not_for_a_spent_key(
+    workspace, monkeypatch
+):
+    import lumio_workspace.app as app_module
+
+    config, token, _, v1, _, _ = workspace
+    now = [1000.0]
+    monkeypatch.setattr(planning, "time", SimpleNamespace(time=lambda: now[0]))
+    actor = Actor(tenant_id="local", object_id="reader")
+    reserved_at_verification = []
+    real = app_module.read_local_published_bindings
+
+    def counted(*args, **kwargs):
+        operation = WorkspaceState(config.state_path).get_retry_operation(
+            config.workspace_id, actor, "plan_knowledge", "historical"
+        )
+        reserved_at_verification.append(
+            operation.response["ledger"]["knowledge_operations"] if operation else 0
+        )
+        return real(*args, **kwargs)
+
+    def fail(*args, **kwargs):
+        raise RuntimeError("synthetic retrieval failure")
+
+    monkeypatch.setattr(app_module, "read_local_published_bindings", counted)
+    monkeypatch.setattr(lw.KnowledgeBase, "retrieve", fail)
+    query = {"question": "quiesce", "mode": "basic"}
+    with TestClient(create_app(config), base_url="https://workspace.test") as client:
+        start = {"understanding": query, "published_version": v1}
+        assert call(client, token, "start", "historical", **start)["isError"]
+        assert reserved_at_verification == [1]
+        now[0] += 91
+        assert ok(client, token, "resume", "historical", understanding=query)["outcome"] == (
+            "budget_exhausted"
+        )
+        assert ok(client, token, "start", "historical", **start)["outcome"] == "budget_exhausted"
+        assert reserved_at_verification == [1]
+
+
+@pytest.mark.parametrize("workspace", [False, True], indirect=True)
+def test_per_call_retrieval_budget_bounds_plan_deliveries(workspace):
+    config, token, _, _, _, _ = workspace
+    query = {"question": "appendix", "mode": "basic", "limit": 20}
+    with TestClient(create_app(config), base_url="https://workspace.test") as client:
+        unbounded = ok(client, token, "start", "unbounded", understanding=query)
+        (full_id,) = [
+            row["evidence"]["id"]
+            for row in unbounded["evidence"]
+            if row["evidence"]["text"] == fixture.APPENDIX_FULL_TEXT
+        ]
+    bounded = replace(config, retrieval_budget_enabled=True)
+    with TestClient(create_app(bounded), base_url="https://workspace.test") as client:
+        too_many = {**query, "limit": 21}
+        assert call(client, token, "start", "too-many", understanding=too_many)["isError"]
+        result = ok(client, token, "start", "bounded", understanding=query)
+        assert [row["evidence"]["text"] for row in result["evidence"]] == [
+            fixture.APPENDIX_SHORT_TEXT
+        ]
+        (omitted,) = result["plan"]["omitted"]
+        assert omitted["page_path"] == "operations_appendix.md"
+        assert omitted["section_title"] == "Full appendix dump"
+        assert (omitted["line_start"], omitted["line_end"]) == fixture.APPENDIX_FULL_SPAN
+        assert fixture.APPENDIX_FILLER.strip() not in json.dumps(result)
+        assert call(client, token, "assess", "bounded", supporting=[full_id])["isError"]
+
+
+def test_basic_plan_uses_the_configured_retrieval_backend(workspace, monkeypatch):
+    pytest.importorskip("lancedb", reason="optional BM25 dependency unavailable")
+    config, token, _, v1, v2, _ = workspace
+    fixture._prepare_bm25_cache(config, monkeypatch, v2)
+    bm25 = replace(config, retrieval_backend="bm25")
+    query = {"question": "quiesce", "mode": "basic"}
+    with TestClient(create_app(bm25), base_url="https://workspace.test") as client:
+        current = ok(client, token, "start", "bm25", understanding=query)
+        assert current["plan"]["fallbacks"] == []
+        assert "BM25" in current["evidence"][0]["trace"]["stages"][0]["detail"]
+        old = ok(client, token, "start", "bm25-v1", understanding=query, published_version=v1)
+        assert old["plan"]["fallbacks"]  # no cache is prepared for v1
+        assert "BM25" not in old["evidence"][0]["trace"]["stages"][0]["detail"]
+        hidden_absent(current)
+
+
+def test_snapshot_failure_returns_a_generic_diagnostic(workspace):
+    from lumio_wiki.location import published_version_path
+
+    config, token, _, _, v2, _ = workspace
+    (published_version_path(config.published_path, v2) / "escalation_runbook.md").unlink()
+    with TestClient(create_app(config), base_url="https://workspace.test") as client:
+        query = {"question": "quiesce", "mode": "basic"}
+        result = call(client, token, "start", "broken", understanding=query)
+        assert result["isError"]
+        assert "publication unavailable" in _text(result)
+        assert "escalation_runbook" not in _text(result)
+        assert call(client, token, "resume", "broken", understanding={**query, "question": "x"})[
+            "isError"
+        ]
