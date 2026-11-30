@@ -26,6 +26,7 @@ async function exercise(
   const calls: any[] = [];
   const requests: string[] = [];
   const server = createServer((request, response) => {
+    response.setHeader("connection", "close");
     requests.push(request.method ?? "");
     const chunks: Buffer[] = [];
     request.on("data", (chunk: Buffer) => chunks.push(chunk));
