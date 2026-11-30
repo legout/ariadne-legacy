@@ -3447,14 +3447,19 @@ def _cmd_query_plan(args: argparse.Namespace) -> int:
     from lumio_wiki.location import PublishedFilesystemLocation
     from lumio_wiki.query_planning import QueryPlanner
 
-    try:
-        understanding = json.loads(args.input)
-    except json.JSONDecodeError as exc:
-        raise CliError(f"--input is not valid JSON: {exc}") from exc
     planner = QueryPlanner(PublishedFilesystemLocation(args.root), args.state_dir)
-    run = planner.resume if args.resume else planner.start
+    if (args.input is None) == (args.assess_sufficient is None):
+        raise CliError("give exactly one of --input or --assess-sufficient")
     try:
-        result = run(args.key, understanding)
+        if args.assess_sufficient is not None:
+            result = planner.assess(args.key, supporting=args.assess_sufficient.split(","))
+        else:
+            try:
+                understanding = json.loads(args.input)
+            except json.JSONDecodeError as exc:
+                raise CliError(f"--input is not valid JSON: {exc}") from exc
+            run = planner.resume if args.resume else planner.start
+            result = run(args.key, understanding)
     except (ValueError, KnowledgeBaseError) as exc:
         raise CliError(str(exc)) from exc
     print(json.dumps(msgspec.to_builtins(result)))
@@ -8590,7 +8595,12 @@ def build_parser() -> argparse.ArgumentParser:
     )
     query_plan_parser.add_argument("--key", required=True, help="Request idempotency key.")
     query_plan_parser.add_argument(
-        "--input", required=True, help="Structured query understanding as a JSON object."
+        "--input", help="Structured query understanding as a JSON object."
+    )
+    query_plan_parser.add_argument(
+        "--assess-sufficient",
+        metavar="ID[,ID]",
+        help="Finish --key as sufficient, naming Evidence IDs this request delivered.",
     )
     query_plan_parser.add_argument(
         "--resume", action="store_true", help="Resume the pinned request for --key."

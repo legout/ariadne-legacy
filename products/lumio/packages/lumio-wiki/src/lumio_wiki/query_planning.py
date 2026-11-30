@@ -198,6 +198,56 @@ class QueryPlanner:
                 )
             return self._step(state, request, refinement=True)
 
+    def assess(self, key: str, *, supporting: list[str]) -> QueryPlanResult:
+        """Record the host's ``sufficient`` assessment for request ``key``.
+
+        ``supporting`` names Evidence unit IDs this request delivered; any other ID is
+        refused before state changes. Core never records ``sufficient`` on its own.
+        The result carries no new Evidence: the host already holds the named units.
+        """
+        if (
+            not isinstance(supporting, list)
+            or not supporting
+            or not all(isinstance(item, str) and item for item in supporting)
+        ):
+            raise ValueError("supporting must be a non-empty list of Evidence IDs")
+        with self._lock(key):
+            state = self._require(key)
+            self._check_identity(state)
+            if state["outcome"] is not None:
+                if state["outcome"] == "sufficient" and state.get("supporting") == supporting:
+                    return msgspec.convert(state["result"], QueryPlanResult)
+                raise ValueError(
+                    f"request key conflict: {key!r} already finished as {state['outcome']}"
+                )
+            delivered = {item for step in state["progress"] for item in step["evidence_ids"]}
+            missing = [item for item in supporting if item not in delivered]
+            if missing:
+                raise ValueError("Evidence not delivered by this request: " + ", ".join(missing))
+            state["progress"].append(
+                {
+                    "step": "assessment",
+                    "input": {"supporting": supporting},
+                    "evidence_ids": [],
+                    "context": [],
+                    "status": "sufficient",
+                    "outcome": "sufficient",
+                }
+            )
+            reason = "host assessment named supporting Evidence"
+            state.update(outcome="sufficient", reason=reason, supporting=supporting)
+            plan = {
+                **state["result"]["plan"],
+                "outcome": "sufficient",
+                "reason": reason,
+                "progress": len(state["progress"]),
+                "supporting_evidence_ids": supporting,
+            }
+            result = QueryPlanResult(plan=plan, evidence=[], outcome="sufficient", reason=reason)
+            state["result"] = msgspec.to_builtins(result)
+            self._save(state)
+            return result
+
     def read(self, key: str) -> dict[str, Any]:
         """Return the persisted request facts for ``key``."""
         return self._require(key)
@@ -208,8 +258,8 @@ class QueryPlanner:
             raise ValueError(
                 f"request key conflict: {state['key']!r} was started with different input"
             )
-        if state["outcome"] is not None:
-            # Completed outcomes are replayed as recorded, never re-executed (§9).
+        if "result" in state:
+            # Completed steps and outcomes are replayed as recorded, never re-executed (§9).
             return msgspec.convert(state["result"], QueryPlanResult)
         return self._step(state, request, refinement=False)
 
@@ -258,15 +308,19 @@ class QueryPlanner:
             item for step in state["progress"] for item in step["evidence_ids"] + step["context"]
         }
         ids = [row.evidence.id for row in evidence]
-        stalled = outcome in ("sufficient", "unsupported")
+        stalled = outcome in ("evidence_returned", "unsupported")
         if refinement and stalled and not (set(ids + context) - seen):
             outcome, reason = "unsupported", "no-progress"
+        status = outcome
+        if status == "evidence_returned":
+            outcome = None  # the request stays open until the host assesses it
         state["progress"].append(
             {
                 "step": "refinement" if refinement else "initial",
                 "input": request,
                 "evidence_ids": ids,
                 "context": context,
+                "status": status,
                 "outcome": outcome,
             }
         )
@@ -380,8 +434,8 @@ class QueryPlanner:
                 evidence.append(row)
         if not evidence:
             return "unsupported", "no Evidence within the searched scope"
-        # Core supplies Evidence; whether it supports an answer is the host's call.
-        return "sufficient", "evidence returned for host review"
+        # Core supplies Evidence; only a host assessment records ``sufficient``.
+        return "evidence_returned", "evidence returned for host review"
 
     # ------------------------------------------------------------------
     # Ledger (request budget on only).

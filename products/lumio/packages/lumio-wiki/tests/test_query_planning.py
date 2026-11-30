@@ -517,3 +517,27 @@ def test_malformed_present_fields_rejected_before_state(publication, tmp_path, c
     assert main([*args, "--input", json.dumps(bad)]) == 2
     assert capsys.readouterr().err.startswith("error:")
     assert not list(state.glob("*.json"))
+
+
+def test_hit_leaves_request_open_until_host_assesses_delivered_evidence(
+    publication, tmp_path, capsys
+):
+    planner = _planner(publication, tmp_path)
+    request = _input("local", seeds=["Alpha"], depth=0)
+    hit = planner.start("assess", request)
+    assert hit.evidence and hit.outcome is None
+    facts = planner.read("assess")
+    assert facts["outcome"] is None
+    assert facts["progress"][-1]["status"] == "evidence_returned"
+    delivered = hit.evidence[0].evidence.id
+    with pytest.raises(ValueError, match="(?i)not delivered"):
+        planner.assess("assess", supporting=[delivered, "evidence:elsewhere"])
+    assert planner.read("assess") == facts
+    done = _planner(publication, tmp_path).assess("assess", supporting=[delivered])
+    assert done.outcome == "sufficient"
+    assert done.plan["supporting_evidence_ids"] == [delivered]
+    assert _planner(publication, tmp_path).resume("assess", request).outcome == "sufficient"
+    state = tmp_path / "requests"
+    args = ["query-plan", str(publication), "--state-dir", str(state), "--key", "assess"]
+    assert main([*args, "--assess-sufficient", delivered]) == 0
+    assert json.loads(capsys.readouterr().out)["outcome"] == "sufficient"

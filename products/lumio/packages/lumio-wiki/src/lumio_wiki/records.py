@@ -556,7 +556,7 @@ class QueryPlanResult(msgspec.Struct, frozen=True):
 
     plan: dict[str, object]
     evidence: list[RetrievalResult]
-    outcome: str
+    outcome: str | None  # None: Evidence returned, request open for host assessment
     reason: str | None = None
 
 
