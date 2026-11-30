@@ -298,7 +298,7 @@ The v1 tool surface (contract version 1):
 
 | Tool | Answers |
 |---|---|
-| `search` | title/path/passage rows for a query (lexical, `limit` default 20). |
+| `search` | title/path/passage rows for a query (lexical, `limit` default 20; an explicit `limit` is honoured without a service maximum, and omitted limits default to 20 for search and 5 for retrieve). |
 | `page` | one Compiled Page by Canonical Page Title or alias (`found: false` when absent). |
 | `related` | sorted related titles with the requested scope/direction and bounds. |
 | `paths` | shortest directed path between two titles (echoes scope/direction). |
