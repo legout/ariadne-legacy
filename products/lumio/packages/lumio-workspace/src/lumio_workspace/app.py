@@ -280,6 +280,7 @@ class WorkspaceConfig:
     analytics_source_bindings_path: Path | None = None
     retrieval_backend: str = "zero-index"
     retrieval_budget_enabled: bool = False
+    enrichment_budget_enabled: bool = False
 
     @property
     def operational_root(self) -> Path:
@@ -307,6 +308,7 @@ class WorkspaceConfig:
             ),
             retrieval_backend=os.environ.get("LUMIO_WORKSPACE_RETRIEVAL_BACKEND") or "zero-index",
             retrieval_budget_enabled=_env_flag("LUMIO_WORKSPACE_RETRIEVAL_BUDGET_ENABLED"),
+            enrichment_budget_enabled=_env_flag("LUMIO_WORKSPACE_ENRICHMENT_BUDGET_ENABLED"),
         )
 
     def __post_init__(self) -> None:
@@ -891,10 +893,15 @@ def create_app(config: WorkspaceConfig, *, token_verifier: TokenVerifier | None 
             profile_path=config.private_profile_path,
             destination=config.published_path,
             analytics_enabled=_analytics_configured(config),
+            enrichment_budget_enabled=config.enrichment_budget_enabled,
         )
 
     def enrichment_service() -> EnrichmentService:
-        return EnrichmentService(contribution_service(), destination=config.published_path)
+        return EnrichmentService(
+            contribution_service(),
+            destination=config.published_path,
+            budget_enabled=config.enrichment_budget_enabled,
+        )
 
     def review_service() -> ReviewService:
         if config.authoring_path is None or config.private_profile_path is None:
