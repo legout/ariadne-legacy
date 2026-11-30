@@ -1172,13 +1172,19 @@ def _p3_event(
     return by, at.isoformat() if isinstance(at, (_datetime_cls, _date_cls)) else str(at)
 
 
+_P3_UNDERLINE_RE = re.compile(r"^\s*(?:=+|-+)\s*$")
+
+
 def _p3_has_sanctioned_computation(body: str) -> bool:
     """True when a fenced block sits in a ``Computation`` section (OKF v0.3 §10.3).
 
     The section runs to the next ATX heading of the same or a higher level;
-    heading-like lines inside a code fence are not headings.
+    heading-like lines inside a code fence are not headings. Cautious rule: any line of
+    only ``=`` or only ``-`` in the section outside a fence, before or after the fence,
+    could be a Setext underline, so the section does not count.
     """
     section_level: int | None = None
+    has_fence = underline_seen = False
     fence: str | None = None
     for line in body.splitlines():
         if fence is not None:
@@ -1189,17 +1195,22 @@ def _p3_has_sanctioned_computation(body: str) -> bool:
         fence_match = _P3_FENCE_RE.match(line)
         if fence_match and not (fence_match.group(1)[0] == "`" and "`" in fence_match.group(2)):
             if section_level is not None:
-                return True
+                has_fence = True
             fence = fence_match.group(1)
             continue
+        if section_level is not None and _P3_UNDERLINE_RE.match(line):
+            underline_seen = True
         heading = _P3_ATX_HEADING_RE.match(line)
         if heading:
             level = len(heading.group(1))
             if section_level is not None and level <= section_level:
+                if has_fence and not underline_seen:
+                    return True
                 section_level = None
             if section_level is None and (heading.group(2) or "").strip().lower() == "computation":
                 section_level = level
-    return False
+                has_fence = underline_seen = False
+    return section_level is not None and has_fence and not underline_seen
 
 
 def _p3_is_checker_resource(value: Any, source_dir: str, included: set[str]) -> bool:

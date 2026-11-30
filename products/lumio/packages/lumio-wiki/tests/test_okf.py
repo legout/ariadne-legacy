@@ -517,6 +517,23 @@ def test_profile3_export_row6_computation_requires_checker():
     assert exported_type({**duckdb, "attester": url}, comment) == "computation"
     inline = "\n## Computation\n\nText `<!--` here.\n\n## Notes\n\nMore `-->` text.\n\n" + fence
     assert exported_type({**duckdb, "attester": url}, inline) == "computation"
+    # Cautious rule: a line of only "=" or only "-" before the fence could be a Setext
+    # underline that moved the fence out of Computation, so the page stays plain.
+    ok = {**duckdb, "attester": url}
+    head = "\n## Computation\n\nText.\n\n"
+    assert exported_type(ok, head + "Notes\n-----\n\n" + fence) == "computation"
+    assert exported_type(ok, head + "Notes\n=====\n\n" + fence) == "computation"
+    assert exported_type(ok, head + "-----\n\n" + fence) == "computation"  # a rule: accepted price
+    in_fence = "\n## Computation\n\n```\nNotes\n-----\n```\n\n" + fence
+    assert exported_type(ok, in_fence) == "Attested Computation"
+    own_fence = "\n## Computation\n\n```sql\nSELECT 1\n-----\n```\n"
+    assert exported_type(ok, own_fence) == "Attested Computation"
+    after = "\n## Computation\n\n" + fence + "\nNotes\n-----\n"
+    assert exported_type(ok, after) == "computation"
+    rule_after = "\n## Computation\n\n" + fence + "\n---\n\nMore prose.\n"
+    assert exported_type(ok, rule_after) == "computation"
+    assert exported_type(ok, "\nComputation\n===========\n\n" + fence) == "computation"
+    assert exported_type(ok, "\n## Computation\n\n- - -\n\n" + fence) == "Attested Computation"
     # Only a valid ASCII http(s) URI is a checker; no input may abort the export.
     valid = ("https://example.org:8443/c", "https://[::1]/c", "https://u:p@example.org/c%20x",
              "https://xn--bcher-kva.example/c", "https://example.org./c", "https://example.org",
