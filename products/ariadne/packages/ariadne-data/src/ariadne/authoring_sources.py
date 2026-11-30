@@ -36,7 +36,7 @@ from typing import cast
 
 import yaml  # pyright: ignore[reportMissingImports] — analysis env may lack site-packages
 
-from ariadne import authoring_inputs, draft, execution, profiler, proposals, sources
+from ariadne import authoring_inputs, draft, profiler, proposals, sources
 from ariadne.sources import Registry, Source
 
 # Operator-owned source grants (spec 0040 §3.4), ignored via the repo-LOCAL exclude
@@ -816,7 +816,8 @@ def inputs(
     ``documents:`` section is never consulted) and the candidate's Seed Notes
     evidence from the recorded candidate revision. Bounded by the shared
     input-evidence limits; the profiling run itself is bounded by the
-    HOST-owned profiling ceilings: one total finite time budget
+    HOST-owned profiling ceilings, enforced only with
+    ``profiling.work_budget_enabled: true``: one total finite time budget
     across setup/sampling/statistics/FK and a complete-profile payload
     ceiling, with a request sample_rows never above the host ceiling.
     Digests are stable across calls (same bytes, same digest)."""
@@ -845,7 +846,11 @@ def inputs(
         # request-ceiling check refuses BEFORE any source access, and the run
         # draws one total finite time budget under the complete-payload bound.
         limits = authoring_inputs.project_profiling_limits(project)
-        if sample_rows is not None and sample_rows > limits["sample_rows"]:
+        if (
+            limits["work_budget_enabled"]
+            and sample_rows is not None
+            and sample_rows > limits["sample_rows"]
+        ):
             raise ValueError(
                 f"sample_rows={sample_rows} exceeds the operator profiling ceiling "
                 f"{limits['sample_rows']} — a request cannot exceed the host profiling "
@@ -855,8 +860,8 @@ def inputs(
             registry=identity_registry(approval["sources"], approval.get("storage_bindings")),
             sample_rows=sample_rows,
             selector=selector,
-            budget=execution.DeadlineBudget(limits["execution_seconds"]),
-            payload_bytes=limits["response_bytes"],
+            budget=authoring_inputs.profiling_deadline(limits),
+            payload_bytes=authoring_inputs.profiling_payload_bytes(limits),
             locked=True,
         )
     seed_notes = None

@@ -57,6 +57,14 @@ def _project_with_new_source(tmp_path, name="extra", rows=2):
     return project, api, result
 
 
+def _enable_profiling_budget(project):
+    """ADR-0030 A:profiling.work: the host deadline exists only when the operator opts in."""
+    registry = project / "ariadne.yaml"
+    registry.write_text(
+        registry.read_text() + "\nprofiling:\n  work_budget_enabled: true\n", encoding="utf-8"
+    )
+
+
 def _run(project, stdin, *, out_tty=True, **kw):
     out = io.StringIO()
     out.isatty = lambda: out_tty  # type: ignore[method-assign]
@@ -379,6 +387,7 @@ def test_an_unreachable_source_times_out_within_the_host_deadline_not_the_lock(
 
     monkeypatch.setattr(approve.execution, "DuckDBExecution", Spy)
     project, _api, _result = _project_with_new_source(tmp_path)
+    _enable_profiling_budget(project)
     _run(project, Tty())
     assert seen["budget"] is not None and seen["budget"].seconds > 0
 
@@ -929,6 +938,7 @@ def test_an_unreachable_source_exhausts_the_deadline_and_leaves_slot_and_grant_u
     """The failure mode of finding 3: when the host-owned budget is spent the live check
     refuses inside the transaction; the slot, baseline and grants stay as they were."""
     project, _api, _result = _project_with_new_source(tmp_path)
+    _enable_profiling_budget(project)
     slot_before = (project / draft.DRAFT_REL).read_bytes()
     ticks = iter(range(0, 10_000, 1000))  # every clock read advances 1000 s
     monkeypatch.setattr(approve.execution, "_deadline_clock", lambda: next(ticks))

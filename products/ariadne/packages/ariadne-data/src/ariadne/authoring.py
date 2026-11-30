@@ -2377,8 +2377,9 @@ def refresh_schema(
     # content checks are additional, never a replacement for bounded
     # statistics collection.
     profiling_limits = project_profiling_limits(project)
-    profiling_budget = execution.DeadlineBudget(profiling_limits["execution_seconds"])
-    profiling_payload = profiler.PayloadBound(profiling_limits["response_bytes"])
+    profiling_budget = authoring_inputs.profiling_deadline(profiling_limits)
+    payload_bytes = authoring_inputs.profiling_payload_bytes(profiling_limits)
+    profiling_payload = None if payload_bytes is None else profiler.PayloadBound(payload_bytes)
     owned = execution.DuckDBExecution(
         authoring_sources.identity_registry(approval["sources"], storage_bindings),
         budget=profiling_budget,
@@ -2420,7 +2421,8 @@ def refresh_schema(
     # the COMPLETE measured profile value must fit the operator
     # payload ceiling before any page edit — no generated fact is persisted
     # from over-bound or expired measurements.
-    profiling_payload.check_complete(profiles)
+    if profiling_payload is not None:
+        profiling_payload.check_complete(profiles)
     missing = [
         asset
         for asset in requested

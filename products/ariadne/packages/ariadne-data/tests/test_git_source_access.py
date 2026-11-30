@@ -796,6 +796,61 @@ def test_postgres_destination_change_under_same_env_name_needs_its_own_approval(
     assert opened == []
 
 
+def test_profiling_work_budget_switch_gates_every_profiling_ceiling(tmp_path, monkeypatch):
+    """ADR-0030 A:profiling.work through the real loader and public ``inputs``/refresh:
+    the SAME 1,500-row input with tiny configured numbers is fully profiled with the switch
+    off (explicit sample above 1,000 honoured, no clock, no payload ceiling, an omitted
+    sample stays FULL) and refused on every former ceiling with it on."""
+    from ariadne import execution, profiler
+
+    project = git_project(tmp_path)
+    write_parquet(project / "data" / "events.parquet", rows=1500)
+    api = AuthoringProject(project)
+    started = api.start_proposal()
+    proposed = api.propose_sources(
+        started["proposal"], started["candidate_revision"], [EVENTS_ENTRY]
+    )
+    grant_sources(api, started["proposal"], proposed["revision"], proposed["source_digest"])
+    real = execution._deadline_clock
+
+    def spent_clock():  # two real reads (creation, setup), then every read jumps 10,000 s
+        reads = iter([real()] * 2)
+        return lambda: next(reads, real() + 10_000)
+
+    monkeypatch.setattr(execution, "_deadline_clock", spent_clock())
+
+    def configure(enabled: bool | None) -> None:
+        switch = "" if enabled is None else f"  work_budget_enabled: {str(enabled).lower()}\n"
+        (project / "ariadne.yaml").write_text(
+            f"profiling:\n{switch}  sample_rows: 10\n  response_bytes: 64\n", encoding="utf-8"
+        )
+
+    for enabled in (None, False):  # absent == false
+        configure(enabled)
+        monkeypatch.setattr(execution, "_deadline_clock", spent_clock())
+        full = api.inputs(started["proposal"])["profile"]["sources"][0]["tables"]["events"]
+        assert full["row_count"] == 1500 and "sampled" not in full
+        sampled = api.inputs(started["proposal"], sample_rows=1200)
+        stable = sampled["profile"]["sources"][0]["tables"]["events"]
+        assert stable["row_count"] == 1200 and stable["sample_limit"] == 1200
+
+    configure(True)
+    monkeypatch.setattr(execution, "_deadline_clock", spent_clock())
+    with pytest.raises(ValueError, match="profiling ceiling"):
+        api.inputs(started["proposal"], sample_rows=1200)
+    with pytest.raises(execution.DeadlineExhausted):
+        api.inputs(started["proposal"])
+    monkeypatch.setattr(execution, "_deadline_clock", real)
+    with pytest.raises(profiler.ProfilingPayloadExceeded):
+        api.inputs(started["proposal"])
+
+    (project / "ariadne.yaml").write_text(
+        "profiling:\n  work_budget_enabled: 1\n", encoding="utf-8"
+    )
+    with pytest.raises(ValueError, match="work_budget_enabled must be true or false"):
+        api.inputs(started["proposal"])
+
+
 def test_authoring_profiling_limits_are_host_owned_and_complete(tmp_path, connection_spy):
     """spec0035 §8 "Source-boundary disposition: authoring profiling limits
     (2026-11-11)": the HOST-owned ``profiling:`` section governs every
@@ -877,7 +932,7 @@ def test_authoring_profiling_limits_are_host_owned_and_complete(tmp_path, connec
     # the operator narrows the host working config to NO profiling section:
     # built-in defaults govern from here on, never the candidate's claim
     (project / "ariadne.yaml").write_text(
-        "# operator host config (no profiling section)\n", encoding="utf-8"
+        "profiling:\n  work_budget_enabled: true\n", encoding="utf-8"
     )
 
     # --- fitting FULL statistics keep their exact hand-known values under
@@ -917,14 +972,18 @@ def test_authoring_profiling_limits_are_host_owned_and_complete(tmp_path, connec
     assert len(connection_spy) == opens  # the shared builder was never called
 
     # --- operator RAISE takes effect (and still bounds: candidate 1000000 is inert)
-    (project / "ariadne.yaml").write_text("profiling:\n  sample_rows: 5000\n", encoding="utf-8")
+    (project / "ariadne.yaml").write_text(
+        "profiling:\n  work_budget_enabled: true\n  sample_rows: 5000\n", encoding="utf-8"
+    )
     raised = api.inputs(started["proposal"], sample_rows=5000)
     assert raised["profile"]["sources"][0]["tables"]["events"]["sample_limit"] == 5000
     with pytest.raises(ValueError, match="profiling ceiling"):
         api.inputs(started["proposal"], sample_rows=5001)
 
     # --- operator LOWER binds just the same
-    (project / "ariadne.yaml").write_text("profiling:\n  sample_rows: 2\n", encoding="utf-8")
+    (project / "ariadne.yaml").write_text(
+        "profiling:\n  work_budget_enabled: true\n  sample_rows: 2\n", encoding="utf-8"
+    )
     with pytest.raises(ValueError, match="profiling ceiling"):
         api.inputs(started["proposal"], sample_rows=3)
     lowered = api.inputs(started["proposal"], sample_rows=2)
@@ -943,7 +1002,7 @@ def test_authoring_profiling_limits_are_host_owned_and_complete(tmp_path, connec
     # --- fitting refresh under the same ceilings: pages are written (the
     # budget/payload wiring must not disturb the working refresh path)
     (project / "ariadne.yaml").write_text(
-        "# operator host config (no profiling section)\n", encoding="utf-8"
+        "profiling:\n  work_budget_enabled: true\n", encoding="utf-8"
     )
     refreshed = api.refresh_schema(started["proposal"], proposed["revision"], [asset])
     assert refreshed["changed"] is True
@@ -951,7 +1010,9 @@ def test_authoring_profiling_limits_are_host_owned_and_complete(tmp_path, connec
     settled_revision = refreshed["revision"]
 
     # --- refresh oversize refuses the payload BEFORE any page is written
-    (project / "ariadne.yaml").write_text("profiling:\n  response_bytes: 64\n", encoding="utf-8")
+    (project / "ariadne.yaml").write_text(
+        "profiling:\n  work_budget_enabled: true\n  response_bytes: 64\n", encoding="utf-8"
+    )
     with pytest.raises(profiler.ProfilingPayloadExceeded, match="payload"):
         api.refresh_schema(started["proposal"], settled_revision, [asset])
     assert branch_of(project, started["proposal"]) == settled_revision
@@ -965,7 +1026,9 @@ def test_authoring_profiling_limits_are_host_owned_and_complete(tmp_path, connec
     # refuses before its value crosses into Python at all — the hand-known
     # label min/max are 4-char strings ('row1'..), so a 2-byte ceiling
     # cannot fit them and the guard fires before the SUMMARIZE fetch
-    (project / "ariadne.yaml").write_text("profiling:\n  response_bytes: 2\n", encoding="utf-8")
+    (project / "ariadne.yaml").write_text(
+        "profiling:\n  work_budget_enabled: true\n  response_bytes: 2\n", encoding="utf-8"
+    )
     with pytest.raises(profiler.ProfilingPayloadExceeded, match="statistic serializes"):
         api.inputs(started["proposal"])
 
@@ -973,7 +1036,7 @@ def test_authoring_profiling_limits_are_host_owned_and_complete(tmp_path, connec
     # one CJK-statistic table (real CLI escaping) and one wide ASCII table
     # (bounded collection against the remaining shared budget)
     (project / "ariadne.yaml").write_text(
-        "# operator host config (no profiling section)\n", encoding="utf-8"
+        "profiling:\n  work_budget_enabled: true\n", encoding="utf-8"
     )
     cjk_con = duckdb.connect()
     cjk_con.execute("CREATE TABLE notes (id INTEGER, note VARCHAR)")
@@ -1047,7 +1110,7 @@ def test_authoring_profiling_limits_are_host_owned_and_complete(tmp_path, connec
     real_clock = execution._deadline_clock
     opens_before_deadline = len(connection_spy)
     (project / "ariadne.yaml").write_text(
-        "# operator host config (no profiling section)\n", encoding="utf-8"
+        "profiling:\n  work_budget_enabled: true\n", encoding="utf-8"
     )
 
     def spent_clock(real_reads: int = 2):

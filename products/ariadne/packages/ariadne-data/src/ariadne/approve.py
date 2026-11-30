@@ -286,7 +286,7 @@ def approve_sources(project: Path, view: dict, record: dict, kind: dict, stdin, 
         limits = authoring_inputs.project_profiling_limits(project)
         owned = execution.DuckDBExecution(
             authoring_sources.identity_registry(new, bindings),
-            budget=execution.DeadlineBudget(limits["execution_seconds"]),
+            budget=authoring_inputs.profiling_deadline(limits),
             locked=True,
         )
         try:
