@@ -5,6 +5,7 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
+import extension from "../index.ts";
 import { uploadExactBytes } from "../upload.ts";
 
 const FIXTURE = Buffer.from([
@@ -109,30 +110,58 @@ test("uploadExactBytes streams a file by path with the exact bytes", async () =>
   }
 });
 
-test("a file over 25 MiB is sent and the server's source_too_large refusal is shown unchanged", async () => {
+test("/workspace-upload sends a file over 25 MiB and shows the server's source_too_large refusal", async () => {
   const dir = await mkdtemp(join(tmpdir(), "lumio-upload-"));
+  const limit = 25 * 1024 * 1024;
+  const server = createServer((request, response) => {
+    let total = 0;
+    let answered = false;
+    request.on("data", (chunk: Buffer) => {
+      total += chunk.length;
+      if (total > limit && !answered) {
+        answered = true;
+        response.writeHead(413, { "content-type": "application/json" });
+        response.end(JSON.stringify({ error: "original exceeds the 25 MiB limit", code: "source_too_large" }));
+      }
+    });
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const env = { ...process.env };
   try {
-    const path = join(dir, "big.md");
-    const size = 26 * 1024 * 1024;
-    await writeFile(path, Buffer.alloc(size, 0x61));
-    let receivedSize = 0;
-    await withServer(
-      (received) => {
-        receivedSize = received.length;
-        return [413, { error: "original exceeds the 25 MiB limit", code: "source_too_large" }];
+    await writeFile(join(dir, "big.md"), Buffer.alloc(limit + 1024 * 1024, 0x61));
+    const address = server.address();
+    assert(address && typeof address === "object");
+    Object.assign(process.env, {
+      LUMIO_WORKSPACE_URL: `http://127.0.0.1:${address.port}`,
+      LUMIO_WORKSPACE_AUTH_MODE: "local-token",
+      LUMIO_WORKSPACE_API_TOKEN: "synthetic-not-a-credential",
+      LUMIO_WORKSPACE_ALLOWED_MODELS: "test/model",
+    });
+    let handler: ((args: string, ctx: unknown) => Promise<void>) | undefined;
+    const pi = {
+      registerMcpServer() {},
+      on() {},
+      appendEntry() {},
+      sendUserMessage() {},
+      registerCommand(name: string, command: { handler: typeof handler }) {
+        if (name === "workspace-upload") handler = command.handler;
       },
-      async (baseUrl) => {
-        await assert.rejects(
-          uploadExactBytes({
-            baseUrl, token: "synthetic-not-a-credential", sourceId: "s",
-            filename: "big.md", retryKey: "k", path,
-          }),
-          { message: "workspace upload failed (413): original exceeds the 25 MiB limit" },
-        );
-      },
-    );
-    assert.equal(receivedSize, size);
+    };
+    extension(pi as never);
+    const notes: string[] = [];
+    const ctx = {
+      cwd: dir,
+      model: { provider: "test", id: "model" },
+      ui: { setStatus() {}, notify: (message: string) => notes.push(message) },
+    };
+    assert(handler);
+    await handler("s big.md", ctx);
+    assert.deepEqual(notes, ["workspace upload failed (413): original exceeds the 25 MiB limit"]);
   } finally {
+    for (const key of Object.keys(process.env)) if (!(key in env)) delete process.env[key];
+    Object.assign(process.env, env);
+    server.closeAllConnections();
+    server.close();
     await rm(dir, { recursive: true, force: true });
   }
 });
