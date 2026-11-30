@@ -189,7 +189,7 @@ There is no request work budget unless the administrator enables it. When enable
 | Member Evidence supplied to the host | 32 distinct units / 48,000 text characters cumulatively |
 | Deadline for product work from original request start | 90 seconds |
 
-Per-operation work caps (including graph caps and #103’s text cap) apply only under their own admin switches. A caller may narrow scope but cannot raise an enabled ceiling. Reserve before product work and debit retries and failures only when the request budget is on. Preparation requires separate operator authorization; only product-run jobs with their own budget enabled have input, call/token and deadline limits. Readers cannot start or borrow such jobs.
+Per-operation work caps (including graph caps, enabled by `LUMIO_RETRIEVAL_GRAPH_BUDGET_ENABLED`, and #103’s text cap) apply only under their own admin switches. A caller may narrow scope but cannot raise an enabled ceiling. Reserve before product work and debit retries and failures only when the request budget is on. Preparation requires separate operator authorization; only product-run jobs with their own budget enabled have input, call/token and deadline limits. Readers cannot start or borrow such jobs.
 
 With the request budget off, persist only request facts needed for scoped readback, progress, idempotency and outcome; do not reserve, count, start a clock or stop for amount or time. With it on, Core/Workspace own the service ledger and deadline across retry/resume; a new request requires a distinct user action. Neither mode measures, limits or cancels a host call.
 
