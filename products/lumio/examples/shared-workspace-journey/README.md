@@ -13,7 +13,7 @@ prerequisites have NOT passed and are not simulated as passed:
 | Open leg | Owner-bound prerequisite |
 |---|---|
 | Two human participants (contributor + reviewer, separately delivered credentials) | Two local humans; one agent acting as both people proves nothing about human approval |
-| Installed Pi with the workspace extension | Installed Pi on the contributor machine, `/workspace` + `/mcp` connection, owner model allowlist (`LUMIO_WORKSPACE_ALLOWED_MODELS`) |
+| Installed Pi with the workspace extension | Installed Pi on the contributor machine, `/workspace` + `/mcp` connection, optional disclosure guard (`LUMIO_WORKSPACE_DISCLOSURE_GUARD=enforce`, OFF by default) with owner model allowlist (`LUMIO_WORKSPACE_ALLOWED_MODELS`) |
 | Private HTTPS boundary | Operator-provided private HTTPS for the workspace host |
 | Live Entra leg | Deferred (spec0034 r4); no tenant fixture exists — never report a pass |
 | Live S3 / live spreadsheet run-legs | Reuse the D2/D3 lane evidence below instead of fabricating a live pass |
@@ -183,8 +183,8 @@ handover sentence under a **new** `published_version` (**V2** ≠ V1).
 ### 2.5 Optional enrichment: the attributed meeting proposal (oracle 2)
 
 1. `prepare_enrichment` selecting `entity:service-b` and `entity:team-a`
-   against **V2** → bounded selection (limits: 20 pages, 200,000 characters,
-   40 proposed Claims; external lookup disabled), sources report the corpus
+   against **V2** → selection (with `LUMIO_WORKSPACE_ENRICHMENT_BUDGET_ENABLED=true`: limits 20 pages,
+   200,000 characters, 40 proposed Claims; external lookup disabled), sources report the corpus
    digest with originals available.
 2. The contributor authors complete pages through `prepare_contribution`
    (`enrichment_task_id`, no new sources): Service B gains the claim

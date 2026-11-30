@@ -26,7 +26,11 @@ export LUMIO_WORKSPACE_PUBLISHED_VERSION='OPTIONAL_EXACT_VERSION'
 export LUMIO_WORKSPACE_STATE_PATH='/private/workspace/state.sqlite3'
 ```
 
-Ordinary reads, searches, and Evidence see exactly the shared audience: explicitly `public` and `internal` admitted pages of the configured publication. `restricted` and unknown-visibility pages are unavailable before any lookup, match, rank, count, or snippet — a hidden title, alias, or ID is indistinguishable from a missing one. `retrieve_knowledge` returns bounded citation-ready Evidence (at most 16,000 Evidence-text characters per call with truthful omission disclosure and exact spans) and refuses an integrated workspace. `read_knowledge` additionally accepts `published_version` to reread cited content from an exact admitted version at the configured destination; the results of reads, searches, and Evidence carry the stable Entity ID and the exact Published Version from native metadata, so supported follow-ups need no private-file lookup. Reads and searches stay on the configured current publication.
+Ordinary reads, searches, and Evidence see exactly the shared audience: explicitly `public` and `internal` admitted pages of the configured publication. `restricted` and unknown-visibility pages are unavailable before any lookup, match, rank, count, or snippet — a hidden title, alias, or ID is indistinguishable from a missing one. `retrieve_knowledge` returns bounded citation-ready Evidence (with `LUMIO_WORKSPACE_RETRIEVAL_BUDGET_ENABLED=true`, at most 16,000 Evidence-text characters per call and `limit` 1-20, with truthful omission disclosure and exact spans) and refuses an integrated workspace. `read_knowledge` additionally accepts `published_version` to reread cited content from an exact admitted version at the configured destination; the results of reads, searches, and Evidence carry the stable Entity ID and the exact Published Version from native metadata, so supported follow-ups need no private-file lookup. Reads and searches stay on the configured current publication.
+
+Operator switch `LUMIO_WORKSPACE_RETRIEVAL_BUDGET_ENABLED` (read from the service environment only, never a request field; only `true` or `1`, case-insensitive, enables it; absent or any other value is off): off (default) honours a requested `limit` above 20 and returns Evidence text above 16,000 characters; on keeps `limit` 1-20 and the 16,000-character per-call Evidence-text cap with truthful indivisible-omission disclosure. Authorized view, 256-character query validation and request-shape checks apply in both modes.
+
+Operator switch `LUMIO_WORKSPACE_ENRICHMENT_BUDGET_ENABLED` (service environment only, never a request field; only `true` or `1`, case-insensitive, enables it): off (default) processes an enrichment selection and candidate beyond 20 pages, 200,000 characters, or 40 proposed Claims; on rejects the excess with narrow/split guidance, unchanged. Selected revisions, audience, explicit selection and human admission apply in both modes.
 
 The optional BM25 retrieval cache is owner/server configuration, never caller-selected. Set `LUMIO_WORKSPACE_RETRIEVAL_BACKEND=bm25` and run the operator-only command before serving:
 
@@ -207,6 +211,7 @@ Load `products/lumio/clients/pi-workspace` as a trusted Pi extension package. In
 export LUMIO_WORKSPACE_AUTH_MODE='local-token'
 export LUMIO_WORKSPACE_URL='https://WORKSPACE_HOST'
 export LUMIO_WORKSPACE_API_TOKEN='USER_API_TOKEN'
+export LUMIO_WORKSPACE_DISCLOSURE_GUARD='enforce'  # optional opt-in; OFF by default
 export LUMIO_WORKSPACE_ALLOWED_MODELS='APPROVED_PROVIDER/APPROVED_MODEL'
 ```
 
@@ -220,6 +225,7 @@ export LUMIO_WORKSPACE_URL='https://WORKSPACE_HOST'
 export LUMIO_WORKSPACE_PI_CLIENT_ID='PUBLIC_PI_APPLICATION_ID'
 export LUMIO_WORKSPACE_SCOPE='api://WEB_API_APPLICATION_ID/Knowledge.Read'
 export LUMIO_WORKSPACE_AUTH_METADATA_URL='https://login.microsoftonline.com/TENANT_ID/v2.0/.well-known/openid-configuration'
+export LUMIO_WORKSPACE_DISCLOSURE_GUARD='enforce'  # optional opt-in; OFF by default
 export LUMIO_WORKSPACE_ALLOWED_MODELS='APPROVED_PROVIDER/APPROVED_MODEL'
 # Optional; must match the registered loopback callback:
 export LUMIO_WORKSPACE_CALLBACK_PORT='8765'
@@ -227,7 +233,7 @@ export LUMIO_WORKSPACE_CALLBACK_PORT='8765'
 
 Reload Pi and run `/workspace` to inspect configuration and model disclosure status, then `/mcp` to inspect `lumio-workspace`. Entra mode also uses `/mcp` for OAuth sign-in. The read tools are `workspace_status`, `read_knowledge`, `search_knowledge`, and `retrieve_knowledge`; contribution uses `read_source_material`, `prepare_contribution`, and actor-scoped `get_task`. No MCP tool grants browser approval.
 
-The extension checks the exact provider/model before every workspace MCP call and rechecks after model changes; an empty or nonmatching allowlist blocks reads before content can be returned. After a successful workspace result, it also aborts any provider request that would carry retained workspace history to a nonallowed model, including after a model switch or session resume. Clean conversations without workspace results remain usable. This is trusted-client disclosure policy, not remote attestation.
+The disclosure guard is **OFF by default**: without `LUMIO_WORKSPACE_DISCLOSURE_GUARD=enforce` (exact value, set by the Pi admin in the Pi environment, not W server config) `/workspace` shows "Disclosure guard OFF — model recipient not checked; workspace content/history may be sent", and an allowlist alone does not turn it on. Read permission is not recipient approval. With the guard ON, the extension checks the exact provider/model before every workspace MCP call and rechecks after model changes; an empty or nonmatching `LUMIO_WORKSPACE_ALLOWED_MODELS` blocks reads before content can be returned. After a successful workspace result, it also aborts any provider request that would carry retained workspace history to a nonallowed model, including after a model switch or session resume. Clean conversations without workspace results remain usable. This is trusted-client disclosure policy, not remote attestation.
 
 ## 7. Contribute documents and recover after restart
 
@@ -257,7 +263,7 @@ This is a recipe, not evidence that the leg ran. The owner must separately autho
 
 1. Create two local users, grant only the intended reader membership, and issue distinct API/browser credentials to each person through the operator's secure delivery path.
 2. Start the service in explicit `local-token` mode behind authorized private HTTPS with the pinned synthetic Published Version.
-3. Have the intended user start installed Pi with their API token in the operator-controlled environment and the exact owner model allowlist. Through `/mcp`, call `read_knowledge` for the pinned title and verify the independently known synthetic sentinel. Check that the token is absent from model-facing requests, session history, status, tool results, logs, and URLs.
+3. Have the intended user start installed Pi with their API token in the operator-controlled environment, `LUMIO_WORKSPACE_DISCLOSURE_GUARD=enforce`, and the exact owner model allowlist. Through `/mcp`, call `read_knowledge` for the pinned title and verify the independently known synthetic sentinel. Check that the token is absent from model-facing requests, session history, status, tool results, logs, and URLs.
 4. Have that person independently open the browser login over private HTTPS and sign in with their separate browser credential; verify `/workspace` without supplying any browser credential or cookie to Pi.
 5. Remove membership and verify that a new Pi read and browser status are refused even though the credentials remain otherwise valid. Separately verify credential revocation/expiry and user disable behavior, then restore only the intended authorized state.
 6. Select a forbidden provider/model and verify that new reads and requests carrying retained or derived workspace history are refused. Do not use real company data or real model-provider credentials in the synthetic fixture.

@@ -412,7 +412,7 @@ def test_lowered_envelope_refuses_without_writing_and_narrowed_retry_fits(tmp_pa
     # runtime reads; the admitted snapshot itself stays untouched).
     registry_path = root / "ariadne.yaml"
     registry = yaml.safe_load(registry_path.read_text(encoding="utf-8"))
-    registry["query"] = {"mcp_response_bytes": ceiling}
+    registry["query"] = {"output_budget_enabled": True, "mcp_response_bytes": ceiling}
     registry_path.write_text(yaml.safe_dump(registry, sort_keys=False), encoding="utf-8")
     run_git(root, "add", "--", "ariadne.yaml")
     run_git(
@@ -452,7 +452,7 @@ def test_lowered_envelope_refuses_without_writing_and_narrowed_retry_fits(tmp_pa
 
     # A tighter ceiling refuses an over-envelope ad-hoc definition the same
     # all-or-nothing way — still without any project write
-    registry["query"] = {"mcp_response_bytes": define_ceiling}
+    registry["query"] = {"output_budget_enabled": True, "mcp_response_bytes": define_ceiling}
     registry_path.write_text(yaml.safe_dump(registry, sort_keys=False), encoding="utf-8")
     run_git(root, "add", "--", "ariadne.yaml")
     run_git(

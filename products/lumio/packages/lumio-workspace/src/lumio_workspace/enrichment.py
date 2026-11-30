@@ -85,9 +85,17 @@ def source_refresh_impact(
 
 
 class EnrichmentService:
-    def __init__(self, contributions: ContributionService, *, destination: Path) -> None:
+    def __init__(
+        self,
+        contributions: ContributionService,
+        *,
+        destination: Path,
+        budget_enabled: bool = False,
+    ) -> None:
         self.contributions = contributions
         self.destination = destination
+        # Operator switch LUMIO_WORKSPACE_ENRICHMENT_BUDGET_ENABLED; off keeps no ceiling.
+        self.budget_enabled = budget_enabled
 
     def prepare(
         self,
@@ -110,7 +118,11 @@ class EnrichmentService:
             raise ContributionError(
                 "expected_version must be a full admitted Git commit", code="invalid_base"
             )
-        if not 1 <= len(page_ids) <= LIMITS["pages"] or len(set(page_ids)) != len(page_ids):
+        if not page_ids or len(set(page_ids)) != len(page_ids):
+            raise ContributionError(
+                "select at least one page and no duplicates", code="batch_too_large"
+            )
+        if self.budget_enabled and len(page_ids) > LIMITS["pages"]:
             raise ContributionError(
                 "select 1 to 20 distinct pages; narrow or split the enrichment batch",
                 code="batch_too_large",
@@ -245,7 +257,7 @@ class EnrichmentService:
                         "published_version": expected_version,
                     }
                 )
-        if selected_characters > LIMITS["characters"]:
+        if self.budget_enabled and selected_characters > LIMITS["characters"]:
             raise ContributionError(
                 f"the disclosed selection has {selected_characters} characters, above the "
                 "200,000-character bound; narrow or split the batch instead of truncating it",
@@ -260,7 +272,7 @@ class EnrichmentService:
             "selected_page_ids": page_ids,
             "selected_characters": selected_characters,
             "selected_sources": sources,
-            "limits": LIMITS,
+            **({"limits": LIMITS} if self.budget_enabled else {}),
             "external_lookup": {"enabled": False},
             "published": False,
         }

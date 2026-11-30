@@ -652,9 +652,20 @@ _DEFAULT_ROOTS = {
     "pi": ".pi/agent/sessions",
 }
 
-#: Discovery is bounded: at most this many session files are inspected per
-#: call so a huge history cannot make discovery unbounded.
+#: Former discovery ceiling. Applies only when the trusted local setting
+#: ``LUMIO_CAPTURE_DISCOVERY_BUDGET_ENABLED`` is on (ADR-0030, K6); by default
+#: discovery inspects every session file under the root.
 MAX_DISCOVERY_FILES = 5000
+
+
+def _discovery_budget_enabled() -> bool:
+    from lumio_wiki.env_loader import (
+        CAPTURE_DISCOVERY_BUDGET_ENABLED_ENV_VAR,
+        load_project_config,
+    )
+
+    value = load_project_config().get(CAPTURE_DISCOVERY_BUDGET_ENABLED_ENV_VAR, "")
+    return value.strip().lower() in {"1", "true", "yes", "on"}
 
 
 class ClientSession(msgspec.Struct, frozen=True):
@@ -691,21 +702,37 @@ def _session_id(client: str, path: Path) -> str:
     return digest[:16]
 
 
-def _jsonl_headers(path: Path, limit: int) -> list[dict]:
-    """Parse at most ``limit`` JSONL lines of ``path``; skip bad lines."""
+def _first_header(
+    path: Path, limit: int, marker: str, match: Callable[[dict], bool]
+) -> dict | None:
+    """Return the first header of ``path`` among its leading ``limit`` records.
+
+    Pre-header rule: a line is only a header candidate when it contains the
+    header's type ``marker`` as raw text; every other line is skipped
+    undecoded, so message payloads are never deserialized. Blank lines and
+    candidates that fail to decode do not count toward ``limit`` (only lines
+    starting with ``{`` do). Stop rule: return at the first matching header,
+    or ``None`` once ``limit`` records are seen or the file ends.
+    """
     try:
         with path.open("r", encoding="utf-8", errors="replace") as handle:
-            headers: list[dict] = []
-            for _line in handle:
-                if len(headers) >= limit:
+            seen = 0
+            for line in handle:
+                if seen >= limit:
                     break
-                try:
-                    decoded = json.loads(_line)
-                except ValueError:
+                if not line.lstrip().startswith("{"):
                     continue
-                if isinstance(decoded, dict):
-                    headers.append(decoded)
-            return headers
+                seen += 1
+                if marker not in line:
+                    continue
+                try:
+                    decoded = json.loads(line)
+                except ValueError:
+                    seen -= 1
+                    continue
+                if isinstance(decoded, dict) and match(decoded):
+                    return decoded
+            return None
     except OSError as exc:
         raise CaptureError(f"client session file not readable: {path.name}") from exc
 
@@ -745,21 +772,13 @@ def _discovered(
 def _read_session_info(client: str, path: Path) -> ClientSession | None:
     """Read one session file's header metadata; None when unusable."""
     if client == "pi":
-        header = next(
-            (
-                line
-                for line in _jsonl_headers(path, 4)
-                if line.get("type") == "session" and line.get("id")
-            ),
-            None,
+        header = _first_header(
+            path, 4, '"session"', lambda r: r.get("type") == "session" and bool(r.get("id"))
         )
         if header is None:
             return None
     else:  # codex
-        meta = next(
-            (line for line in _jsonl_headers(path, 8) if line.get("type") == "session_meta"),
-            None,
-        )
+        meta = _first_header(path, 8, '"session_meta"', lambda r: r.get("type") == "session_meta")
         payload = meta.get("payload") if isinstance(meta, dict) else None
         if not isinstance(payload, dict) or not payload.get("id"):
             return None
@@ -798,9 +817,10 @@ def discover_sessions(
     ``root`` overrides the client's default history directory (defaults:
     Codex ``~/.codex/sessions``, Pi ``~/.pi/agent/sessions``). Returns
     sessions sorted by filename (chronological for both clients), bounded by
-    ``limit`` (0 returns nothing) and ``MAX_DISCOVERY_FILES`` inspected
-    files. Filtering is by header metadata only — message content is never
-    read here.
+    ``limit`` (0 returns nothing); ``MAX_DISCOVERY_FILES`` inspected files
+    applies only when the trusted local setting
+    ``LUMIO_CAPTURE_DISCOVERY_BUDGET_ENABLED`` is on. Filtering is by header
+    metadata only — message content is never read here.
     """
     if client not in ADAPTER_CLIENTS:
         raise CaptureError(
@@ -810,7 +830,9 @@ def discover_sessions(
     root_path = Path(root) if root is not None else Path.home() / _DEFAULT_ROOTS[client]
     files = [
         path for path in sorted(root_path.rglob("*.jsonl"), key=lambda p: str(p)) if path.is_file()
-    ][:MAX_DISCOVERY_FILES]
+    ]
+    if _discovery_budget_enabled():
+        files = files[:MAX_DISCOVERY_FILES]
     return _discovered(client, root_path, files, project, since, limit)
 
 

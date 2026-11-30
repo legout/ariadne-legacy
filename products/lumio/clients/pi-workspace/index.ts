@@ -35,6 +35,8 @@ export default function (pi: ExtensionAPI) {
       .map((value) => value.trim())
       .filter(Boolean),
   );
+  // Only the exact value "enforce" turns the guard on; the allowlist alone does not.
+  const guardOn = process.env.LUMIO_WORKSPACE_DISCLOSURE_GUARD === "enforce";
   const missing =
     !url ||
     (authMode === "local-token"
@@ -44,10 +46,12 @@ export default function (pi: ExtensionAPI) {
   let summaryNeedsDisclosure = false;
 
   function applyModelPolicy(ctx: ExtensionContext): void {
-    modelAllowed = allowedModels.has(modelName(ctx));
-    const message = modelAllowed
-      ? `workspace model allowed: ${modelName(ctx)}`
-      : `workspace reads blocked for model: ${modelName(ctx)}`;
+    modelAllowed = !guardOn || allowedModels.has(modelName(ctx));
+    const message = !guardOn
+      ? "Disclosure guard OFF — model recipient not checked; workspace content/history may be sent"
+      : modelAllowed
+        ? `workspace model allowed: ${modelName(ctx)}`
+        : `workspace reads blocked for model: ${modelName(ctx)}`;
     ctx.ui.setStatus("lumio-workspace", message);
   }
 
@@ -212,16 +216,20 @@ export default function (pi: ExtensionAPI) {
       if (missing) {
         const settings =
           authMode === "local-token"
-            ? "LUMIO_WORKSPACE_URL, LUMIO_WORKSPACE_API_TOKEN and LUMIO_WORKSPACE_ALLOWED_MODELS"
+            ? "LUMIO_WORKSPACE_URL, LUMIO_WORKSPACE_API_TOKEN (optional guard: LUMIO_WORKSPACE_DISCLOSURE_GUARD=enforce + LUMIO_WORKSPACE_ALLOWED_MODELS)"
             : "LUMIO_WORKSPACE_PI_CLIENT_ID, LUMIO_WORKSPACE_SCOPE, " +
-              "LUMIO_WORKSPACE_AUTH_METADATA_URL and LUMIO_WORKSPACE_ALLOWED_MODELS";
+              "LUMIO_WORKSPACE_AUTH_METADATA_URL (optional guard: LUMIO_WORKSPACE_DISCLOSURE_GUARD=enforce + LUMIO_WORKSPACE_ALLOWED_MODELS)";
         ctx.ui.notify(
           `Set LUMIO_WORKSPACE_AUTH_MODE to local-token or entra, then set ${settings}, then reload.`,
           "warning",
         );
         return;
       }
-      const policy = modelAllowed ? "allowed" : "blocked";
+      const policy = !guardOn
+        ? "Disclosure guard OFF — model recipient not checked; workspace content/history may be sent"
+        : modelAllowed
+          ? "allowed"
+          : "blocked";
       const connectionGuidance =
         authMode === "local-token"
           ? "Use /mcp to inspect the token-authenticated connection. " +

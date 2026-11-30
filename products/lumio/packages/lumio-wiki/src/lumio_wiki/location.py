@@ -31,7 +31,6 @@ import msgspec
 from lumio_wiki.embeddings import DEFAULT_SEMANTIC_THRESHOLD, Embedder, RetrievalMode
 from lumio_wiki.knowledge_base import (
     DEFAULT_GRAPH_MAX_DEPTH,
-    DEFAULT_GRAPH_MAX_EDGES,
     DEFAULT_GRAPH_MAX_RESULTS,
     GRAPH_DIRECTION_OUTGOING,
     GRAPH_SCOPE_CANONICAL,
@@ -331,7 +330,7 @@ class KnowledgeBaseSnapshot(msgspec.Struct, frozen=True):
         candidate_titles: Iterable[str] | None = None,
         relationship_type: str | None = None,
         max_depth: int = 1,
-        max_edges: int = DEFAULT_GRAPH_MAX_EDGES,
+        max_edges: int | None = None,
         max_results: int = DEFAULT_GRAPH_MAX_RESULTS,
     ) -> list[str]:
         return self.knowledge_base.related_pages(
@@ -354,7 +353,7 @@ class KnowledgeBaseSnapshot(msgspec.Struct, frozen=True):
         scope: str = GRAPH_SCOPE_CANONICAL,
         candidate_titles: Iterable[str] | None = None,
         max_depth: int = DEFAULT_GRAPH_MAX_DEPTH,
-        max_edges: int = DEFAULT_GRAPH_MAX_EDGES,
+        max_edges: int | None = None,
     ) -> list[str] | None:
         return self.knowledge_base.shortest_path(
             source_title,

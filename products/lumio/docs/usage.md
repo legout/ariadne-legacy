@@ -186,6 +186,7 @@ lumio-wiki page [<kb>] "<title>" [--raw|--json] # lossless or bounded page read
 lumio-wiki related <kb> "<title>"            # list pages related to a title
               [--scope canonical|discovery] [--direction outgoing|incoming|both]
               [--depth N] [--max-edges N] [--max-results N] [--trace]
+# `related`/`paths` apply no automatic edge cutoff by default. Trusted local setting `LUMIO_RETRIEVAL_GRAPH_BUDGET_ENABLED=true` (env or project .env, never a command argument) caps every graph traversal at 1,000 edges (a larger `--max-edges` is lowered to it). `related` returns 50 titles unless `--max-results` says otherwise.
 lumio-wiki paths <kb> "<src>" "<dst>"        # shortest typed path between two titles
               [--scope canonical|discovery] [--max-depth N] [--trace]
 lumio-wiki entity <kb> "<name>"              # resolve a stable Entity from an exact ID, title, or alias
@@ -200,6 +201,7 @@ lumio-wiki ingest-research <kb> <report.md> --manifest <manifest.yaml> --source-
 lumio-wiki capture session <kb> --compiled-page <page.md> --manifest <capture.yaml> --source-id <id> [--transcript <path>] [--yes]  # explicit, preview-first session capture (issue #179)
 lumio-wiki capture sessions --client codex|pi [--project PATH] [--since ISO] [--limit N]  # read-only past-session discovery
 lumio-wiki capture export --client codex|pi --session-id <id> --output <empty-dir>          # read-only transcript + manifest export
+# `capture sessions` inspects every history file by default. Trusted local setting `LUMIO_CAPTURE_DISCOVERY_BUDGET_ENABLED=true` (env or project .env, never a command argument) restores the former 5,000-file ceiling.
 lumio-wiki remove-page <kb> "<title>" [--reason <text>]       # stage an explicit Page Removal as worktree edits
 lumio-wiki merge-entity <kb> <retired-id> <survivor-id> [--reason <text>]  # reviewed Entity Merge: retarget Claims/links, record redirect
 lumio-wiki rename-page <kb> "<title>" --to "<new-title>" [--category <c>] [--alias ...]  # rename/recategorize/re-alias one page in the worktree
@@ -272,7 +274,7 @@ matched: title, alias, tag, body
 
 $ lumio-wiki related products/lumio/tests/fixtures/valid "Technology Stack" --scope discovery --trace
 Architecture
-# trace: scope=discovery direction=outgoing max_depth=1 max_edges=1000 max_results=50 returned=1
+# trace: scope=discovery direction=outgoing max_depth=1 max_edges=unbounded max_results=50 returned=1
 ```
 
 ### MCP server
@@ -297,7 +299,7 @@ The v1 tool surface (contract version 1):
 
 | Tool | Answers |
 |---|---|
-| `search` | title/path/passage rows for a query (lexical, `limit` default 20). |
+| `search` | title/path/passage rows for a query (lexical, `limit` default 20; an explicit `limit` is honoured without a service maximum, and omitted limits default to 20 for search and 5 for retrieve). |
 | `page` | one Compiled Page by Canonical Page Title or alias (`found: false` when absent). |
 | `related` | sorted related titles with the requested scope/direction and bounds. |
 | `paths` | shortest directed path between two titles (echoes scope/direction). |

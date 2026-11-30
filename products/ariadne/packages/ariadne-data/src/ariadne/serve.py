@@ -126,8 +126,10 @@ _QUERY_RECORDS_REQUEST_SCHEMA: dict = {
     "description": (
         "One bounded record request (spec 0014 §3): a requested top-N selection "
         "of records from one known catalog dataset — never SQL, never a metric. "
-        "Overflow policy: row/cell/byte/deadline guards refuse all-or-nothing "
-        "(spec 0014 §§4–5); narrow the request or selected fields to fit."
+        "Overflow policy: the deadline always, and the row/cell/byte guards "
+        "when the host enables query.output_budget_enabled, refuse "
+        "all-or-nothing (spec 0014 §§4–5); narrow the request or selected "
+        "fields to fit."
     ),
     "properties": {
         "dataset": {
@@ -393,7 +395,10 @@ def _typed_navigation_result(tool, result, project):
     helper, which assumes ``structured_output=False``. Oversized required
     content refuses whole; the returned isError ``CallToolResult`` passes
     through ``convert_result`` untouched."""
-    budget = query_results.load_host_query_limits(project)["mcp_response_bytes"]
+    limits = query_results.load_host_query_limits(project)
+    if not limits["output_budget_enabled"]:
+        return result
+    budget = limits["mcp_response_bytes"]
     size = _wire_bytes(tool.fn_metadata.convert_result(result))
     if size > budget:
         return _refusal(
@@ -411,7 +416,10 @@ def _refuse_unrepresentable_mcp_ceiling(project):
     mcp_response_bytes is a configuration error raised here, never answered
     with an over-budget refusal. The QueryRuntime registration seam performs
     the same check when a runtime exists; navigation constructs none."""
-    budget = query_results.load_host_query_limits(project)["mcp_response_bytes"]
+    limits = query_results.load_host_query_limits(project)
+    if not limits["output_budget_enabled"]:
+        return
+    budget = limits["mcp_response_bytes"]
     for form in query_results.refusal_forms():
         size = _refusal_envelope_bytes(form)
         if size > budget:
@@ -495,7 +503,11 @@ def build_app(facade: FacadeSource, *, project: str | Path = ".", toolset: str =
                 raise TypeError("facade must be a Git-project query factory or runtime")
             if runtime._measure is None:
                 runtime._measure = _mcp_result_bytes
-                for form in query_results.refusal_forms():
+                for form in (
+                    query_results.refusal_forms()
+                    if runtime._limits["output_budget_enabled"]
+                    else ()
+                ):
                     size = _refusal_envelope_bytes(form)
                     if size > runtime._limits["mcp_response_bytes"]:
                         raise ValueError(
@@ -511,9 +523,12 @@ def build_app(facade: FacadeSource, *, project: str | Path = ".", toolset: str =
             errors: the live runtime's host limits
             when reachable — even mid-construction failure — else the built-in."""
             try:
-                return _runtime()._limits["mcp_response_bytes"]
+                limits = _runtime()._limits
             except Exception:
                 return query_results.DEFAULT_QUERY_LIMITS["mcp_response_bytes"]
+            if limits["output_budget_enabled"]:
+                return limits["mcp_response_bytes"]
+            return query_results.DEFAULT_QUERY_LIMITS["mcp_response_bytes"]
 
         # --- the five query/ad-hoc tools (unchanged) ---
 
@@ -763,9 +778,10 @@ def build_app(facade: FacadeSource, *, project: str | Path = ".", toolset: str =
                     NULLS LAST, remaining selected columns appended as the
                     disclosed deterministic tie order), optional limit (default 10,
                     positive integer, at most 1,000 and the host row ceiling).
-                    Overflow policy: row/cell/byte/deadline guards refuse the
-                    whole answer all-or-nothing rather than returning a partial
-                    prefix; narrow the request to fit.
+                    Overflow policy: the deadline always, and the row/cell/byte
+                    guards when the host enables query.output_budget_enabled,
+                    refuse the whole answer all-or-nothing rather than returning
+                    a partial prefix; narrow the request to fit.
             """
             try:
                 runtime = _runtime()
@@ -1035,9 +1051,12 @@ def build_app(facade: FacadeSource, *, project: str | Path = ".", toolset: str =
             from ariadne import preview as preview_module
 
             _refuse_unrepresentable_mcp_ceiling(authoring_api.project)
-            budget = query_results.load_host_query_limits(authoring_api.project)[
-                "mcp_response_bytes"
-            ]
+            limits = query_results.load_host_query_limits(authoring_api.project)
+            budget = (
+                limits["mcp_response_bytes"]
+                if limits["output_budget_enabled"]
+                else query_results.DEFAULT_QUERY_LIMITS["mcp_response_bytes"]
+            )
             try:
                 return preview_module.preview(
                     authoring_api.project,
@@ -1360,7 +1379,9 @@ def main(argv: list[str] | None = None) -> int:
         )
         # The MCP response measure belongs to the transport adapter, not core.
         if not _mcp_sdk_absent():
-            for form in query_results.refusal_forms():
+            for form in (
+                query_results.refusal_forms() if runtime._limits["output_budget_enabled"] else ()
+            ):
                 size = _refusal_envelope_bytes(form)
                 if size > runtime._limits["mcp_response_bytes"]:
                     raise ValueError(

@@ -118,7 +118,10 @@ def _make_pi(
 
 
 def test_pi_discovery_reads_header_and_skips_malformed(tmp_path: Path) -> None:
-    _make_pi(tmp_path)
+    path = _make_pi(tmp_path)
+    path.write_text(
+        "\n\n\n\n" + path.read_text(encoding="utf-8"), encoding="utf-8"
+    )  # blanks skipped
     sessions = discover_sessions("pi", root=tmp_path / "pi" / "agent" / "sessions")
     assert len(sessions) == 1
     assert sessions[0].client == "pi"
@@ -142,6 +145,34 @@ def test_discovery_filters_and_limit(tmp_path: Path) -> None:
     assert future == []
     past = discover_sessions("codex", root=root, since="2000-01-01T00:00:00Z")
     assert len(past) == 1
+
+
+def _three_pi_sessions(tmp_path: Path) -> Path:
+    for i in range(3):
+        _make_pi(
+            tmp_path,
+            session_id=f"1111111{i}-2222-4333-8444-555566667777",
+            filename_ts=f"2026-08-24T09-30-0{i}",
+        )
+    return tmp_path / "pi" / "agent" / "sessions"
+
+
+@pytest.mark.parametrize(
+    ("setting", "expected"),
+    [(None, 3), ("false", 3), ("true", 2)],
+)
+def test_discovery_budget_switch(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, setting: str | None, expected: int
+) -> None:
+    """K:capture.discovery — the former file ceiling applies only when switched on."""
+    root = _three_pi_sessions(tmp_path)
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr("lumio_wiki.capture.MAX_DISCOVERY_FILES", 2)
+    monkeypatch.delenv("LUMIO_CAPTURE_DISCOVERY_BUDGET_ENABLED", raising=False)
+    if setting is not None:
+        monkeypatch.setenv("LUMIO_CAPTURE_DISCOVERY_BUDGET_ENABLED", setting)
+    assert len(discover_sessions("pi", root=root)) == expected
+    assert len(discover_sessions("pi", root=root, limit=1)) == 1
 
 
 def test_project_filter_matches_cwd(tmp_path: Path) -> None:
@@ -379,20 +410,31 @@ def _run_cli(*cli_args: object) -> tuple[int, str]:
     return code, buffer.getvalue()
 
 
-def test_cli_sessions_json_and_export(tmp_path: Path) -> None:
-    _make_codex(tmp_path)
+def test_cli_sessions_json_and_export(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    codex = _make_codex(tmp_path)
+    # a non-header record before session_meta must be skipped undecoded
+    pre = json.dumps({"type": "event_msg", "payload": {"message": "early"}})
+    codex.write_text(pre + "\n" + codex.read_text(encoding="utf-8"), encoding="utf-8")
     _make_pi(tmp_path)
-    code, out = _run_cli(
-        "capture",
-        "sessions",
-        "--client",
-        "codex",
-        "--root",
-        tmp_path,
-        "--json",
-    )
+    decoded: list[str] = []
+    real_loads = json.loads
+    with monkeypatch.context() as patch:
+        patch.setattr(
+            "lumio_wiki.capture.json.loads", lambda line: decoded.append(line) or real_loads(line)
+        )
+        code, out = _run_cli(
+            "capture",
+            "sessions",
+            "--client",
+            "codex",
+            "--root",
+            tmp_path,
+            "--json",
+        )
     assert code == 0
-    payload = json.loads(out)
+    # discovery decodes header candidates only: not the Pi file, not message records
+    assert len(decoded) == 1 and "session_meta" in decoded[0]
+    payload = real_loads(out)
     assert [s["native_id"] for s in payload] == [CODEX_SESSION_ID]
     assert payload[0]["client"] == "codex"
     assert len(payload[0]["id"]) == 16  # stable adapter id, not the header id

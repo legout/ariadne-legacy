@@ -530,11 +530,15 @@ def _dispatch(args: argparse.Namespace, stdin: Any) -> int:
 
 
 def _effective_error_budget(args: argparse.Namespace | None) -> float:
+    """Failure containment is mode-independent: default when off, configured when on."""
     try:
         root = args.project if args is not None and getattr(args, "project", None) else Path.cwd()
-        return query_results.load_host_query_limits(root)["response_bytes"]
+        limits = query_results.load_host_query_limits(root)
     except Exception:
         return query_results.DEFAULT_QUERY_LIMITS["response_bytes"]
+    if limits["output_budget_enabled"]:
+        return limits["response_bytes"]
+    return query_results.DEFAULT_QUERY_LIMITS["response_bytes"]
 
 
 def main(argv: list[str] | None = None, stdin: Any = None) -> int:

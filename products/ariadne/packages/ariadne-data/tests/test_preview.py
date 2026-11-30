@@ -688,7 +688,7 @@ def test_a_malformed_cli_filter_is_refused_as_filter_invalid(served, capsys, bad
 def _set_mcp_cap(served, cap):
     registry = served / "ariadne.yaml"
     doc = yaml.safe_load(registry.read_text(encoding="utf-8"))
-    doc["query"] = {"mcp_response_bytes": cap}
+    doc["query"] = {"output_budget_enabled": True, "mcp_response_bytes": cap}
     registry.write_text(yaml.safe_dump(doc, sort_keys=False), encoding="utf-8")
 
 

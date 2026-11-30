@@ -99,6 +99,16 @@ SUBMISSION_MODE_ENV_VAR: Final[str] = "LUMIO_SUBMISSION_MODE"
 GIT_REMOTE_ENV_VAR: Final[str] = "LUMIO_GIT_REMOTE"
 GIT_TARGET_BRANCH_ENV_VAR: Final[str] = "LUMIO_GIT_TARGET_BRANCH"
 
+#: Trusted-local switch (ADR-0030, K:capture.discovery): a truthy value
+#: (``1``/``true``/``yes``/``on``) restores the 5,000-file history discovery
+#: budget. Absent or false leaves discovery uncapped.
+CAPTURE_DISCOVERY_BUDGET_ENABLED_ENV_VAR: Final[str] = "LUMIO_CAPTURE_DISCOVERY_BUDGET_ENABLED"
+
+#: Trusted-local switch (ADR-0030, K:retrieval.graph): a truthy value restores
+#: the omitted-argument 1,000-edge / 50-title graph traversal cutoffs. Absent
+#: or false leaves them off; explicit ``--max-*`` values always apply.
+RETRIEVAL_GRAPH_BUDGET_ENABLED_ENV_VAR: Final[str] = "LUMIO_RETRIEVAL_GRAPH_BUDGET_ENABLED"
+
 #: The explicit Lumio configuration allowlist (issue #161, ADR-0019).
 #: ``.env`` discovery loads ONLY these keys; arbitrary project keys never
 #: enter ``os.environ``. Credential keys are deliberately absent: setup never
@@ -120,6 +130,8 @@ ENV_ALLOWLIST: Final[frozenset[str]] = frozenset(
         S3_REGION_ENV_VAR,
         S3_ENDPOINT_ENV_VAR,
         READER_BASE_URL_ENV_VAR,
+        CAPTURE_DISCOVERY_BUDGET_ENABLED_ENV_VAR,
+        RETRIEVAL_GRAPH_BUDGET_ENABLED_ENV_VAR,
     }
 )
 

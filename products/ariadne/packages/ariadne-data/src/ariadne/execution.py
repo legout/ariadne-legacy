@@ -254,8 +254,13 @@ class DuckDBExecution:
         ]
         if unsupported:
             raise type_unsupported_refusal(unsupported)
-        guarded = output_guard(
-            sql, columns, types, cell_bytes=limits["cell_bytes"], max_rows=limits["max_rows"]
+        enforce = limits["output_budget_enabled"]  # ADR-0030 A:query.output
+        guarded = (
+            output_guard(
+                sql, columns, types, cell_bytes=limits["cell_bytes"], max_rows=limits["max_rows"]
+            )
+            if enforce
+            else sql
         )
         # the guarded SELECT's positional layout, derived from the SAME
         # classification the guard used: one value slot per logical column,
@@ -263,21 +268,22 @@ class DuckDBExecution:
         layout: list[tuple[str, int]] = []
         for index, type_name in enumerate(types):
             layout.append(("value", index))
-            if classify_output_type(type_name) == "variable":
+            if enforce and classify_output_type(type_name) == "variable":
                 layout.append(("flag", index))
         raw: list[tuple] = []
         with budget.guard(self.con):
             # nosemgrep — the compiler-built output guard over compile-step
             # output only: render()/planner SQL, never caller text.
             self.con.execute(guarded)
-            remaining = limits["max_rows"] + 1
-            while remaining > 0:
-                batch = self.con.fetchmany(min(remaining, 256))
+            remaining = limits["max_rows"] + 1 if enforce else None
+            while remaining is None or remaining > 0:
+                batch = self.con.fetchmany(256 if remaining is None else min(remaining, 256))
                 if not batch:
                     break
                 raw.extend(batch)
-                remaining -= len(batch)
-        row_overflow = len(raw) > limits["max_rows"]
+                if remaining is not None:
+                    remaining -= len(batch)
+        row_overflow = enforce and len(raw) > limits["max_rows"]
         if row_overflow:
             raw = raw[: limits["max_rows"] + 1]  # the indicator row: stop counting here
         rows: list[dict] = []
@@ -291,7 +297,7 @@ class DuckDBExecution:
                     continue
                 entry[columns[index]] = encode_scalar(value)
             rows.append(entry)
-        if not row_overflow:  # exact serialized-cell check on the bounded values
+        if enforce and not row_overflow:  # exact serialized-cell check on the bounded values
             for entry in rows:
                 for name, value in entry.items():
                     if cell_json_bytes(value) > limits["cell_bytes"]:

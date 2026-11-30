@@ -167,8 +167,8 @@ and Reader retrieval; only safe IDs/digests belong in it.
 
 After a document is admitted, an explicit user request may ask for a small,
 source-supported semantic enrichment. Start with relevant existing identities
-and ontology, select at most 20 pages and 200,000 characters, and propose at
-most 40 Claims. Reuse exact established Entity and Source Version IDs; preserve
+and ontology, keep the selection small (a Workspace with the enrichment budget switch on
+refuses more than 20 pages, 200,000 characters or 40 proposed Claims). Reuse exact established Entity and Source Version IDs; preserve
 attribution and distinguish a proposal from an adopted Policy. A mere mention
 is not a relationship, and valid Evidence coordinates are not semantic proof.
 
