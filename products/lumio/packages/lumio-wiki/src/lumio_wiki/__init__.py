@@ -287,6 +287,7 @@ from lumio_wiki.records import (
     PUBLISHED_CLAIM_STATUSES,
     PredicateDefinition,
     RankedLinkCandidate,
+    QueryPlanResult,
     RegistryEntry,
     RetrievalResult,
     RetrievalTrace,
@@ -310,6 +311,7 @@ from lumio_wiki.location import (
     published_pointer_path,
     published_version_path,
 )
+from lumio_wiki.query_planning import QueryPlanner
 from lumio_wiki.s3_location import (
     DERIVED_DIR,
     S3_LOCATION_KIND,
@@ -861,6 +863,8 @@ __all__ = [
     "PublicationSourceImpact",
     "RollbackReview",
     "PublishedFilesystemLocation",
+    "QueryPlanner",
+    "QueryPlanResult",
     "ARIADNE_PROFILE_VERSION",
     "AriadneCandidateInspection",
     "AriadneContextError",

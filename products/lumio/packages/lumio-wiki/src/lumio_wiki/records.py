@@ -548,6 +548,18 @@ class RetrievalResult(msgspec.Struct, frozen=True):
     trace: RetrievalTrace
 
 
+class QueryPlanResult(msgspec.Struct, frozen=True):
+    """One Query Planner step: the Query Plan, its Evidence and explicit outcome.
+
+    ``plan`` is a retrieval strategy record, not Evidence (spec 0012 §5.2).
+    """
+
+    plan: dict[str, object]
+    evidence: list[RetrievalResult]
+    outcome: str
+    reason: str | None = None
+
+
 class PageSearchResult(msgspec.Struct, frozen=True):
     """A deterministic, page-oriented lexical search result."""
 
