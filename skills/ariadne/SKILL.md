@@ -125,7 +125,8 @@ read-only gates.
    VARCHAR time column sorts as time ONLY through the declared `timestamp`
    interpretation; `order` is required (every key NULLS LAST, the remaining
    selected columns break ties deterministically); `limit` defaults to 10 and
-   is capped at 1,000 and the host row ceiling. The answer returns the rows,
+   is capped at 1,000 and the host row ceiling only when the operator enables
+   `query.top_n_budget_enabled` (off by default). The answer returns the rows,
    the compiled `sql` vs `executed_sql`, the plan and truthful provenance
    (the actual route and artifact identity, else unversioned/as-of data) —
    always `governed: false`, even on an admitted managed source, and it NEVER

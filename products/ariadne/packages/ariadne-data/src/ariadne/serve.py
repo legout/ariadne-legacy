@@ -243,11 +243,11 @@ _QUERY_RECORDS_REQUEST_SCHEMA: dict = {
         "limit": {
             "type": "integer",
             "minimum": 1,
-            "maximum": 1000,
             "default": 10,
             "description": (
-                "The requested top-N; at most the effective host row ceiling. "
-                "Booleans are not integers."
+                "The requested top-N. A host row ceiling (at most 1,000) "
+                "applies only when the operator enables "
+                "query.top_n_budget_enabled. Booleans are not integers."
             ),
         },
     },
@@ -782,7 +782,8 @@ def build_app(facade: FacadeSource, *, project: str | Path = ".", toolset: str =
                     order (nonempty known columns, asc/desc default asc, every key
                     NULLS LAST, remaining selected columns appended as the
                     disclosed deterministic tie order), optional limit (default 10,
-                    positive integer, at most 1,000 and the host row ceiling).
+                    positive integer; capped at 1,000 and the host row ceiling
+                    only when the operator enables query.top_n_budget_enabled).
                     Overflow policy: the deadline (query.deadline_budget_enabled) and
                     the row/cell/byte guards (query.output_budget_enabled), each
                     only when the host enables it, refuse the whole answer
