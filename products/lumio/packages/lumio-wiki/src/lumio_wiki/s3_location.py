@@ -84,7 +84,7 @@ LANCE_DERIVED_DIR = f"{DERIVED_DIR}/lance"
 # A single resolved version is cached by default; the cap keeps the resident
 # byte footprint bounded. The cache is process-local and never touches disk.
 DEFAULT_MAX_CACHED_VERSIONS = 1
-DEFAULT_MAX_CACHE_BYTES = 256 * 1024 * 1024  # 256 MiB
+DEFAULT_MAX_CACHE_BYTES = 2560 * 1024 * 1024  # 2,560 MiB
 
 __all__ = [
     "CURRENT_POINTER_OBJECT",
