@@ -231,7 +231,7 @@ The extension checks the exact provider/model before every workspace MCP call an
 
 ## 7. Contribute documents and recover after restart
 
-Use `/workspace-upload <source-id> <path> [retry=<key>]` for exact original bytes up to 25 MiB. Supported document inputs are UTF-8 `.txt`, `.md`, and `.markdown`, plus `.pdf` and `.docx`. Other formats, including legacy Word, are refused unless a separately approved task adds them. Upload retention is not extraction, review, admission, or publication.
+Use `/workspace-upload <source-id> <path> [retry=<key>]` for exact original bytes, streamed from disk; the Workspace server alone refuses originals over 25 MiB (`source_too_large`) and the client shows that refusal unchanged. Supported document inputs are UTF-8 `.txt`, `.md`, and `.markdown`, plus `.pdf` and `.docx`. Other formats, including legacy Word, are refused unless a separately approved task adds them. Upload retention is not extraction, review, admission, or publication.
 
 From the **first upload attempt**, explicitly choose and retain `retry=<stable-key>` when interruption recovery matters, together with the exact bytes, source ID, and filename. If the option is omitted, the command generates an arbitrary key for that invocation; the immediate upload still works, but a key lost with an interrupted client cannot be reconstructed. A successful upload returns an **`upload_id`**, not a `task_id`.
 

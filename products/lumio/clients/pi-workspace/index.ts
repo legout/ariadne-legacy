@@ -1,10 +1,8 @@
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { randomUUID } from "node:crypto";
-import { readFile, stat } from "node:fs/promises";
+import { stat } from "node:fs/promises";
 import { basename, resolve } from "node:path";
 import { uploadExactBytes } from "./upload.ts";
-
-const MAX_SOURCE_BYTES = 25 * 1024 * 1024;
 
 const SERVER = "lumio-workspace";
 const DISCLOSURE_ENTRY = "lumio-workspace-disclosure";
@@ -170,18 +168,17 @@ export default function (pi: ExtensionAPI) {
       const path = resolve(ctx.cwd, fileArgument.replace(/^@/, ""));
       try {
         const fileStat = await stat(path);
-        if (!fileStat.isFile() || fileStat.size === 0 || fileStat.size > MAX_SOURCE_BYTES) {
-          ctx.ui.notify("Select a nonempty regular file no larger than 25 MiB.", "warning");
+        if (!fileStat.isFile() || fileStat.size === 0) {
+          ctx.ui.notify("Select a nonempty regular file.", "warning");
           return;
         }
-        const bytes = await readFile(path);
         const receipt = await uploadExactBytes({
           baseUrl: url,
           token: process.env.LUMIO_WORKSPACE_API_TOKEN ?? "",
           sourceId,
           filename: basename(path),
           retryKey,
-          bytes,
+          path,
         });
         ctx.ui.notify(
           `Uploaded ${receipt.filename}: ${receipt.size} bytes, SHA-256 ${receipt.sha256}.`,
