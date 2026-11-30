@@ -100,7 +100,9 @@ from lumio_wiki.env_loader import (
 )
 from lumio_wiki.knowledge_base import (
     DEFAULT_GRAPH_MAX_DEPTH,
+    DEFAULT_GRAPH_MAX_RESULTS,
     NAV_INDEX_BASENAME,
+    _graph_limit,
     due_review_pages,
     fingerprint_sources,
 )
@@ -3391,7 +3393,7 @@ def _cmd_related(args: argparse.Namespace) -> int:
                 direction=args.direction,
                 outcome_fields=[
                     f"max_depth={args.depth}",
-                    f"max_edges={_trace_limit(args.max_edges)}",
+                    f"max_edges={_trace_limit(_graph_limit(args.max_edges))}",
                     f"max_results={_trace_limit(args.max_results)}",
                     f"returned={len(titles)}",
                 ],
@@ -3423,7 +3425,7 @@ def _cmd_paths(args: argparse.Namespace) -> int:
                 direction=args.direction,
                 outcome_fields=[
                     f"max_depth={args.max_depth}",
-                    f"max_edges={_trace_limit(args.max_edges)}",
+                    f"max_edges={_trace_limit(_graph_limit(args.max_edges))}",
                     f"found={'true' if found else 'false'}",
                     f"hops={hops}",
                 ],
@@ -8510,9 +8512,8 @@ def build_parser() -> argparse.ArgumentParser:
     related_parser.add_argument(
         "--max-results",
         type=int,
-        default=None,
-        help="Max titles returned (default: unbounded; 50 when "
-        "LUMIO_RETRIEVAL_GRAPH_BUDGET_ENABLED is on).",
+        default=DEFAULT_GRAPH_MAX_RESULTS,
+        help=f"Max titles returned (default: {DEFAULT_GRAPH_MAX_RESULTS}).",
     )
     related_parser.add_argument(
         "--trace",

@@ -186,12 +186,14 @@ def _graph_budget_enabled() -> bool:
     return value.strip().lower() in {"1", "true", "yes", "on"}
 
 
-def _graph_limit(value: int | None, default: int, enabled: bool) -> int | None:
-    """Resolve a graph ceiling: explicit values always apply; an omitted one
-    keeps its documented default only while the budget switch is on (ADR-0030, K2)."""
-    if value is not None:
+def _graph_limit(value: int | None, enabled: bool | None = None) -> int | None:
+    """Effective edge ceiling: off honours the request (None = unbounded); on
+    caps it at 1,000, so a caller can narrow but not raise it (ADR-0030, K2)."""
+    if enabled is None:
+        enabled = _graph_budget_enabled()
+    if not enabled:
         return value
-    return default if enabled else None
+    return DEFAULT_GRAPH_MAX_EDGES if value is None else min(value, DEFAULT_GRAPH_MAX_EDGES)
 
 
 def _require_non_negative_limit(name: str, value: int | None) -> None:
@@ -819,7 +821,7 @@ class KnowledgeBase(msgspec.Struct, frozen=True, dict=True):
         relationship_type: str | None = None,
         max_depth: int = 1,
         max_edges: int | None = None,
-        max_results: int | None = None,
+        max_results: int = DEFAULT_GRAPH_MAX_RESULTS,
     ) -> list[str]:
         """Return the bounded, authorized Canonical Page Titles related to ``title``.
 
@@ -850,9 +852,9 @@ class KnowledgeBase(msgspec.Struct, frozen=True, dict=True):
         ``max_edges`` bounds the number of edges inspected/expanded and
         ``max_results`` bounds the returned title count; both truncate
         deterministically (results are sorted by Canonical Page Title).
-        An explicit value always applies; an omitted one defaults to 1,000
-        edges / 50 titles only when ``LUMIO_RETRIEVAL_GRAPH_BUDGET_ENABLED``
-        is on, otherwise it is unbounded (ADR-0030, K2).
+        ``max_results`` defaults to 50. An omitted ``max_edges`` is unbounded
+        unless ``LUMIO_RETRIEVAL_GRAPH_BUDGET_ENABLED`` is on, which caps every
+        request at 1,000 edges (ADR-0030, K2).
         ``max_depth``, ``max_edges``, and ``max_results`` must all be
         non-negative. When the resolved page is not in the authorized
         candidate set the result is empty.
@@ -860,11 +862,10 @@ class KnowledgeBase(msgspec.Struct, frozen=True, dict=True):
         _require_graph_scope(scope)
         _require_graph_direction(direction)
         enabled = _graph_budget_enabled()
-        max_edges = _graph_limit(max_edges, DEFAULT_GRAPH_MAX_EDGES, enabled)
-        max_results = _graph_limit(max_results, DEFAULT_GRAPH_MAX_RESULTS, enabled)
         _require_non_negative_limit("max_depth", max_depth)
         _require_non_negative_limit("max_edges", max_edges)
         _require_non_negative_limit("max_results", max_results)
+        max_edges = _graph_limit(max_edges, enabled)
         candidate = self._graph_candidate(candidate_titles)
         seeds = self._authorized_seed_keys(title, candidate)
         if not seeds:
@@ -905,8 +906,7 @@ class KnowledgeBase(msgspec.Struct, frozen=True, dict=True):
 
         # Deterministic truncation: sort all discovered titles, then cap.
         # max_results is validated non-negative above, so the slice always binds.
-        titles = sorted(title_of.get(k, k) for k in found)
-        return titles if max_results is None else titles[:max_results]
+        return sorted(title_of.get(k, k) for k in found)[:max_results]
 
     def shortest_path(
         self,
@@ -940,9 +940,9 @@ class KnowledgeBase(msgspec.Struct, frozen=True, dict=True):
         """
         _require_graph_scope(scope)
         _require_graph_direction(direction)
-        max_edges = _graph_limit(max_edges, DEFAULT_GRAPH_MAX_EDGES, _graph_budget_enabled())
         _require_non_negative_limit("max_depth", max_depth)
         _require_non_negative_limit("max_edges", max_edges)
+        max_edges = _graph_limit(max_edges)
         candidate = self._graph_candidate(candidate_titles)
         if source_title == target_title:
             resolved = self._authorized_seed_keys(source_title, candidate)

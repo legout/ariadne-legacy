@@ -33,6 +33,7 @@ from typing import Any, Literal
 
 from lumio_wiki.knowledge_base import (
     DEFAULT_GRAPH_MAX_DEPTH,
+    DEFAULT_GRAPH_MAX_RESULTS,
     NAV_INDEX_BASENAME,
     KnowledgeBaseError,
     _health_report,
@@ -135,7 +136,7 @@ def related_rows(
     scope: str = "canonical",
     direction: str = "outgoing",
     max_edges: int | None = None,
-    max_results: int | None = None,
+    max_results: int = DEFAULT_GRAPH_MAX_RESULTS,
 ) -> dict[str, Any]:
     """Answer the v1 ``related`` contract: sorted title rows plus the echo.
 
@@ -363,7 +364,7 @@ def build_server(location: KnowledgeBaseLocation) -> Any:
         scope: GraphScope = "canonical",
         direction: GraphDirection = "outgoing",
         max_edges: int | None = None,
-        max_results: int | None = None,
+        max_results: int = DEFAULT_GRAPH_MAX_RESULTS,
     ) -> dict[str, Any]:
         """List pages related to a title; sorted rows with scope/direction."""
         return related_rows(

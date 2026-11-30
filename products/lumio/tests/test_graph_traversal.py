@@ -496,7 +496,8 @@ def test_graph_budget_off_finds_target_beyond_former_edge_cutoff(graph_switch, s
     kb = _kb(_beyond_cutoff_pages())
     assert kb.shortest_path("Source", "Target") == ["Source", "Leaf0000", "Target"]
     related = kb.related_pages("Source", max_depth=2)
-    assert len(related) == 1101 and "Target" in related
+    assert related == sorted(related) and len(related) == 50
+    assert len(kb.related_pages("Source", max_depth=2, max_results=1101)) == 1101
 
 
 def test_graph_budget_on_restores_former_limits(graph_switch):
@@ -505,6 +506,8 @@ def test_graph_budget_on_restores_former_limits(graph_switch):
     assert kb.shortest_path("Source", "Target") is None
     related = kb.related_pages("Source", max_depth=2)
     assert len(related) == 50 and "Target" not in related
+    # A caller may narrow but not raise the enabled edge ceiling.
+    assert kb.shortest_path("Source", "Target", max_edges=2000) is None
 
 
 def test_graph_budget_explicit_limits_apply_in_both_modes(graph_switch):
