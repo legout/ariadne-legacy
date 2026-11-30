@@ -133,8 +133,9 @@ read-only gates.
    the REQUESTED TOP-N, not the whole matching population —
    `result.has_more_matching` says whether more rows match beyond it. Row/cell/byte
    overflow refusal applies only when the operator enabled
-   `query.output_budget_enabled` (default off: results return complete; the
-   deadline always applies). When enforced it
+   `query.output_budget_enabled`, and the execution deadline only when they
+   enabled `query.deadline_budget_enabled` (both default off: results return
+   complete, no clock). When enforced it
    refuses ALL-OR-NOTHING with a stable code (`result_row_limit`,
    `result_cell_limit`, `result_byte_limit`, `execution_deadline`,
    `timestamp_interpretation`) and no rows: narrow the request or selected

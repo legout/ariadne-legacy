@@ -343,6 +343,14 @@ def test_query_records_contract(case, served, tmp_path):
         # plain-root route is retired; no Git snapshot identity exists here)
         assert result["provenance"]["route"] == "internal-synthetic-session"
         assert result["provenance"]["admission"] is None
+        # no limit group is enabled by default: the plan claims none (spec 0014 §6)
+        assert result["plan"]["guards"].startswith("no execution deadline or row/cell/byte guard")
+        on = asyncio.run(
+            make_runtime(served, deadline_budget_enabled=True).query_records(
+                {**_RECORDS_REQUEST, "limit": 2}
+            )
+        )
+        assert on["plan"]["guards"].startswith("the execution deadline bounds the executed")
         assert "unversioned" in result["provenance"]["disclosure"]
         assert "LIMIT 2" in result["sql"]  # the logical top-N selection
         assert result["executed_sql"] != result["sql"]

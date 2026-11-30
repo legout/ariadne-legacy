@@ -117,6 +117,31 @@ class DeadlineBudget:
             raise DeadlineExhausted(DEADLINE_MESSAGE.format(budget=self.seconds))
 
 
+class NoDeadline:
+    """ADR-0030 A:query.deadline off: no clock, no watchdog thread, never
+    expires. Same surface as :class:`DeadlineBudget` so callers need no branch."""
+
+    seconds: float = 0.0  # never read: expired() is always False, no limit is implied
+
+    def remaining(self) -> None:  # None = no limit; setup then runs unwatched
+        return None
+
+    def expired(self) -> bool:
+        return False
+
+    @contextmanager
+    def guard(self, con):
+        yield
+
+
+def query_deadline(limits: dict) -> DeadlineBudget | NoDeadline:
+    """The Query SQL clock for one request: a real budget only when the
+    operator enabled ``query.deadline_budget_enabled``."""
+    if limits["deadline_budget_enabled"]:
+        return DeadlineBudget(limits["execution_seconds"])
+    return NoDeadline()
+
+
 def assert_single_statement(sql: str) -> None:
     """Spec §6 no-unvalidated-execution invariant: the executor receives exactly
     one statement. Uses duckdb's own parser (extract_statements), so semicolons
@@ -225,7 +250,9 @@ class DuckDBExecution:
         rows = [dict(zip(columns, row)) for row in relation.fetchall()]
         return columns, rows
 
-    def fetch_bounded(self, sql: str, limits: dict, budget: DeadlineBudget) -> BoundedCollection:
+    def fetch_bounded(
+        self, sql: str, limits: dict, budget: DeadlineBudget | NoDeadline
+    ) -> BoundedCollection:
         """Bounded collection of one compiled query's result (spec 0014 §4,
         issue #56/S1): sql is the compile step's output and nothing else
         (spec §6). The output types are inspected and nested/complex types

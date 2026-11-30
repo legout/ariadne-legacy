@@ -84,7 +84,9 @@ from ariadne.discovery import MISSING_CATALOG, _DiscoverySession
 from ariadne.execution import (  # pyright: ignore[reportMissingImports] — drift
     DeadlineBudget,
     DuckDBExecution,
+    NoDeadline,
     assert_single_statement,
+    query_deadline,
 )
 
 # The grain guard lives in ariadne.grain (shared with the validate audit — mvp-5
@@ -156,7 +158,7 @@ class _QueryRuntimeSession(_DiscoverySession):
         project_root: str | Path | None = None,
         query_limits: dict | None = None,
         response_measure=None,
-        deadline_budget: DeadlineBudget | None = None,
+        deadline_budget: DeadlineBudget | NoDeadline | None = None,
         skipped_sources: dict[str, str] | None = None,
     ):
         """The public ``QueryRuntime.open_project`` factory supplies the
@@ -212,9 +214,7 @@ class _QueryRuntimeSession(_DiscoverySession):
         self._request_budget = deadline_budget
         self._execution = DuckDBExecution(
             source_registry,
-            budget=deadline_budget
-            if deadline_budget is not None
-            else DeadlineBudget(self._limits["execution_seconds"]),
+            budget=deadline_budget if deadline_budget is not None else query_deadline(self._limits),
         )
         # The connection/catalog aliases preserve the historical runtime surface
         # (consumers close via con; list_datasets reads the catalog).
@@ -334,7 +334,7 @@ class _QueryRuntimeSession(_DiscoverySession):
             }
         return cache
 
-    def _claim_operation_budget(self) -> DeadlineBudget:
+    def _claim_operation_budget(self) -> DeadlineBudget | NoDeadline:
         """One remaining-seconds budget per operation (spec 0014 §6, fix pass
         1 finding 1): a runtime constructed INSIDE a request (CLI invocation /
         lazy MCP factory) draws its FIRST operation from the very budget that
@@ -344,7 +344,7 @@ class _QueryRuntimeSession(_DiscoverySession):
         if self._request_budget is not None:
             budget, self._request_budget = self._request_budget, None
             return budget
-        return DeadlineBudget(self._limits["execution_seconds"])
+        return query_deadline(self._limits)
 
     def _discard_request_budget(self) -> None:
         """Request-budget hygiene. Invariant: a
@@ -373,7 +373,7 @@ class _QueryRuntimeSession(_DiscoverySession):
             raise ValueError(self._skipped[min(names)])
 
     @contextmanager
-    def _phase(self, budget: DeadlineBudget):
+    def _phase(self, budget: DeadlineBudget | NoDeadline):
         """One guarded operation phase: the shared budget arms
         the owned connection's interrupt for bind, live audits and bounded
         collection, and a budget spent at the phase boundary — including an
@@ -390,7 +390,7 @@ class _QueryRuntimeSession(_DiscoverySession):
                 raise query_results.deadline_refusal(budget.seconds) from exc
             raise
 
-    def _collect(self, sql: str, budget: DeadlineBudget):
+    def _collect(self, sql: str, budget: DeadlineBudget | NoDeadline):
         """Bounded collection of one compiled statement under the operation's
         budget: all-or-nothing on the overflow facts — a row
         or cell overflow is the structured refusal, with observed lower
@@ -1284,16 +1284,7 @@ class _QueryRuntimeSession(_DiscoverySession):
                     "in the same execution; no lookahead payload cells, no "
                     "second query, no COUNT"
                 ),
-                "guards": (
-                    "the execution deadline"
-                    + (
-                        " and the enabled row/cell/byte guards bound"
-                        if self._limits["output_budget_enabled"]
-                        else " bounds"
-                    )
-                    + " the executed statement (spec 0014 §4); the logical sql is "
-                    "provenance, executed_sql is what actually ran"
-                ),
+                "guards": self._guards_text(),
             },
             "governed": False,  # every Ad-hoc Record Query, even on admitted sources
             "provenance": self._record_provenance(),
@@ -1313,6 +1304,25 @@ class _QueryRuntimeSession(_DiscoverySession):
         if budget.expired():  # the last check before return
             raise query_results.deadline_refusal(budget.seconds)
         return result
+
+    def _guards_text(self) -> str:
+        """Name only the enabled limit groups (spec 0014 §6), per switch."""
+        on = [
+            name
+            for name, enabled in (
+                ("the execution deadline", self._limits["deadline_budget_enabled"]),
+                ("the row/cell/byte guards", self._limits["output_budget_enabled"]),
+            )
+            if enabled
+        ]
+        bound = (
+            " ".join(on[:1] + (["and " + on[1]] if len(on) > 1 else []))
+            + (" bound" if len(on) > 1 else " bounds")
+            + " the executed statement (spec 0014 §4); "
+            if on
+            else "no execution deadline or row/cell/byte guard is enabled; "
+        )
+        return bound + "the logical sql is provenance, executed_sql is what actually ran"
 
     def _record_provenance(self) -> dict:
         """The record answer's truthful provenance: the actual
@@ -1501,7 +1511,7 @@ class QueryRuntime:
         cls,
         project: str | Path,
         *,
-        deadline_budget: DeadlineBudget | None = None,
+        deadline_budget: DeadlineBudget | NoDeadline | None = None,
         discovery: _DiscoverySession | None = None,
         admission_record: dict | None = None,
     ) -> _QueryRuntimeSession:

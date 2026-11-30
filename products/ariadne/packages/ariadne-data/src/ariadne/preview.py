@@ -9,7 +9,7 @@ from pathlib import Path
 
 from ariadne import authoring, authoring_sources, draft, proposals, query_results
 from ariadne.discovery import _DiscoverySession
-from ariadne.execution import DeadlineBudget, DuckDBExecution, assert_single_statement
+from ariadne.execution import DuckDBExecution, assert_single_statement, query_deadline
 from ariadne.grain import check_grain_preserving
 from ariadne.planner import plan_query
 from ariadne.render import render
@@ -76,7 +76,7 @@ def preview(
 
         sql = compile_()
         authoring._authorize_statement(name, sql, approved)  # pre-bind, spec 0039
-        budget = DeadlineBudget(limits["execution_seconds"])
+        budget = query_deadline(limits)
         execution = DuckDBExecution(registry, budget=budget, locked=True)
         try:
             with budget.guard(execution.con):
