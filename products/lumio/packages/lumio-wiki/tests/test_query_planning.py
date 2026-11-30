@@ -541,3 +541,134 @@ def test_hit_leaves_request_open_until_host_assesses_delivered_evidence(
     args = ["query-plan", str(publication), "--state-dir", str(state), "--key", "assess"]
     assert main([*args, "--assess-sufficient", delivered]) == 0
     assert json.loads(capsys.readouterr().out)["outcome"] == "sufficient"
+
+
+# --- #313 delta recheck: one focused test per surviving finding. ---
+
+
+def _ctx_publication(tmp_path: Path) -> Path:
+    root = tmp_path / "ctx"
+    _publish(
+        root,
+        "v1",
+        {
+            "alpha.md": _page("Alpha", "alpha", "lighthouse. See [Beta](beta.md)."),
+            "beta.md": _page("Beta", "beta", "harbour"),
+        },
+    )
+    return root
+
+
+def test_enabled_budget_reserves_each_graph_call_and_checks_deadline_before_retrieval(
+    tmp_path, monkeypatch
+):
+    qp = importlib.import_module("lumio_wiki.query_planning")
+    root = tmp_path / "seeds"
+    _publish(
+        root,
+        "v1",
+        {f"p{i:02}.md": _page(f"Page {i:02}", f"p{i:02}", "beacon seed") for i in range(17)},
+    )
+    graph_calls, retrieve_calls = [], []
+    original_related = lw.KnowledgeBase.related_pages
+    original_retrieve = lw.KnowledgeBase.retrieve
+
+    def counted_related(kb, *args, **kwargs):
+        graph_calls.append(1)
+        return original_related(kb, *args, **kwargs)
+
+    def counted_retrieve(kb, *args, **kwargs):
+        retrieve_calls.append(1)
+        return original_retrieve(kb, *args, **kwargs)
+
+    monkeypatch.setattr(lw.KnowledgeBase, "related_pages", counted_related)
+    monkeypatch.setattr(lw.KnowledgeBase, "retrieve", counted_retrieve)
+    seeds = [f"Page {i:02}" for i in range(17)]
+    planner = _planner(root, tmp_path, enabled=True)
+    result = planner.start("seventeen", _input("local", seeds=seeds, depth=1))
+    # One operation covers loading + retrieval; each graph call needs its own.
+    assert result.outcome == "budget_exhausted"
+    assert len(graph_calls) == 15
+    assert planner.read("seventeen")["ledger"]["knowledge_operations"] == 16
+    assert not retrieve_calls
+    # A graph call that crosses the deadline stops before the retrieval starts.
+    clock = [qp.time.time()]
+    monkeypatch.setattr(qp.time, "time", lambda: clock[0])
+
+    def slow_related(kb, *args, **kwargs):
+        clock[0] += qp.DEADLINE_SECONDS + 1
+        return original_related(kb, *args, **kwargs)
+
+    monkeypatch.setattr(lw.KnowledgeBase, "related_pages", slow_related)
+    late = planner.start("late", _input("local", seeds=["Page 00"], depth=1))
+    assert late.outcome == "budget_exhausted"
+    assert "deadline" in late.reason
+    assert not retrieve_calls
+
+
+def test_enabled_replay_does_not_redeliver_evidence_text(tmp_path, capsys):
+    big = tmp_path / "big"
+    _publish(big, "v1", {"big.md": _page("Big", "big", "beacon " + "x" * 25_000)})
+    request = _input("basic")
+    first = _planner(big, tmp_path, enabled=True).start("big", request)
+    supplied = sum(len(row.evidence.text) for row in first.evidence)
+    assert supplied > 25_000
+    args = ["query-plan", str(big), "--state-dir", str(tmp_path / "requests"), "--key", "big"]
+    assert main([*args, "--input", json.dumps(request), "--resume"]) == 0
+    replayed = json.loads(capsys.readouterr().out)
+    assert [row["evidence"]["id"] for row in replayed["evidence"]] == [
+        row.evidence.id for row in first.evidence
+    ]
+    assert all(not row["evidence"]["text"] and not row["snippet"] for row in replayed["evidence"])
+    assert _planner(big, tmp_path).read("big")["ledger"]["evidence_characters"] == supplied
+
+
+def test_resume_retries_unfinished_refinement_with_its_own_input(
+    publication, tmp_path, monkeypatch
+):
+    planner = _planner(publication, tmp_path, enabled=True)
+    initial = _input("local", seeds=["Alpha"], depth=0)
+    first = planner.start("pending", initial)
+    assert _titles(first) == {"Alpha"}
+    _fail_retrieve_once(monkeypatch)
+    with pytest.raises(RuntimeError, match="adapter failed"):
+        planner.refine("pending", {**initial, "depth": 1})
+    resumed = _planner(publication, tmp_path, enabled=True).resume("pending", initial)
+    assert "Beta" in _titles(resumed)
+    assert resumed.plan["depth"] == 1
+    facts = planner.read("pending")
+    assert [step["step"] for step in facts["progress"]] == ["initial", "refinement"]
+    assert facts["ledger"]["refinements"] == 1
+    assert facts["ledger"]["knowledge_operations"] == 2 + 2 + 2
+
+
+def test_completed_assessment_cannot_be_overwritten_by_refinement(publication, tmp_path):
+    planner = _planner(publication, tmp_path)
+    request = _input("local", seeds=["Alpha"], depth=0)
+    hit = planner.start("final", request)
+    planner.assess("final", supporting=[hit.evidence[0].evidence.id])
+    with pytest.raises(ValueError, match="(?i)conflict"):
+        planner.refine("final", request)
+    with pytest.raises(ValueError, match="(?i)conflict"):
+        planner.start("final", {**request, "depth": 1})
+    assert planner.resume("final", request).outcome == "sufficient"
+
+
+@pytest.mark.parametrize("enabled", [False, True])
+def test_no_progress_drops_delivered_rows_and_new_neighbour_keeps_request_open(
+    tmp_path, enabled
+):
+    root = _ctx_publication(tmp_path)
+    planner = _planner(root, tmp_path, enabled=enabled)
+    basic = {"question": "lighthouse", "mode": "basic"}
+    planner.start("stall", basic)
+    stalled = planner.refine("stall", basic)
+    assert (stalled.outcome, stalled.reason) == ("unsupported", "no-progress")
+    assert not stalled.evidence
+    local = {"question": "lighthouse", "mode": "local", "seeds": ["Alpha"], "depth": 0}
+    hit = planner.start("neighbour", local)
+    deeper = planner.refine("neighbour", {**local, "depth": 1})
+    assert "Beta" in deeper.plan["graph_context"]
+    assert deeper.outcome is None
+    done = planner.assess("neighbour", supporting=[hit.evidence[0].evidence.id])
+    assert done.outcome == "sufficient"
