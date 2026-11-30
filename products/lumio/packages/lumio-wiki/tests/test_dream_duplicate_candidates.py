@@ -134,11 +134,24 @@ def test_candidates_stably_ranked_strongest_first(kb_root: Path):
     assert keys == sorted(keys)
 
 
-def test_candidates_bounded_by_limit(kb_root: Path):
+@pytest.mark.parametrize(("setting", "capped"), [(None, False), ("false", False), ("true", True)])
+def test_candidates_bounded_by_limit(
+    kb_root: Path, monkeypatch: pytest.MonkeyPatch, setting: str | None, capped: bool
+):
+    """The 10-entry list applies only when LUMIO_MAINTENANCE_REPORT_BUDGET_ENABLED is on (#291)."""
+    monkeypatch.delenv("LUMIO_MAINTENANCE_REPORT_BUDGET_ENABLED", raising=False)
+    if setting is not None:
+        monkeypatch.setenv("LUMIO_MAINTENANCE_REPORT_BUDGET_ENABLED", setting)
     for n in range(lw.DUPLICATE_CANDIDATE_LIMIT + 2):
         _add_page(kb_root, f"acme-{n}.md", f"entity:acme-{n}", "Acme Corp")
     report = lw.run_dream_cycle(kb_root)
-    assert report.duplicate_count == lw.DUPLICATE_CANDIDATE_LIMIT
+    from lumio_wiki.knowledge_base import load_knowledge_base
+    from lumio_wiki.maintenance import find_duplicate_entity_candidates
+
+    every = len(find_duplicate_entity_candidates(load_knowledge_base(kb_root)[0].pages))
+    assert every > lw.DUPLICATE_CANDIDATE_LIMIT
+    expected = lw.DUPLICATE_CANDIDATE_LIMIT if capped else every
+    assert report.duplicate_count == expected
 
 
 def test_duplicate_entity_ids_are_not_self_candidates(kb_root: Path):

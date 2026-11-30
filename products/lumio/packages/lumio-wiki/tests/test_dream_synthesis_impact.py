@@ -212,7 +212,14 @@ def test_candidates_stably_ranked_strongest_first(kb_root: Path):
     assert keys == sorted(keys)
 
 
-def test_candidates_bounded_by_limit(kb_root: Path):
+@pytest.mark.parametrize(("setting", "capped"), [(None, False), ("false", False), ("true", True)])
+def test_candidates_bounded_by_limit(
+    kb_root: Path, monkeypatch: pytest.MonkeyPatch, setting: str | None, capped: bool
+):
+    """The 10-entry list applies only when LUMIO_MAINTENANCE_REPORT_BUDGET_ENABLED is on (#291)."""
+    monkeypatch.delenv("LUMIO_MAINTENANCE_REPORT_BUDGET_ENABLED", raising=False)
+    if setting is not None:
+        monkeypatch.setenv("LUMIO_MAINTENANCE_REPORT_BUDGET_ENABLED", setting)
     for n in range(lw.SYNTHESIS_CANDIDATE_LIMIT + 2):
         _add_page(
             kb_root,
@@ -222,7 +229,13 @@ def test_candidates_bounded_by_limit(kb_root: Path):
             claims=_claims(f"s-{n}-uses-acme", "uses", "entity:acme-corp", f"Syn Page {n}"),
         )
     report = lw.run_dream_cycle(kb_root)
-    assert report.synthesis_count == lw.SYNTHESIS_CANDIDATE_LIMIT
+    from lumio_wiki.knowledge_base import load_knowledge_base
+    from lumio_wiki.maintenance import find_synthesis_candidates
+
+    every = len(find_synthesis_candidates(load_knowledge_base(kb_root)[0].pages))
+    assert every > lw.SYNTHESIS_CANDIDATE_LIMIT
+    expected = lw.SYNTHESIS_CANDIDATE_LIMIT if capped else every
+    assert report.synthesis_count == expected
 
 
 def test_finder_is_pure_over_given_pages(kb_root: Path):

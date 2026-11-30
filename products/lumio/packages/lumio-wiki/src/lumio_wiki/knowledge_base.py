@@ -1225,9 +1225,9 @@ class KnowledgeBase(msgspec.Struct, frozen=True, dict=True):
         *,
         scope: str = GRAPH_SCOPE_CANONICAL,
         candidate_titles: Iterable[str] | None = None,
-        max_hub_sample: int = DEFAULT_GRAPH_HUB_SAMPLE,
-        max_orphan_sample: int = DEFAULT_GRAPH_ORPHAN_SAMPLE,
-        max_unresolved_sample: int = DEFAULT_GRAPH_UNRESOLVED_SAMPLE,
+        max_hub_sample: int | None = None,
+        max_orphan_sample: int | None = None,
+        max_unresolved_sample: int | None = None,
     ) -> StructuralGraphReport:
         """Return deterministic structural topology diagnostics for one scope.
 
@@ -1259,11 +1259,24 @@ class KnowledgeBase(msgspec.Struct, frozen=True, dict=True):
         ``max_unresolved_sample`` bound the representative samples (NOT health
         thresholds); callers retain access to complete actionable
         unresolved-reference locations through :meth:`extraction_diagnostics`.
+        An omitted sample size is 10 / 25 / 5 only when
+        ``LUMIO_MAINTENANCE_REPORT_BUDGET_ENABLED`` is on (ADR-0030, K3);
+        otherwise every eligible entry is listed. An explicit size always applies.
         """
         _require_graph_scope(scope)
         _require_non_negative_limit("max_hub_sample", max_hub_sample)
         _require_non_negative_limit("max_orphan_sample", max_orphan_sample)
         _require_non_negative_limit("max_unresolved_sample", max_unresolved_sample)
+        if None in (max_hub_sample, max_orphan_sample, max_unresolved_sample):
+            from lumio_wiki.env_loader import maintenance_report_budget_enabled
+
+            if maintenance_report_budget_enabled():
+                if max_hub_sample is None:
+                    max_hub_sample = DEFAULT_GRAPH_HUB_SAMPLE
+                if max_orphan_sample is None:
+                    max_orphan_sample = DEFAULT_GRAPH_ORPHAN_SAMPLE
+                if max_unresolved_sample is None:
+                    max_unresolved_sample = DEFAULT_GRAPH_UNRESOLVED_SAMPLE
 
         index = self._knowledge_index()
         if scope == GRAPH_SCOPE_DISCOVERY:
@@ -1327,7 +1340,7 @@ class KnowledgeBase(msgspec.Struct, frozen=True, dict=True):
         self,
         nodes: frozenset[str],
         degree: dict[str, int],
-        max_sample: int,
+        max_sample: int | None,
     ) -> tuple[GraphHub, ...]:
         """Return deterministic top hubs by directed degree, bounded.
 
@@ -1352,7 +1365,7 @@ class KnowledgeBase(msgspec.Struct, frozen=True, dict=True):
     def _aggregate_unresolved_references(
         self,
         candidate: frozenset[str],
-        max_sample: int,
+        max_sample: int | None,
     ) -> tuple[UnresolvedReferenceGroup, ...]:
         """Aggregate extraction diagnostics by (outcome, target).
 

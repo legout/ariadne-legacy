@@ -245,6 +245,8 @@ lumio-wiki skill update [--scope user|project | --agent <name>] # explicit atomi
 
 Omitted `--limit` defaults to 20 for `cross-link` and 5 for `dream`; an explicit `--limit` is honoured with no maximum.
 
+Maintenance reports (`lint`, `dream`, `source resolve`) list every orphan, hub, unresolved reference, uncovered source, impact page, duplicate/synthesis candidate and close source id by default. Trusted local setting `LUMIO_MAINTENANCE_REPORT_BUDGET_ENABLED=true` (env or project .env, never a command argument) restores the former samples (10 hubs, 25 orphans, 5 unresolved, 10 uncovered sources), impact depth 3 / 100 pages, 10-entry duplicate and synthesis lists and 8 source suggestions/ambiguity candidates; explicit SDK sizes always apply.
+
 The `dream --semantic` review batch defaults to 25 pages; an explicit `--semantic-limit` is honoured with no maximum, and the review only runs when separately requested and permitted.
 
 **Reading from S3.** Any read command (`validate`, `search`, `page`,

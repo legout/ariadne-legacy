@@ -348,7 +348,9 @@ Knowledge Base connected:
    reachable from it, grouped by hop distance. `--impact-scope discovery`
    widens traversal with Extracted References; discovery edges select pages to inspect only —
    they are never Evidence and never support a conclusion.
-   The report is bounded (`max_depth` 3, `max_pages` 100) and ranks nothing
+   The report lists every reachable page unless the trusted local setting
+   `LUMIO_MAINTENANCE_REPORT_BUDGET_ENABLED=true` bounds it (`max_depth` 3,
+   `max_pages` 100), and ranks nothing
    across the Knowledge Base.
 7. `lumio-wiki dream <kb> --stage [--limit N]` — apply the top repairs as
    ordinary worktree edits (authored Markdown links; nothing commits).
