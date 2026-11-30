@@ -154,13 +154,13 @@ admission) must keep at least one test that proves real behavior.
   `SELECT`/`EXPLAIN`:
   - Guards: approved sources only, attached read-only. Then `lock_down` (no external
     file or URL access beyond the approved data paths, locked configuration). Plus the
-    single-statement check, the deadline and result caps that already exist.
+    single-statement check, any enabled product deadline and result caps.
   - The result always carries `governed: false`. It also carries the tables it read
     (parsed with sqlglot), their required Policies and caveats, `unreviewed` pages,
     and **warnings**.
   - Grain, fan-out and joins absent from the model are warned, never refused.
 - **Context pack:** `ariadne context <question>` and the MCP tool `context` return,
-  within a size budget:
+  subject to an administrator-enabled size budget:
   - relevant datasets and columns with descriptions and observed values;
   - relationships with their cardinality;
   - filter rules and Policies;
@@ -293,4 +293,4 @@ admission) must keep at least one test that proves real behavior.
   only all unreviewed pages.
 - C: candidate heuristics, file-only exchange and representable promotion shapes are
   recorded in proposed 0041. The B3 publication contract remains a prerequisite.
-- B: the context-pack size budget and ranking; the exact warning classes.
+- B: the optional context-pack size budget and ranking; the exact warning classes.

@@ -577,7 +577,7 @@ Policies. Native provenance `sources` and typed Policy dependencies are distinct
 Before SQL execution, refuse missing/unadmitted/mismatched Knowledge, incomplete
 or out-of-scope Policy Closure, corrupt binding, unsupported profile or incompatible
 relevant execution identity. Also retain existing source, compile, contract,
-grain, join, deadline and result-budget refusals. Do not execute first and
+grain, join, and any enabled deadline and result-budget refusals. Do not execute first and
 then discover that mandatory context cannot be supplied.
 
 Return full required metric/Policy content and existing caveats, plus additive

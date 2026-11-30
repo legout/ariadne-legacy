@@ -246,7 +246,7 @@ consent to submit an undisclosed calculation or other staged change.
   `integration/docs/tutorials/lumio-ariadne-local.md` with the integrated recipe.
 - [ ] Extend `integration/tests/lumio_s3_context.py` with one managed-source leg;
   use existing S3 fixture lifecycle and failure probes, not a second service.
-- [ ] Qualify installed same-candidate wheels through BB/Pi on separate contributor
+- [ ] Demonstrate installed same-candidate wheels with BB/Pi on separate contributor
   and maintainer environments, starting with a nonempty managed base and metadata
   bootstrap. Attach a synthetic source, review document plus Core changes, make
   the confirmed GitHub PR, transfer/import privately, reconcile, perform authorized

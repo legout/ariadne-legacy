@@ -8,7 +8,7 @@ Status: **owner-approved implementation plan, revision 1; ticketized**. Date: 20
 
 ## Goal and authority
 
-Make a runbook useful in standalone Lumio before anyone designs a business ontology, then let Pi propose a small, source-supported semantic enrichment for human review. Preserve artifact identity, source history, and admitted-only retrieval.
+Make a runbook useful in standalone Lumio before anyone designs a business ontology, then let the chosen agent (Pi in the reference journey) propose a small, source-supported semantic enrichment for human review. Preserve artifact identity, source history, and admitted-only retrieval.
 
 Behavioral sources: [spec0003 revision 3](../specs/0003-model-assisted-extraction.md), including approved §9 defaults, and [shared spec0034 revision 3](../../../../project/specs/2026-11-04-0034-agent-first-shared-workspaces.md). Architecture: [ADR-0032](../adr/0032-document-first-progressive-enrichment.md); the accepted scoped extension retains ADR-0021's native guarantees. The owner selected neutral artifacts, stable identities/collision refusal, on-request human review, Pi/private networking and Entra-first identity, and requested implementation plans. Complete written defaults and this plan are approved for ticketization; no implementation, processing of private documents, provider call, product publication or Git push is newly authorized.
 
@@ -32,7 +32,7 @@ Use Python 3.14 and existing native candidate/review/publication APIs. The SDK s
 
 Canonical task: [#87](https://github.com/legout/ariadne/issues/87). Dependencies: no feature-task prerequisite; follow the approved delivery order.
 
-## L2 — Propose and review one bounded enrichment
+## L2 — Propose and review one explicitly selected enrichment (work limits opt-in)
 
 Canonical task: [#95](https://github.com/legout/ariadne/issues/95). Dependencies: [L1 / #87](https://github.com/legout/ariadne/issues/87), [W3 / #89](https://github.com/legout/ariadne/issues/89).
 

@@ -246,7 +246,7 @@ checks; release notes do not create a second documentation-only validation unit.
 
 ## S3
 
-- [ ] **One bounded traversal owner over captured facts; disposable caches (C03/B20).**
+- [ ] **One traversal owner over captured facts; disposable caches (C03/B20).**
   **Files:** `packages/lumio-wiki/src/lumio_wiki/knowledge_base.py`,
   `packages/lumio-wiki/src/lumio_wiki/graph_state.py`,
   `packages/lumio-wiki/src/lumio_wiki/location.py`,
@@ -256,7 +256,7 @@ checks; release notes do not create a second documentation-only validation unit.
   `packages/lumio-wiki/tests/test_graph_retrieval.py`,
   `packages/lumio-lancedb/tests/test_ontology_parity.py`.
   **Consumes → produces:** R1 captured page/index/GraphState facts → one owned
-  authorization-before-expansion, bounded traversal path, with source-matched
+  authorization-before-expansion, traversal path with optional limits, with source-matched
   MessagePack/LanceDB projections as disposable caches.
   Prerequisites: R1 and S2 consumer inventory. First retain the index already
   built during validation instead of deriving it again. Then route supported
@@ -265,7 +265,7 @@ checks; release notes do not create a second documentation-only validation unit.
   page identity before use. `graph_path` and `shortest_path` differ in aliases,
   missing/same endpoints and bounds: migrate actual consumers to the selected
   bounded behavior, not a blind alias. Keep cycle safety, hidden-intermediate
-  exclusion, empty seed non-broadening and edge budgets including parallel edges.
+  exclusion, empty seed non-broadening and any enabled edge budgets including parallel edges.
   Do not merge Hot/Navigation Indexes or delete either accepted derived format.
   Measure extraction/startup/memory/traversal before claiming speed improvements;
   the audit established duplication, not a measured scale regression. No generic

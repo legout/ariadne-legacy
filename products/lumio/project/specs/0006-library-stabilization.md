@@ -21,7 +21,7 @@ Validation aggregates authored Claim and ontology problems instead of discarding
 
 ### AC2: Captured snapshots and retrieval
 
-Pages, fingerprints, graph state, indexes, immutable publication bytes, and private bindings identify the same captured candidate. Lexical-only rebuilds cannot leave accepted stale semantic state. Required rollback validates the complete historical binding set. Retrieval spends its bounded result budget on specific useful passages, including nested sections, and evaluation truthfully reports negatives, passage identity, lifecycle, available stages, and what was not measured.
+Pages, fingerprints, graph state, indexes, immutable publication bytes, and private bindings identify the same captured candidate. Lexical-only rebuilds cannot leave accepted stale semantic state. Required rollback validates the complete historical binding set. Retrieval prioritizes specific useful passages, including nested sections, and evaluation truthfully reports negatives, passage identity, lifecycle, available stages, and what was not measured.
 
 ### AC3: Safe agent workflows
 

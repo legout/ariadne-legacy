@@ -11,7 +11,7 @@ extends: ADR-0029
 
 The owner chose skill + CLI + native Git as Lumio's first complete external-agent
 authoring journey, with independent contributor and maintainer environments and
-BB + Pi as its first qualified harness. On 2026-10-23 the owner selected a private
+BB + Pi as its first demonstration, not a condition on other hosts. On 2026-10-23 the owner selected a private
 S3-compatible exchange plus manual bundle fallback in BB thread
 `thr_52d92z7irz`. The owner subsequently explicitly approved “specification 0010
 revision 1 and ADR-0031 as written” and requested glossary capture and an

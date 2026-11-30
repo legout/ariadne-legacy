@@ -48,7 +48,7 @@ The host configures one data project and its operator-owned source/document acce
 The authoring interface must support:
 
 - Start a proposal from an identified base artifact revision, including an empty-project onboarding case.
-- Read/list the candidate's documented artifacts and measured evidence in bounded responses.
+- Read/list the candidate's documented artifacts and measured evidence in authorized responses subject to requested parts and any enabled output budget.
 - Propose source-registry changes as typed, credential-free data; access approval remains a separate human operation.
 - Add or replace a complete OSI model, its supported graph declaration, a complete OKF page, or proposed Seed Notes. An edit targets a layer-specific documented identity, not a generic file-write capability.
 - Validate the effective candidate, and return separate schema/context, compile/bind and live grain/cardinality outcomes.
@@ -72,7 +72,7 @@ Validation evidence is stored separately from the committed artifact content to 
 
 Review exposes the exact revision, diff, effective content, validation scope and caveats; reading a review response is not sign-off. Repair, rebase or merge creates a different revision and invalidates earlier review/validation evidence for admission. If the admitted baseline has changed since the proposal started, it must be reconciled explicitly and revalidated before replacing served state; admission must not silently erase another admitted proposal's changes.
 
-Validation failures leave a recoverable proposal with errors, not a served revision. The existing bounded authoring repair policy is not silently reset by creating another commit. Missing Git, conflicts, incomplete transitions or inconsistent proposal/revision metadata produce actionable errors; do not fall back to a mutable served checkout, discard edits or silently reset a proposal. Ordinary Git history is not proof of human review.
+Validation failures leave a recoverable proposal with errors, not a served revision. The authoring repair policy, when enabled, is not silently reset by creating another commit. Missing Git, conflicts, incomplete transitions or inconsistent proposal/revision metadata produce actionable errors; do not fall back to a mutable served checkout, discard edits or silently reset a proposal. Ordinary Git history is not proof of human review.
 
 ## 5. Source approval and artifact admission
 

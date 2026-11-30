@@ -50,7 +50,7 @@ the subcommand prints the exact install command and exits non-zero.
 
 `search`, `page`, `related`, and `paths` return results equivalent to the same
 inputs through the CLI against the same Knowledge Base Location — filesystem
-and `s3://` alike — including bounded result shapes and the honest
+and `s3://` alike — including requested result shapes and any enabled work ceilings and the honest
 empty/negative cases. `hot` and `index` are defined over the bound Snapshot
 uniformly for both Location kinds and match CLI output on filesystem KBs
 (their CLI commands are filesystem-only today). Tool output carries the

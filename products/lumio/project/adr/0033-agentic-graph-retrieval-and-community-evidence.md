@@ -48,16 +48,14 @@ supported merely because its community membership and citations resolve.
 The Core SDK owns deterministic Query Plans, retrieval execution, Graph Context,
 community/report artifact loading and structural validation, and Entity
 candidates. Workspace exposes authenticated tools and enforces version,
-visibility, preparation, budget, and exact-readback contracts. The selected host
+visibility, preparation, enabled product-budget, and exact-readback contracts. The selected host
 agent performs understanding, follow-ups, report drafting, passage checking,
 and answer synthesis. No new Workspace agent runtime or provider-credential
 store is introduced.
 
 This preserves shared [ADR-0028](../../../../project/adr/0028-agent-first-shared-workspaces.md)
 and [spec0034 §§1–2](../../../../project/specs/2026-11-04-0034-agent-first-shared-workspaces.md),
-not the older private-app runtime assumption. Pi is the first qualified-host
-target; local SDK/CLI callers can execute explicit plans/readback without
-Workspace or a model. Other hosts require actual qualification. The base stays
+not the older private-app runtime assumption. Pi is the reference client; local SDK/CLI callers need neither Workspace nor a model, and other hosts need no qualification. The base stays
 model-free, community algorithms remain optional, and no new distribution,
 graph database, or report-generation LLM extra is needed.
 
@@ -66,15 +64,10 @@ graph database, or report-generation LLM extra is needed.
 The planner has four modes: `basic`, `local`, `path`, and `global`. Every plan
 binds an exact Published Version and authorized visible-set identity, records
 stable Entity/community identities and graph parameters, and exposes its trace.
-The default is one initial retrieval plus at most two refinements. A single
-request-wide allowance additionally bounds model calls/tokens, tool operations,
-query embedding, report fan-out, Evidence/text, and elapsed time, including all
-map/reduce calls and retries. Specification 0012 defines the approved defaults.
-Core/Workspace account for tools and artifacts; the supported host must enforce
-its model and deadline share or disclose bounded mode as unavailable.
+There is no work budget by default. When enabled, Core/Workspace reserve and account for their own tools, encodings, report fan-out, Evidence and elapsed service time, including retries; spec 0012 §5.3 sets the on-mode values. No host calls, tokens or elapsed-time share are required.
 
 Outcomes are `sufficient`, `unsupported`, `needs_clarification`,
-`capability_unavailable`, and `budget_exhausted`. Sufficiency is a host assessment
+`capability_unavailable`, and (only at an enabled service limit) `budget_exhausted`. Sufficiency is a host assessment
 of a bounded answer with cited support, not deterministic entailment or proof of
 corpus-wide absence. Explicit mode/seed execution works without a model; Core
 does not promise natural-language classification.
@@ -117,9 +110,7 @@ metadata, and an explicit `generated-unverified` label.
 
 Activation checks bindings, coordinates, identities, and completeness, not
 semantic entailment. Structurally valid but incorrect prose may pass; it is not
-certified as supported. The host must inspect member passages for each answer
-assertion, preserve attribution/exceptions/scope, and omit or refuse unsupported
-conclusions. “Proposed retention” must not become “adopted policy.” This
+certified as supported. Each assertion in a supported report-based answer requires inspected member Evidence with attribution, exceptions and scope preserved; omit or refuse unsupported conclusions. “Proposed retention” must not become “adopted policy.” This
 behavior needs independent host examples, not a promise of universal model
 verification or another report-review lifecycle.
 
@@ -145,7 +136,7 @@ publish content.
 Corpus vectors and community artifacts are built operator-side over authorized
 visible pages. New query text requires query-time encoding: an explicitly
 configured local adapter or owner-authorized remote embedder may perform it
-within model-processing policy and the same request budget. No corpus rebuild
+under the product’s processing permission; only product-issued encodings debit an enabled service budget. No corpus rebuild
 or hidden-page upload occurs on a Reader request. The query model/dimension and
 encoding roles must match the prepared index; denied, unavailable, or
 incompatible encoding is disclosed rather than masked as zero matches.
@@ -210,8 +201,7 @@ epic, not an expansion of those approved tickets. Closed #95 and #167–#173
 remain the reviewed-enrichment and graph foundations.
 
 Assurance focuses on the six review deltas: compatible query encoding,
-structural versus semantic report support, real host ownership, cumulative
-budgets, honest thematic coverage, and exact artifact readback/retention.
+structural versus semantic report support, observed client behavior, optional cumulative product budgets, honest thematic coverage, and exact artifact readback/retention.
 Independently authored fixtures establish deterministic gates; the bounded real
 host examples establish only their observed behavior. No universal entailment
 or semantic-quality assumption follows. Written revision 2 is approved for

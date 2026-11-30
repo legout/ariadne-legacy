@@ -103,8 +103,7 @@ References from internal Markdown links. Extracted References remain
 non-canonical navigation topology, never become Claims automatically, and never
 support an answer by themselves.
 
-Traversal continues to apply authorization before expansion and remains bounded
-by depth, edge, and result limits. Lumio loads the active version's accepted edge
+Traversal continues to apply authorization before expansion and honors requested scope and any enabled depth, edge, and result limits. Lumio loads the active version's accepted edge
 projection into an in-memory `GraphState` and performs traversal there rather
 than issuing one storage query per hop.
 

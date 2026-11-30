@@ -30,7 +30,7 @@ At intake, deterministic software records the exact source identity/version and 
 
 Source reference records bind the actual material used. Publication records describe the actual admitted publication. These manifests are generated and checked at the corresponding operation; agents do not infer historical versions, credentials, approvals, or retained bytes. Later enrichment updates exact source bindings through native authoring/admission.
 
-The Owner chooses permitted storage, retention, and model processing under spec0034. Raw originals, transcripts, credentials, and private registry/store information remain outside published content and retrieval. An absent original is reported honestly; a required-retention gate still refuses when its actual bytes are unavailable. This specification does not authorize access to additional sources mentioned inside an attachment.
+The Owner chooses permitted storage, retention, and product-initiated model processing and optional client disclosure checking under spec0034. Raw originals, transcripts, credentials, and private registry/store information remain outside published content and retrieval. An absent original is reported honestly; a required-retention gate still refuses when its actual bytes are unavailable. This specification does not authorize access to additional sources mentioned inside an attachment.
 
 ### 3.2 Minimal structured representation
 
@@ -56,7 +56,7 @@ Optional enrichment failure, absence, or rejection does not unpublish valid basi
 
 The first approved trigger is an explicit request such as “organize these runbooks and suggest useful relationships.” Select the authorized pages/sources and exact base revision. Start with relevant existing vocabulary and accepted definitions rather than scanning all accessible knowledge by default. Bound the operation to the requested material; a partial result discloses what was and was not considered.
 
-The host agent is the author/Distiller. Use existing candidate, validation, and review seams; a new unattended provider service is not required. The owner selected on-request enrichment; no scheduled or after-every-upload background behavior is selected by this revision. Such a policy would need explicit owner selection, processing/budget limits, and a capable host; it must not be inferred from this document.
+The host agent is the author/Distiller. Use existing candidate, validation, and review seams; a new unattended provider service is not required. The owner selected on-request enrichment; no scheduled or after-every-upload background behavior is selected by this revision. Such a change would require separate owner authorization; no job, provider or host policy is implied.
 
 ### 4.2 Candidate semantics
 
@@ -121,7 +121,7 @@ Standalone Lumio needs no analytics for any of the above. When Ariadne is explic
 
 Use a small independently authored corpus: a supported runbook fact, a mere co-mention, an attributed meeting proposal, contradictory ownership, and an unauthorized source. Expected Claims/passages come from that corpus and this specification, not the implementation's output or another agent's agreement. Reuse native identity, anchor, publication, and privacy checks when applicable; add focused checks for uncovered behavior. One journey may satisfy several acceptance criteria.
 
-Actual host interaction and human confirmation require the shared spec's selected-client qualification. Deterministic fixtures can verify gates, not prove extraction quality or reviewer usability. Do not invent precision/recall claims or run broad model evaluations without a separately scoped corpus and budget. This document authorizes no live source access, provider call, hosted service, or test execution.
+Demonstrating actual host interaction and human confirmation requires evidence from the selected client journey; that is not an eligibility test for clients. Deterministic fixtures can verify gates, not prove extraction quality or reviewer usability. Do not invent precision/recall claims or run broad model evaluations without a separately scoped corpus and budget. This document authorizes no live source access, provider call, hosted service, or test execution.
 
 Existing Compiled Pages, IDs, Claims, ontology catalogs, and published snapshots are not rewritten by installing a newer package. New defaults apply through explicit setup or a reviewed change; collisions with an existing neutral-type name are a named conflict, never overwritten. Adoption must preserve source/retention history. Deferred consensus/entailment work and a new raw-source lineage format are not prerequisites for this smaller first feature.
 
@@ -141,7 +141,7 @@ A new basic page gets a stable identity representing its artifact, `entity_types
 
 ### E2 — Bounded enrichment request
 
-Start from an explicit selection of at most 20 authorized published pages and at most 200,000 combined characters of disclosed input per request, with at most 40 proposed Claims. The server reports the exact selected revisions and rejects an oversized batch with a split/narrow request, not silent truncation. Authorized original passages count toward the same disclosed input bound. These are approved first-release bounds, not automatic scans or a claim of semantic accuracy. Pi's owner-selected model/budget policy applies in addition; the service starts no autonomous provider loop or scheduled job.
+Start from explicitly selected authorized published pages and report their exact revisions. Only with the Workspace enrichment budget enabled, limit the selection to 20 pages and 200,000 combined input characters (including authorized original passages), and the proposals to 40 Claims; reject excess with split/narrow guidance rather than silently truncating. There is no Pi budget, automatic scan, scheduled job or autonomous service provider loop.
 
 The task stores the exact base/selection and stable candidate identities. Interruption resumes that candidate; a different selection or source version gets a new matching review. Unsupported/uncertain relations remain explicit questions or proposed interpretations, not accepted facts.
 

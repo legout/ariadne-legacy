@@ -111,7 +111,7 @@ and ADR-0033 revision 2 (2026-11-12); approval does not claim implemented or
 qualified capabilities._
 
 **Query Plan**:
-A request-budgeted, version- and visibility-scoped retrieval strategy selecting basic, local, path, or global behavior and recording exact Entity/community/report identities and its outcome. It grants no source, execution, or publication authority.
+A optionally product-budgeted, version- and visibility-scoped retrieval strategy selecting basic, local, path, or global behavior and recording exact Entity/community/report identities and its outcome. It grants no source, execution, or publication authority.
 _Avoid_: agent loop, answer plan, query execution.
 
 **Graph Context**:
