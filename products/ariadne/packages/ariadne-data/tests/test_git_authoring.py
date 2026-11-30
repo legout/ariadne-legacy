@@ -45,7 +45,7 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 if str(REPO_ROOT) not in sys.path:  # keep tests runnable from the source tree
     sys.path.insert(0, str(REPO_ROOT))
 
-from ariadne import authoring_sources, proposals  # noqa: E402
+from ariadne import authoring_inputs, authoring_sources, proposals  # noqa: E402
 from ariadne.authoring import AuthoringProject  # noqa: E402
 from ariadne.authoring_sources import candidate_sources  # noqa: E402
 from ariadne.cli import main as ariadne_cli  # noqa: E402
@@ -765,6 +765,8 @@ def test_single_file_edits_breaking_inherited_dependencies_fail_validation(tmp_p
     from lumio_wiki.git_authoring import GitAuthoringError
 
     project = complete_bundle_project(tmp_path)
+
+    set_round_budget(project, True)  # round counting is opt-in (ADR-0030)
     api = AuthoringProject(project)
     started = api.start_proposal()
     approved(api, project, started)
@@ -802,6 +804,7 @@ def test_validation_runs_only_through_the_approved_source_identity(tmp_path):
     the human step, nothing is opened, and the candidate is repairable after
     the approval (the approval binds the unchanged identity)."""
     project = complete_bundle_project(tmp_path)
+    set_round_budget(project, True)  # round counting is opt-in (ADR-0030)
     api = AuthoringProject(project)
     started = api.start_proposal()
     with pytest.raises(ValueError, match="NO grant") as excinfo:
@@ -818,12 +821,25 @@ def test_validation_runs_only_through_the_approved_source_identity(tmp_path):
 # ------------------------------------------------------- bounded repair state
 
 
+def set_round_budget(project: Path, enabled: bool | None) -> None:
+    """The operator's switch in the trusted ariadne.yaml (ADR-0030 A:authoring.validation_round)."""
+    section = (
+        ""
+        if enabled is None
+        else f"authoring:\n  validation_round_budget_enabled: {str(enabled).lower()}\n"
+    )
+    registry = project / "ariadne.yaml"
+    kept = registry.read_text(encoding="utf-8").split("\nauthoring:\n")[0].rstrip("\n")
+    registry.write_text(kept + "\n" + section, encoding="utf-8")
+
+
 def test_repair_state_persists_across_failures_retries_restarts_and_rebases(tmp_path):
     """Issue #36 [5]: the per-proposal bounded repair state survives failed
     changed validations (three rounds, then review_needed for the human),
     identical no-op retries (never reset, never advanced), restarts (state on
     disk) and rebases (a different commit NEVER resets it) — spec §4."""
     project = complete_bundle_project(tmp_path)
+    set_round_budget(project, True)  # the three-round ceiling is opt-in (ADR-0030)
     api = AuthoringProject(project)
     started = api.start_proposal()
     approved(api, project, started)
@@ -869,12 +885,70 @@ def test_repair_state_persists_across_failures_retries_restarts_and_rebases(tmp_
     }
 
 
+def test_validation_rounds_beyond_three_pass_only_with_the_operator_switch(tmp_path):
+    """ADR-0030 A:authoring.validation_round: the same legitimate repair path
+    (three changed broken candidates, then a fix) is refused with the switch on
+    and succeeds with it absent/false, where no round counter exists and no
+    draft is auto-admitted; a stored review_needed survives the switch."""
+    for enabled in (None, False, True):
+        project = complete_bundle_project(tmp_path / f"mode-{enabled}")
+        set_round_budget(project, enabled)
+        api = AuthoringProject(project)
+        started = api.start_proposal()
+        approved(api, project, started)
+        revision = started["candidate_revision"]
+        for marker in ("one", "two", "three"):
+            edited = api.edit_proposal(
+                started["proposal"],
+                revision,
+                {"kind": "model", "name": "events", "content": f"version: [unclosed-{marker}\n"},
+            )
+            result = api.validate_proposal(started["proposal"], edited["revision"])
+            assert result["ok"] is False
+            revision = result["revision"]
+        fixed = api.edit_proposal(
+            started["proposal"],
+            revision,
+            {"kind": "model", "name": "events", "content": MODEL_YML},
+        )
+        if enabled:
+            with pytest.raises(ValueError, match="review_needed"):
+                api.validate_proposal(started["proposal"], fixed["revision"])
+            assert record_of(project, started["proposal"])["repair"] == {
+                "attempts": 3,
+                "status": "review_needed",
+            }
+            # turning the switch off never erases the human-review state
+            set_round_budget(project, False)
+            with pytest.raises(ValueError, match="review_needed"):
+                AuthoringProject(project).validate_proposal(started["proposal"], fixed["revision"])
+            continue
+        # off: no counter, no exhaustion; the explicit repair passes round four,
+        # and the draft is validated (not admitted) on its own evidence
+        assert record_of(project, started["proposal"])["repair"]["status"] == "open"
+        passed = api.validate_proposal(started["proposal"], fixed["revision"])
+        assert passed["ok"] is True and passed["repair_status"] == "open"
+        assert record_of(project, started["proposal"])["repair"]["status"] == "open"
+
+
+def test_validation_round_switch_must_be_a_boolean_from_the_operator_config(tmp_path):
+    project = complete_bundle_project(tmp_path)
+    for body, match in (
+        ("authoring:\n  validation_round_budget_enabled: 1\n", "must be true or false"),
+        ("authoring:\n  rounds: 9\n", "unsupported key"),
+    ):
+        (project / "ariadne.yaml").write_text(body, encoding="utf-8")
+        with pytest.raises(ValueError, match=match):
+            authoring_inputs.project_authoring_limits(project)
+
+
 def test_a_rebased_commit_never_resets_the_repair_rounds(tmp_path):
     """Issue #36 [5]: a human rebase produces a DIFFERENT candidate commit —
     the repair history continues from where it was (the plan's reconcile
     contract: repair history is preserved), never reset because the commit
     changed."""
     project = complete_bundle_project(tmp_path)
+    set_round_budget(project, True)  # round counting is opt-in (ADR-0030)
     api = AuthoringProject(project)
     started = api.start_proposal()
     approved(api, project, started)
@@ -1082,6 +1156,8 @@ def test_review_never_presents_a_moved_candidate_or_changed_evidence_as_validate
     from ariadne.admission import reconcile
 
     project = complete_bundle_project(tmp_path)
+
+    set_round_budget(project, True)  # round counting is opt-in (ADR-0030)
     private = tmp_path / "native-evidence"
     commit_native_document(project, private, "# Source Notes\n\nOriginal rule.\n", intent="new")
     api = AuthoringProject(project)
@@ -1709,6 +1785,7 @@ def test_an_unparsable_draft_model_is_a_recoverable_validation_error(tmp_path):
     the finalize pass — leaving the proposal repairable with actionable
     structural errors and no finalize commit."""
     project = complete_bundle_project(tmp_path)
+    set_round_budget(project, True)  # round counting is opt-in (ADR-0030)
     api = AuthoringProject(project)
     started = api.start_proposal()
     approved(api, project, started)
@@ -1753,6 +1830,7 @@ def test_malformed_drafts_return_a_stored_failed_validation_never_a_crash(tmp_pa
     stored evidence, repair state advanced) instead of raising from a
     pre-validation walker, and the proposal stays repairable."""
     project = complete_bundle_project(tmp_path)
+    set_round_budget(project, True)  # round counting is opt-in (ADR-0030)
     api = AuthoringProject(project)
     started = api.start_proposal()
     approved(api, project, started)
@@ -1791,6 +1869,7 @@ def test_malformed_native_page_refuses_the_batch_and_never_crashes(tmp_path):
     at the approved base (the batch never landed, so no validation round is
     consumed) and the flow recovers cleanly — never an escaped exception."""
     project = complete_bundle_project(tmp_path)
+    set_round_budget(project, True)  # round counting is opt-in (ADR-0030)
     api = AuthoringProject(project)
     started = api.start_proposal()
     approved(api, project, started)

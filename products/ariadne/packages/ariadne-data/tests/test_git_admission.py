@@ -58,6 +58,7 @@ from tests.test_git_authoring import (  # noqa: E402
     record_of,
     run_git,
     select_revision4_fixture,
+    set_round_budget,
     worktree_of,
 )
 
@@ -811,6 +812,7 @@ def test_reconcile_never_clears_exhausted_repair_state_or_inconsistent_transitio
     refused for the human, and an inconsistent worktree/record transition is
     refused for human resolution, never cleared by reconcile."""
     project = complete_bundle_project(tmp_path)
+    set_round_budget(project, True)  # the three-round ceiling is opt-in (ADR-0030)
     api = AuthoringProject(project)
     started = api.start_proposal()
     approved(api, project, started)

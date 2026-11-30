@@ -57,6 +57,7 @@ from ariadne.authoring_inputs import (  # noqa: F401 — re-export: the historic
     bytes_evidence,
     document_evidence,
     effective_inspection_limits,
+    project_authoring_limits,
     project_inspection_limits,
     project_profiling_limits,
 )
@@ -1099,7 +1100,11 @@ def validate_proposal(project: str | Path, proposal: str, expected_revision: str
                 contract_limits=project_inspection_limits(project),
             )
         repair: dict = dict(record.get("repair") or {"attempts": 0, "status": "open"})
-        if repair["attempts"] >= MAX_ROUNDS or repair["status"] == "review_needed":
+        # ADR-0030 A:authoring.validation_round: the round ceiling applies only
+        # with the operator's switch; a stored review_needed (human-review
+        # state) refuses in both modes and is never erased.
+        rounds_on = project_authoring_limits(project)["validation_round_budget_enabled"]
+        if repair["status"] == "review_needed" or (rounds_on and repair["attempts"] >= MAX_ROUNDS):
             raise ValueError(
                 f"proposal {proposal} exhausted its {MAX_ROUNDS} bounded validation "
                 f"rounds ({repair['attempts']} attempts) and remains review_needed — "
@@ -1378,10 +1383,13 @@ def validate_proposal(project: str | Path, proposal: str, expected_revision: str
             ),
         }
         previous = record.get("validation") or {}
-        attempts = repair["attempts"] + (1 if previous.get("key") != key else 0)
+        # off keeps no round counter at all (the stored value is carried unchanged)
+        attempts = repair["attempts"] + (1 if rounds_on and previous.get("key") != key else 0)
         repair = {
             "attempts": attempts,
-            "status": "review_needed" if (errors and attempts >= MAX_ROUNDS) else "open",
+            "status": (
+                "review_needed" if (rounds_on and errors and attempts >= MAX_ROUNDS) else "open"
+            ),
         }
         evidence = {
             "proposal": proposal,
