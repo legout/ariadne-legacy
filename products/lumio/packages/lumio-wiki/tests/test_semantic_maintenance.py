@@ -100,6 +100,26 @@ def test_page_selection_is_bounded_and_hub_first(kb_root: Path):
     assert selected[0].path == "concepts/overview.md"
 
 
+def test_explicit_batch_size_above_default_is_honoured(kb_root: Path):
+    # Regression guard: 25 is only the omitted default, not a ceiling.
+    template = (kb_root / "concepts" / "overview.md").read_text(encoding="utf-8")
+    for i in range(40):
+        text = template.replace("entity:lumio-overview", f"entity:bulk-{i}").replace(
+            "Lumio Overview", f"Bulk Page {i}"
+        )
+        (kb_root / "concepts" / f"bulk-{i}.md").write_text(text, encoding="utf-8")
+    kb, _ = lw.load_knowledge_base(kb_root)
+    assert len(kb.pages) > 30
+    client = _client({"findings": []})
+
+    default = SemanticDreamReviewer(kb, client=client).select_pages()
+    explicit = SemanticDreamReviewer(kb, client=client, max_pages=30).select_pages()
+
+    assert len(default) == 25
+    assert len(explicit) == 30
+    client.chat.completions.create.assert_not_called()
+
+
 def test_staging_produces_only_unblocked_reviewable_proposals(kb_root: Path):
     client = _client(
         {
