@@ -699,20 +699,23 @@ def test_source_coverage_sample_is_sorted_bounded_and_truncated(tmp_path: Path):
     assert report.truncated is True
 
 
-@pytest.mark.parametrize(("setting", "listed"), [(None, 25), ("false", 25), ("true", 10)])
-def test_source_coverage_default_sample_follows_maintenance_switch(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, setting: str | None, listed: int
+@pytest.mark.parametrize("setting", [None, "true"])
+def test_source_coverage_sample_default_is_retained_in_both_modes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, setting: str | None
 ):
-    """Omitted sample_limit lists every unreferenced id unless the switch caps it at 10 (#291)."""
+    """Omitted sample_limit stays 10 in both modes; explicit 25 lists all 25 (#291)."""
     monkeypatch.delenv("LUMIO_MAINTENANCE_REPORT_BUDGET_ENABLED", raising=False)
     if setting is not None:
         monkeypatch.setenv("LUMIO_MAINTENANCE_REPORT_BUDGET_ENABLED", setting)
     registry = SourceRegistry(tmp_path / "coverage-registry")
     for i in range(25):
         registry.register_source(f"src-{i:02d}", b"bytes")
-    report = lw.run_source_coverage_check(_drift_kb([]), registry)
-    assert len(report.sample) == listed
-    assert report.truncated is (listed < 25)
+    kb = _drift_kb([])
+    omitted = lw.run_source_coverage_check(kb, registry)
+    assert len(omitted.sample) == 10 and omitted.truncated is True
+    larger = lw.run_source_coverage_check(kb, registry, sample_limit=25)
+    assert len(larger.sample) == 25 and larger.truncated is False
+    assert len(lw.run_source_coverage_check(kb, registry, sample_limit=3).sample) == 3
 
 
 def test_source_coverage_retired_sources_still_reported(tmp_path: Path):

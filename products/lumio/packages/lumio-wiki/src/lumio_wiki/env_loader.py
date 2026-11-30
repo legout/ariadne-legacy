@@ -115,10 +115,10 @@ RETRIEVAL_GRAPH_BUDGET_ENABLED_ENV_VAR: Final[str] = "LUMIO_RETRIEVAL_GRAPH_BUDG
 GIT_PROBE_TIMEOUT_BUDGET_ENABLED_ENV_VAR: Final[str] = "LUMIO_GIT_PROBE_TIMEOUT_BUDGET_ENABLED"
 
 #: Trusted-local switch (ADR-0030, K:maintenance.report): a truthy value
-#: restores the diagnostic sample sizes (10 hubs / 25 orphans / 5 unresolved /
-#: 10 uncovered sources), impact depth 3 / 100 pages, the 10-entry duplicate and
-#: synthesis lists and the 8 source suggestions / ambiguity candidates. Absent
-#: or false lists every eligible entry; an explicit smaller argument still applies.
+#: restores the fixed slices only: 10-entry Dream duplicate and synthesis lists
+#: and 8 source suggestions / ambiguity candidates. Absent or false lists every
+#: eligible entry. Omitted SDK arguments (diagnostic samples, source-coverage
+#: sample, impact depth/pages) keep their defaults in both modes.
 MAINTENANCE_REPORT_BUDGET_ENABLED_ENV_VAR: Final[str] = "LUMIO_MAINTENANCE_REPORT_BUDGET_ENABLED"
 
 #: The explicit Lumio configuration allowlist (issue #161, ADR-0019).

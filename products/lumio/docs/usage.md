@@ -221,7 +221,7 @@ lumio-wiki import-graph <kb> <graph.json>   # apply stub pages from graph.json a
 lumio-wiki source list [<kb>]                    # list private Source identities (ADR-0014)
 lumio-wiki source retire [<kb>] --source-id <id> # edit Git retirement intent; remaining support must validate
 lumio-wiki source reactivate [<kb>] --source-id <id> --file <path> --entity <entity-id> # explicitly select all still-declaring Entities
-lumio-wiki source resolve <kb> "<query>" [--published-version <v>] [--json]  # resolve a Source ID, Entity ID, page title, alias, or path to ONE registered Source (identity + availability; bounded candidates; never a signed URL)
+lumio-wiki source resolve <kb> "<query>" [--published-version <v>] [--json]  # resolve a Source ID, Entity ID, page title, alias, or path to ONE registered Source (identity + availability; all candidates, at most 8 with a note when LUMIO_MAINTENANCE_REPORT_BUDGET_ENABLED is on; never a signed URL)
 lumio-wiki source inspect <kb> --source-id <id> [--published-version <v>]  # secret-free metadata for the exact bound Source Version (ADR-0020)
 lumio-wiki source fetch <kb> --source-id <id> [--published-version <v>] --output <path>  # byte-exact original, digest/size re-verified (private, optional)
 lumio-wiki source link <kb> --source-id <id> [--published-version <v>] [--expires 5m]  # short-lived exact-object signed GET URL (bearer secret; 1 h max)
@@ -245,7 +245,7 @@ lumio-wiki skill update [--scope user|project | --agent <name>] # explicit atomi
 
 Omitted `--limit` defaults to 20 for `cross-link` and 5 for `dream`; an explicit `--limit` is honoured with no maximum.
 
-Maintenance reports (`lint`, `dream`, `source resolve`) list every orphan, hub, unresolved reference, uncovered source, impact page, duplicate/synthesis candidate and close source id by default. Trusted local setting `LUMIO_MAINTENANCE_REPORT_BUDGET_ENABLED=true` (env or project .env, never a command argument) restores the former samples (10 hubs, 25 orphans, 5 unresolved, 10 uncovered sources), impact depth 3 / 100 pages, 10-entry duplicate and synthesis lists and 8 source suggestions/ambiguity candidates; explicit SDK sizes always apply.
+Maintenance reports. SDK: `graph_diagnostics` keeps its 10 hub / 25 orphan / 5 unresolved-per-group samples, `run_source_coverage_check` its 10-id sample and `find_transitive_impact` its depth 3 / 100 pages when you omit them; an explicit larger size is honored. CLI: `lint` prints structural counts, not those lists. The fixed slices are switch-dependent: `dream` duplicate and synthesis lists and `source resolve` close source ids and ambiguity candidates list every eligible entry by default; trusted local setting `LUMIO_MAINTENANCE_REPORT_BUDGET_ENABLED=true` (env or project .env, never a command argument) restores the former slices (10 duplicates, 10 synthesis candidates, 8 suggestions, 8 ambiguity candidates, with an omitted-count note).
 
 The `dream --semantic` review batch defaults to 25 pages; an explicit `--semantic-limit` is honoured with no maximum, and the review only runs when separately requested and permitted.
 

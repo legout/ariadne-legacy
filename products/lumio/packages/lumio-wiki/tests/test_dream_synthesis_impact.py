@@ -220,7 +220,7 @@ def test_candidates_bounded_by_limit(
     monkeypatch.delenv("LUMIO_MAINTENANCE_REPORT_BUDGET_ENABLED", raising=False)
     if setting is not None:
         monkeypatch.setenv("LUMIO_MAINTENANCE_REPORT_BUDGET_ENABLED", setting)
-    for n in range(lw.SYNTHESIS_CANDIDATE_LIMIT + 2):
+    for n in range(12):  # plus the fixture's own claimant of Acme = 13
         _add_page(
             kb_root,
             f"s-{n}.md",
@@ -229,12 +229,8 @@ def test_candidates_bounded_by_limit(
             claims=_claims(f"s-{n}-uses-acme", "uses", "entity:acme-corp", f"Syn Page {n}"),
         )
     report = lw.run_dream_cycle(kb_root)
-    from lumio_wiki.knowledge_base import load_knowledge_base
-    from lumio_wiki.maintenance import find_synthesis_candidates
-
-    every = len(find_synthesis_candidates(load_knowledge_base(kb_root)[0].pages))
-    assert every > lw.SYNTHESIS_CANDIDATE_LIMIT
-    expected = lw.SYNTHESIS_CANDIDATE_LIMIT if capped else every
+    # 13 claimants of Acme -> 13 direct + C(13, 2) = 78 shared-object pairs (hand-worked).
+    expected = lw.SYNTHESIS_CANDIDATE_LIMIT if capped else 13 + 78
     assert report.synthesis_count == expected
 
 

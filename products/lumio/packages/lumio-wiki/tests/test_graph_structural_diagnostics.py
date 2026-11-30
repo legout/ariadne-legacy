@@ -414,57 +414,53 @@ def _set_switch(monkeypatch: pytest.MonkeyPatch, setting: str | None) -> None:
         monkeypatch.setenv(SWITCH, setting)
 
 
-@pytest.mark.parametrize(
-    ("setting", "hubs", "orphans"),
-    [(None, 40, 40), ("false", 40, 40), ("true", 10, 25)],
-)
-def test_diagnostic_samples_follow_maintenance_switch(
-    monkeypatch: pytest.MonkeyPatch, setting: str | None, hubs: int, orphans: int
+@pytest.mark.parametrize("setting", [None, "false", "true"])
+def test_diagnostic_sample_defaults_are_retained_in_both_modes(
+    monkeypatch: pytest.MonkeyPatch, setting: str | None
 ):
-    """K:maintenance.report — omitted sample sizes cap at 10/25 only when switched on (#291)."""
+    """Omitted samples stay 10/25; explicit smaller/larger requests apply in both modes (#291)."""
     _set_switch(monkeypatch, setting)
     pages = [_page("Sink")] + [
         _page(f"P{i:02d}", relationships=[Relationship(target="Sink", type="uses")])
         for i in range(40)
     ]
-    report = _kb(pages).graph_diagnostics(scope=GRAPH_SCOPE_CANONICAL)
-    assert len(report.top_outbound_hubs) == hubs
-    iso = _kb([_page(f"Iso{i:02d}") for i in range(40)]).graph_diagnostics(
-        scope=GRAPH_SCOPE_CANONICAL
-    )
-    assert len(iso.inbound_orphan_sample_titles) == orphans
-    assert len(iso.outbound_orphan_sample_entity_ids) == orphans
-    # An explicit smaller size keeps its meaning in both modes.
-    small = _kb(pages).graph_diagnostics(scope=GRAPH_SCOPE_CANONICAL, max_hub_sample=3)
+    kb = _kb(pages)
+    iso = _kb([_page(f"Iso{i:02d}") for i in range(40)])
+    omitted = kb.graph_diagnostics(scope=GRAPH_SCOPE_CANONICAL)
+    assert len(omitted.top_outbound_hubs) == 10
+    iso_report = iso.graph_diagnostics(scope=GRAPH_SCOPE_CANONICAL)
+    assert len(iso_report.inbound_orphan_sample_titles) == 25
+    small = kb.graph_diagnostics(scope=GRAPH_SCOPE_CANONICAL, max_hub_sample=3)
     assert len(small.top_outbound_hubs) == 3
+    big = kb.graph_diagnostics(scope=GRAPH_SCOPE_CANONICAL, max_hub_sample=40)
+    assert len(big.top_outbound_hubs) == 40
+    big_iso = iso.graph_diagnostics(scope=GRAPH_SCOPE_CANONICAL, max_orphan_sample=40)
+    assert len(big_iso.inbound_orphan_sample_titles) == 40
 
 
-@pytest.mark.parametrize(
-    ("setting", "direct", "reachable", "truncated"),
-    [(None, 130, 130, False), ("true", 50, 100, True)],
-)
-def test_transitive_impact_follows_maintenance_switch(
-    monkeypatch: pytest.MonkeyPatch,
-    setting: str | None,
-    direct: int,
-    reachable: int,
-    truncated: bool,
+@pytest.mark.parametrize("setting", [None, "true"])
+def test_transitive_impact_defaults_are_retained_in_both_modes(
+    monkeypatch: pytest.MonkeyPatch, setting: str | None
 ):
-    """Impact lists every reachable page when off; 3 hops / 100 pages when on (#291)."""
+    """Omitted impact request: 100 census pages, full direct list; explicit larger is honored."""
     from lumio_wiki.maintenance import find_transitive_impact
 
     _set_switch(monkeypatch, setting)
     leaves = [_page(f"Leaf{i:03d}") for i in range(130)]
     root = _page("Root", relationships=[Relationship(target=p.title, type="uses") for p in leaves])
-    impact = find_transitive_impact(_kb([root, *leaves]), "Root")
-    assert len(impact.direct_out) == direct
-    assert impact.reachable == reachable
-    assert impact.truncated is truncated
+    kb = _kb([root, *leaves])
+    omitted = find_transitive_impact(kb, "Root")
+    assert len(omitted.direct_out) == 130  # a direct listing is not cut at 50
+    assert omitted.reachable == 100 and omitted.truncated
+    larger = find_transitive_impact(kb, "Root", max_pages=200)
+    assert larger.reachable == 130 and not larger.truncated
+    smaller = find_transitive_impact(kb, "Root", max_pages=10)
+    assert smaller.reachable == 10 and smaller.truncated
 
 
-@pytest.mark.parametrize(("setting", "depths"), [(None, 6), ("true", 3)])
-def test_transitive_impact_depth_follows_maintenance_switch(
-    monkeypatch: pytest.MonkeyPatch, setting: str | None, depths: int
+@pytest.mark.parametrize("setting", [None, "true"])
+def test_transitive_impact_depth_default_is_retained_in_both_modes(
+    monkeypatch: pytest.MonkeyPatch, setting: str | None
 ):
     from lumio_wiki.maintenance import find_transitive_impact
 
@@ -476,7 +472,7 @@ def test_transitive_impact_depth_follows_maintenance_switch(
         )
         for i in range(7)
     ]
-    impact = find_transitive_impact(_kb(chain), "N0")
-    assert len(impact.pages_by_depth) == depths
-    explicit = find_transitive_impact(_kb(chain), "N0", max_depth=2, max_pages=1)
-    assert explicit.reachable == 1 and explicit.truncated
+    kb = _kb(chain)
+    assert len(find_transitive_impact(kb, "N0").pages_by_depth) == 3
+    assert len(find_transitive_impact(kb, "N0", max_depth=6).pages_by_depth) == 6
+    assert len(find_transitive_impact(kb, "N0", max_depth=2).pages_by_depth) == 2

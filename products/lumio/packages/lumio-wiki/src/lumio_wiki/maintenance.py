@@ -32,7 +32,6 @@ import msgspec
 from lumio_wiki.artifact_store import SourceBindingManifest
 from lumio_wiki.env_loader import maintenance_report_budget_enabled
 from lumio_wiki.knowledge_base import (
-    DEFAULT_GRAPH_MAX_RESULTS,
     GRAPH_SCOPE_CANONICAL,
     GRAPH_SCOPE_DISCOVERY,
     KnowledgeBase,
@@ -568,8 +567,8 @@ def find_transitive_impact(
     name: str,
     *,
     scope: str = GRAPH_SCOPE_CANONICAL,
-    max_depth: int | None = None,
-    max_pages: int | None = None,
+    max_depth: int = 3,
+    max_pages: int = 100,
 ) -> TransitiveImpactReport:
     """Report the bounded transitive reach of one selected page/Entity.
 
@@ -581,20 +580,15 @@ def find_transitive_impact(
     Claims); the depth census runs over ``scope``. Deterministic: every group
     is sorted Canonical Page Titles. Read-only and model-free.
 
-    An omitted ``max_depth`` / ``max_pages`` is 3 / 100 only when
-    ``LUMIO_MAINTENANCE_REPORT_BUDGET_ENABLED`` is on (ADR-0030, K3); otherwise
-    every reachable page is reported. Explicit values always apply.
+    ``max_depth`` / ``max_pages`` default to 3 / 100 in both modes (the requested
+    reach); explicit larger values are honored.
     """
-    capped = maintenance_report_budget_enabled()
-    if capped:
-        max_depth = 3 if max_depth is None else max_depth
-        max_pages = 100 if max_pages is None else max_pages
     resolution = kb.resolve_entity(name)
     entity = resolution.entity
     if entity is None:
         return TransitiveImpactReport(seed_title=name, entity_id=None, scope=scope, found=False)
-    # related_pages' own 50-title default must not cut the direct lists when off.
-    direct_results = DEFAULT_GRAPH_MAX_RESULTS if capped else len(kb.pages)
+    # related_pages' own 50-title default must not cut a direct-neighbour listing.
+    direct_results = len(kb.pages)
     direct_in = tuple(
         sorted(
             kb.related_pages(
@@ -621,12 +615,7 @@ def find_transitive_impact(
     seen: set[str] = set()
     reached: set[str] = set()
     truncated = False
-    # Unbounded census: related_pages' own 50-title default must not cut it, and
-    # no round can return more than every loaded page.
-    per_round = len(kb.pages) if max_pages is None else max_pages
-    _depth = 0
-    while max_depth is None or _depth < max_depth:
-        _depth += 1
+    for _depth in range(1, max_depth + 1):
         # Bounded by the traversal seam itself: max_results caps each census
         # round deterministically (sorted titles, then slice).
         reached |= set(
@@ -635,11 +624,11 @@ def find_transitive_impact(
                 direction="both",
                 scope=scope,
                 max_depth=_depth,
-                max_results=per_round,
+                max_results=max_pages,
             )
         )
         fresh = tuple(sorted(reached - seen))
-        if max_pages is not None and len(reached) >= max_pages:
+        if len(reached) >= max_pages:
             truncated = True
         if not fresh:
             break
@@ -876,7 +865,7 @@ def run_source_coverage_check(
     registry: SourceRegistry | None,
     *,
     status: str | None = None,
-    sample_limit: int | None = None,
+    sample_limit: int = SOURCE_COVERAGE_SAMPLE_LIMIT,
 ) -> SourceCoverageReport:
     """Join the Source Registry against what published pages declare.
 
@@ -891,9 +880,7 @@ def run_source_coverage_check(
     already knows (the CLI resolver passes a fixed reason when no registry
     could be resolved); it is honored only when ``registry`` is None.
 
-    An omitted ``sample_limit`` is 10 only when
-    ``LUMIO_MAINTENANCE_REPORT_BUDGET_ENABLED`` is on (ADR-0030, K3); otherwise
-    every unreferenced id is listed. An explicit value always applies.
+    ``sample_limit`` defaults to 10 in both modes; an explicit larger value is honored.
     """
     if registry is None:
         return SourceCoverageReport(status=status or "not checked: no private Source Registry")
@@ -910,8 +897,6 @@ def run_source_coverage_check(
                 referenced.add(source.id)
 
     unreferenced_ids = sorted(set(sources) - referenced)
-    if sample_limit is None and maintenance_report_budget_enabled():
-        sample_limit = SOURCE_COVERAGE_SAMPLE_LIMIT
     sample = tuple(unreferenced_ids[:sample_limit])
     return SourceCoverageReport(
         registered=len(sources),

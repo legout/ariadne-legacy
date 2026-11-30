@@ -142,15 +142,11 @@ def test_candidates_bounded_by_limit(
     monkeypatch.delenv("LUMIO_MAINTENANCE_REPORT_BUDGET_ENABLED", raising=False)
     if setting is not None:
         monkeypatch.setenv("LUMIO_MAINTENANCE_REPORT_BUDGET_ENABLED", setting)
-    for n in range(lw.DUPLICATE_CANDIDATE_LIMIT + 2):
+    for n in range(12):  # plus the fixture's own Acme Corp = 13 same-title entities
         _add_page(kb_root, f"acme-{n}.md", f"entity:acme-{n}", "Acme Corp")
     report = lw.run_dream_cycle(kb_root)
-    from lumio_wiki.knowledge_base import load_knowledge_base
-    from lumio_wiki.maintenance import find_duplicate_entity_candidates
-
-    every = len(find_duplicate_entity_candidates(load_knowledge_base(kb_root)[0].pages))
-    assert every > lw.DUPLICATE_CANDIDATE_LIMIT
-    expected = lw.DUPLICATE_CANDIDATE_LIMIT if capped else every
+    # 13 same-title entities -> C(13, 2) = 78 duplicate pairs (hand-worked).
+    expected = lw.DUPLICATE_CANDIDATE_LIMIT if capped else 78
     assert report.duplicate_count == expected
 
 
