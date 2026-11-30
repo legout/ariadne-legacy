@@ -214,7 +214,7 @@ export default function (pi: ExtensionAPI) {
   pi.registerCommand("workspace-query", {
     description:
       "Planned retrieval: /workspace-query <question> [--mode basic|local|path] [--key K] " +
-      "[--resume] [--refine JSON] [--assess ID,ID]",
+      "[--seed TITLE]... [--from TITLE --to TITLE] [--resume] [--refine JSON] [--assess ID,ID]",
     handler: async (args, ctx) => {
       applyModelPolicy(ctx);
       if (missing || !url) {
@@ -222,7 +222,11 @@ export default function (pi: ExtensionAPI) {
         return;
       }
       if (authMode !== "local-token") {
-        ctx.ui.notify("/workspace-query currently requires explicit local-token mode.", "warning");
+        ctx.ui.notify(
+          "/workspace-query cannot use the Entra sign-in from a command. Ask the agent to call the " +
+            "registered plan_knowledge MCP tool, which is already authenticated.",
+          "warning",
+        );
         return;
       }
       if (!modelAllowed) {
@@ -231,6 +235,11 @@ export default function (pi: ExtensionAPI) {
       }
       try {
         const request = parseQuery(args);
+        ctx.ui.notify(
+          `plan_knowledge key=${request.arguments.key}` +
+            (request.generatedKey ? " (generated; pass --key to resume, refine or assess)" : ""),
+          "info",
+        );
         const result = await planKnowledge(url, process.env.LUMIO_WORKSPACE_API_TOKEN ?? "", request.arguments);
         // The result is workspace content; mark it so the disclosure guard covers retained history.
         pi.appendEntry(DISCLOSURE_ENTRY);

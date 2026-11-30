@@ -2,7 +2,8 @@ import { randomUUID } from "node:crypto";
 
 export const QUERY_USAGE =
   "Usage: /workspace-query <question> [--mode basic|local|path] [--key K] [--resume] " +
-  "[--refine JSON] [--assess ID,ID]";
+  "[--seed TITLE]... [--from TITLE --to TITLE] [--refine JSON] [--assess ID,ID]";
+const MODES = ["basic", "local", "path"];
 
 // Split like a shell: whitespace separates, single or double quotes group.
 function tokens(input: string): string[] {
@@ -19,6 +20,9 @@ export function parseQuery(input: string): { arguments: Record<string, unknown>;
   let resume = false;
   let refine: string | undefined;
   let assess: string | undefined;
+  const seeds: string[] = [];
+  let from: string | undefined;
+  let to: string | undefined;
   const parts = tokens(input);
   for (let index = 0; index < parts.length; index++) {
     const part = parts[index];
@@ -32,6 +36,9 @@ export function parseQuery(input: string): { arguments: Record<string, unknown>;
     else if (part === "--resume") resume = true;
     else if (part === "--refine") refine = value();
     else if (part === "--assess") assess = value();
+    else if (part === "--seed") seeds.push(value());
+    else if (part === "--from") from = value();
+    else if (part === "--to") to = value();
     else words.push(part);
   }
   if ([resume, refine !== undefined, assess !== undefined].filter(Boolean).length > 1) {
@@ -41,7 +48,8 @@ export function parseQuery(input: string): { arguments: Record<string, unknown>;
     throw new Error(`--resume, --refine and --assess need the request's --key. ${QUERY_USAGE}`);
   }
   if (assess !== undefined) {
-    const supporting = assess.split(",").map((id) => id.trim()).filter(Boolean);
+    const supporting = assess.split(",").map((id) => id.trim());
+    if (supporting.some((id) => !id)) throw new Error(`--assess needs comma-separated IDs with no empty field. ${QUERY_USAGE}`);
     return { arguments: { action: "assess", key, supporting }, generatedKey: false };
   }
   if (refine !== undefined) {
@@ -51,12 +59,30 @@ export function parseQuery(input: string): { arguments: Record<string, unknown>;
     } catch {
       throw new Error(`--refine needs a complete structured understanding as JSON. ${QUERY_USAGE}`);
     }
+    const object = understanding as { question?: unknown; mode?: unknown } | null;
+    if (
+      !object || typeof object !== "object" || Array.isArray(object) ||
+      typeof object.question !== "string" || !object.question.trim() ||
+      typeof object.mode !== "string" || !MODES.includes(object.mode)
+    ) {
+      throw new Error(`--refine needs an object with a non-empty question and mode basic|local|path. ${QUERY_USAGE}`);
+    }
     return { arguments: { action: "refine", key, understanding }, generatedKey: false };
   }
   const question = words.join(" ");
   if (!question) throw new Error(QUERY_USAGE);
+  if (!MODES.includes(mode)) throw new Error(`--mode must be basic, local or path. ${QUERY_USAGE}`);
+  if (from !== undefined || to !== undefined) {
+    if (from === undefined || to === undefined) throw new Error(`--from and --to go together. ${QUERY_USAGE}`);
+    seeds.push(from, to);
+  }
+  if (seeds.some((seed) => !seed.trim())) throw new Error(`Seeds must not be empty. ${QUERY_USAGE}`);
+  if (mode === "basic" && seeds.length) throw new Error(`--mode basic takes no seeds. ${QUERY_USAGE}`);
+  if (mode === "local" && !seeds.length) throw new Error(`--mode local needs at least one --seed. ${QUERY_USAGE}`);
+  if (mode === "path" && seeds.length !== 2) throw new Error(`--mode path needs exactly two seeds (--from/--to or two --seed). ${QUERY_USAGE}`);
+  const understanding = seeds.length ? { question, mode, seeds } : { question, mode };
   return {
-    arguments: { action: resume ? "resume" : "start", key: key ?? randomUUID(), understanding: { question, mode } },
+    arguments: { action: resume ? "resume" : "start", key: key ?? randomUUID(), understanding },
     generatedKey: !key,
   };
 }
@@ -76,7 +102,18 @@ export async function planKnowledge(baseUrl: string, token: string, args: Record
       headers,
       body: JSON.stringify({ jsonrpc: "2.0", method, params, ...(notification ? {} : { id: ++id }) }),
     });
-    if (!response.ok) throw new Error(`workspace query failed (${response.status}): ${response.statusText}`);
+    if (!response.ok) {
+      let detail = response.statusText;
+      try {
+        const body = (await response.json()) as { error?: unknown; error_description?: unknown };
+        const parts = [body.error, body.error_description].filter((x): x is string => typeof x === "string" && !!x);
+        if (parts.length) detail = parts.join(": ");
+      } catch {
+        // Not a JSON body: the status text above is the diagnostic.
+        detail = response.statusText;
+      }
+      throw new Error(`workspace query failed (${response.status}): ${detail}`);
+    }
     const session = response.headers.get("mcp-session-id");
     if (session) headers["Mcp-Session-Id"] = session;
     if (notification) return undefined;

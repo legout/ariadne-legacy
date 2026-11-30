@@ -167,3 +167,55 @@ test("enforced disclosure blocks a non-allowlisted model before any MCP request"
     assert.match(statuses.join("\n") + output.join("\n"), /blocked/i);
   }, "enforce");
 });
+
+test("local and path starts and resume carry complete seeds; bad counts send nothing", async () => {
+  await exercise([result()], async ({ command, ctx, calls, output }) => {
+    await command(`${question} --mode local --seed Network --key k1`, ctx);
+    await command(`${question} --mode local --seed Network --key k1 --resume`, ctx);
+    await command(`${question} --mode path --from A --to B --key k2`, ctx);
+    const sent = args(calls);
+    assert.deepEqual(sent[0].understanding, { question, mode: "local", seeds: ["Network"] });
+    assert.deepEqual(sent[1].understanding, sent[0].understanding);
+    assert.deepEqual(sent[2].understanding, { question, mode: "path", seeds: ["A", "B"] });
+    const before = calls.length;
+    await command(`${question} --mode local --key k3`, ctx);
+    await command(`${question} --mode path --seed A --key k3`, ctx);
+    assert.equal(calls.length, before);
+    assert.match(output.join("\n"), /needs at least one --seed/);
+  });
+});
+
+test("malformed --refine and --assess are rejected with zero requests", async () => {
+  await exercise([result()], async ({ command, ctx, calls, requests }) => {
+    for (const bad of [`--refine null`, `--refine '{}'`, `--refine '{"question":"q","mode":"x"}'`, `--assess A, B`, `--assess A,,B`, `--assess 'A,'`]) {
+      await command(`${question} --key k ${bad}`, ctx);
+    }
+    assert.deepEqual(calls, []);
+    assert.deepEqual(requests, []);
+  });
+});
+
+test("the request key is shown before the first request", async () => {
+  await exercise([result()], async ({ command, ctx, output }) => {
+    await command(question, ctx);
+    assert.match(output[0], /key=[0-9a-f-]{36}/);
+  });
+});
+
+test("non-2xx shows service error fields, not headers or tokens", async () => {
+  const server = createServer((_req, res) => {
+    res.setHeader("connection", "close");
+    res.writeHead(401, { "content-type": "application/json", "www-authenticate": "Bearer secret-header" });
+    res.end(JSON.stringify({ error: "invalid_token", error_description: "token expired" }));
+  });
+  await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+  const { planKnowledge } = await import("../query.ts");
+  try {
+    const address = server.address() as { port: number };
+    await assert.rejects(planKnowledge(`http://127.0.0.1:${address.port}`, token, {}), (error: Error) => {
+      assert.match(error.message, /401.*invalid_token: token expired/);
+      assert.doesNotMatch(error.message, new RegExp(`${token}|secret-header`));
+      return true;
+    });
+  } finally { server.closeAllConnections(); server.close(); }
+});
