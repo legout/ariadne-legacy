@@ -213,7 +213,7 @@ def _git(repo: Path, *args: str) -> str:
 
 
 def _published_fixture(
-    tmp_path: Path, monkeypatch, backend: str = "zero-index"
+    tmp_path: Path, monkeypatch, backend: str = "zero-index", bulk_pages: int = 0
 ) -> tuple[WorkspaceConfig, str, str, str]:
     """v1, the admitted v2 edit, and complete-but-unadmitted residue (F2).
 
@@ -231,6 +231,13 @@ def _published_fixture(
     (kb / "network_topology.md").write_text(NETWORK_PAGE, encoding="utf-8")
     (kb / "escalation_runbook.md").write_text(ESCALATION_PAGE, encoding="utf-8")
     (kb / "operations_appendix.md").write_text(APPENDIX_PAGE, encoding="utf-8")
+    for n in range(bulk_pages):
+        (kb / f"bulk_{n:02d}.md").write_text(
+            NETWORK_PAGE.replace("entity:network-topology", f"entity:bulk-{n:02d}")
+            .replace("Network Topology", f"Bulk Page {n:02d}")
+            .replace("The reviewed gateway inventory stays internal.", "zebrafish marker."),
+            encoding="utf-8",
+        )
     (kb / ".lumio-authoring.yaml").write_bytes(
         serialize_source_reference_manifest(SourceReferenceManifest(version=1, namespace=NAMESPACE))
     )
@@ -286,6 +293,7 @@ def _published_fixture(
         auth_mode="local-token",
         private_root=tmp_path / "operations",
         retrieval_backend=backend,
+        retrieval_budget_enabled=True,
     )
     return config, v1, v2, residue
 
@@ -598,3 +606,66 @@ def test_scoped_evidence_preserves_version_and_hides_restricted(
             client, token, "read_knowledge", {"title": "Restart Runbook"}, 21
         )
         assert still_reads["found"] is True
+
+
+def test_retrieval_budget_switch_gates_count_and_text_caps(tmp_path: Path, monkeypatch) -> None:
+    on, _, _, _ = _published_fixture(tmp_path, monkeypatch, "zero-index", bulk_pages=21)
+    config = replace(on, retrieval_budget_enabled=False)
+    token = _reader_token(config)
+
+    # Off (default): a count above 20 and Evidence text above 16,000 characters succeed.
+    with TestClient(create_app(config), base_url="https://workspace.test") as client:
+        for tool in ("search_knowledge", "retrieve_knowledge"):
+            found = _tool_result(client, token, tool, {"query": "zebrafish", "limit": 21}, 50)
+            assert len(found["results"]) == 21
+        # An explicit smaller request still means what it says; zero stays invalid.
+        one = _tool_result(
+            client, token, "retrieve_knowledge", {"query": "quiesce", "limit": 1}, 51
+        )
+        assert len(one["results"]) == 1
+        assert _call_tool(client, token, "search_knowledge", {"query": "x", "limit": 0}, 52).json()[
+            "result"
+        ]["isError"]
+        appendix = _tool_result(
+            client, token, "retrieve_knowledge", {"query": "appendix", "limit": 21}, 53
+        )
+        assert appendix["omitted"] == []
+        texts = [r["evidence"]["text"] for r in appendix["results"]]
+        assert APPENDIX_FULL_TEXT in texts
+        assert appendix["text_characters"] == sum(map(len, texts)) > 16000
+
+    # On: both former caps apply unchanged, with truthful omission.
+    with TestClient(create_app(on), base_url="https://workspace.test") as client:
+        for tool in ("search_knowledge", "retrieve_knowledge"):
+            refused = _call_tool(client, token, tool, {"query": "zebrafish", "limit": 21}, 54)
+            assert refused.json()["result"]["isError"] is True
+            assert "between 1 and 20" in refused.json()["result"]["content"][0]["text"]
+        appendix = _tool_result(client, token, "retrieve_knowledge", {"query": "appendix"}, 55)
+        assert [r["evidence"]["text"] for r in appendix["results"]] == [APPENDIX_SHORT_TEXT]
+        assert len(appendix["omitted"]) == 1
+
+
+def test_retrieval_budget_switch_reads_only_an_explicit_true(tmp_path: Path, monkeypatch) -> None:
+    config, _, _, _ = _published_fixture(tmp_path, monkeypatch)
+    for key, value in (
+        ("AUTH_MODE", "local-token"),
+        ("ID", config.workspace_id),
+        ("EXTERNAL_URL", config.external_url),
+        ("PUBLISHED_PATH", str(config.published_path)),
+        ("STATE_PATH", str(config.state_path)),
+        ("PRIVATE_ROOT", str(config.private_root)),
+    ):
+        monkeypatch.setenv(f"LUMIO_WORKSPACE_{key}", value)
+    name = "LUMIO_WORKSPACE_RETRIEVAL_BUDGET_ENABLED"
+    monkeypatch.delenv(name, raising=False)
+    assert WorkspaceConfig.from_env().retrieval_budget_enabled is False
+    for value, expected in (
+        ("true", True),
+        ("TRUE", True),
+        ("1", True),
+        ("false", False),
+        ("yes", False),
+        ("", False),
+    ):
+        monkeypatch.setenv(name, value)
+        assert WorkspaceConfig.from_env().retrieval_budget_enabled is expected

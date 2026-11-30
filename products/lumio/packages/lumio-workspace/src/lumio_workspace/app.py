@@ -279,6 +279,7 @@ class WorkspaceConfig:
     analytics_project_path: Path | None = None
     analytics_source_bindings_path: Path | None = None
     retrieval_backend: str = "zero-index"
+    retrieval_budget_enabled: bool = False
 
     @property
     def operational_root(self) -> Path:
@@ -305,6 +306,7 @@ class WorkspaceConfig:
                 "LUMIO_WORKSPACE_ANALYTICS_SOURCE_BINDINGS"
             ),
             retrieval_backend=os.environ.get("LUMIO_WORKSPACE_RETRIEVAL_BACKEND") or "zero-index",
+            retrieval_budget_enabled=_env_flag("LUMIO_WORKSPACE_RETRIEVAL_BUDGET_ENABLED"),
         )
 
     def __post_init__(self) -> None:
@@ -323,6 +325,11 @@ def _required(name: str) -> str:
     if not value:
         raise ValueError(f"missing required configuration: {name}")
     return value
+
+
+def _env_flag(name: str) -> bool:
+    """Only an explicit ``true`` or ``1`` (case-insensitive) enables; anything else is off."""
+    return os.environ.get(name, "").strip().lower() in {"true", "1"}
 
 
 def _optional_path(name: str) -> Path | None:
@@ -509,8 +516,13 @@ def _bounded_evidence_response(
     authorized: list[CompiledPage],
     results: list[Any],
     retrieval: dict[str, Any],
+    *,
+    budgeted: bool = True,
 ) -> dict[str, Any]:
     """Bound retrieved Evidence to the per-call text budget with truthful disclosure.
+
+    The budget applies only when ``budgeted`` (the operator's
+    ``LUMIO_WORKSPACE_RETRIEVAL_BUDGET_ENABLED`` switch); otherwise every unit is returned.
 
     Oversized indivisible Evidence units are omitted — never returned with
     false complete spans — and their exact coordinates are disclosed without
@@ -522,10 +534,10 @@ def _bounded_evidence_response(
     pages_by_path = {page.path: page for page in authorized}
     included: list[dict[str, Any]] = []
     omitted: list[dict[str, Any]] = []
-    remaining = MAX_EVIDENCE_TEXT_CHARS
+    returned = 0
     for result in results:
         evidence = result.evidence
-        if len(evidence.text) > remaining:
+        if budgeted and returned + len(evidence.text) > MAX_EVIDENCE_TEXT_CHARS:
             omitted.append(
                 {
                     "page_title": evidence.page_title,
@@ -537,7 +549,7 @@ def _bounded_evidence_response(
                 }
             )
             continue
-        remaining -= len(evidence.text)
+        returned += len(evidence.text)
         included.append(
             {
                 "entity_id": entity_ids.get(evidence.page_path),
@@ -579,7 +591,7 @@ def _bounded_evidence_response(
         "retrieval": retrieval,
         "results": included,
         "omitted": omitted,
-        "text_characters": MAX_EVIDENCE_TEXT_CHARS - remaining,
+        "text_characters": returned,
     }
 
 
@@ -683,6 +695,14 @@ def create_app(config: WorkspaceConfig, *, token_verifier: TokenVerifier | None 
             validate_token_resource=False,
         ),
     )
+
+    def _check_limit(limit: int) -> None:
+        if limit < 1 or (config.retrieval_budget_enabled and limit > 20):
+            raise WorkspaceError(
+                "limit must be between 1 and 20"
+                if config.retrieval_budget_enabled
+                else "limit must be at least 1"
+            )
 
     def snapshot(requested_version: str | None = None) -> Any:
         actor = _actor()
@@ -792,8 +812,7 @@ def create_app(config: WorkspaceConfig, *, token_verifier: TokenVerifier | None 
     @server.tool()
     def search_knowledge(query: str, limit: int = 20) -> dict[str, Any]:
         """Search admitted pages and return bounded citation-ready passages."""
-        if not 1 <= limit <= 20:
-            raise WorkspaceError("limit must be between 1 and 20")
+        _check_limit(limit)
         _, resolved, authorized = snapshot()
         return {
             "published_version": resolved.published_version,
@@ -819,15 +838,16 @@ def create_app(config: WorkspaceConfig, *, token_verifier: TokenVerifier | None 
                 "standalone Evidence retrieval is not available in an integrated workspace; "
                 "integrated knowledge remains on its pinned governed release"
             )
-        if not 1 <= limit <= 20:
-            raise WorkspaceError("limit must be between 1 and 20")
+        _check_limit(limit)
         try:
             normalized = normalize_search_query(query)
         except ValueError as exc:
             raise WorkspaceError(str(exc)) from exc
         _, resolved, authorized = snapshot(published_version)
         results, retrieval = _retrieve_evidence(config, normalized, limit, resolved, authorized)
-        return _bounded_evidence_response(resolved, authorized, results, retrieval)
+        return _bounded_evidence_response(
+            resolved, authorized, results, retrieval, budgeted=config.retrieval_budget_enabled
+        )
 
     def analytics_service(*, required: bool = True) -> Any:
         if not _analytics_configured(config):
