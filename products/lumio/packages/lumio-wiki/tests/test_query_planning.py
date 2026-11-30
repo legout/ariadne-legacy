@@ -655,9 +655,7 @@ def test_completed_assessment_cannot_be_overwritten_by_refinement(publication, t
 
 
 @pytest.mark.parametrize("enabled", [False, True])
-def test_no_progress_drops_delivered_rows_and_new_neighbour_keeps_request_open(
-    tmp_path, enabled
-):
+def test_no_progress_drops_delivered_rows_and_new_neighbour_keeps_request_open(tmp_path, enabled):
     root = _ctx_publication(tmp_path)
     planner = _planner(root, tmp_path, enabled=enabled)
     basic = {"question": "lighthouse", "mode": "basic"}

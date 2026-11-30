@@ -164,6 +164,8 @@ class QueryPlanner:
                 "visible_set": None,
                 "snapshot_fingerprint": None,
                 "progress": [],
+                # The unfinished step keeps its own input until it completes (§9).
+                "pending": {"step": "initial", "input": request},
                 "outcome": None,
                 "reason": None,
             }
@@ -178,7 +180,7 @@ class QueryPlanner:
                 }
                 state["deadline"] = time.time() + DEADLINE_SECONDS
             self._save(state)
-            return self._step(state, request, refinement=False)
+            return self._step(state)
 
     def resume(self, key: str, understanding: Mapping[str, Any]) -> QueryPlanResult:
         """Replay a completed request or retry its unfinished step; changed input conflicts."""
@@ -192,11 +194,24 @@ class QueryPlanner:
         with self._lock(key):
             state = self._require(key)
             self._check_identity(state)
+            if state["outcome"] == "sufficient":
+                raise ValueError(
+                    f"request key conflict: {key!r} already completed with a host assessment"
+                )
             if request["question"] != state["input"]["question"]:
                 raise ValueError(
                     "request key conflict: a refinement must keep the original question"
                 )
-            return self._step(state, request, refinement=True)
+            pending = state.get("pending")
+            if pending is not None and pending["input"] != request:
+                raise ValueError(
+                    f"request key conflict: {key!r} has an unfinished {pending['step']} step "
+                    "with different input; resume it first"
+                )
+            if pending is None:
+                state["pending"] = {"step": "refinement", "input": request}
+                self._save(state)
+            return self._step(state)
 
     def assess(self, key: str, *, supporting: list[str]) -> QueryPlanResult:
         """Record the host's ``sufficient`` assessment for request ``key``.
@@ -235,7 +250,7 @@ class QueryPlanner:
                 }
             )
             reason = "host assessment named supporting Evidence"
-            state.update(outcome="sufficient", reason=reason, supporting=supporting)
+            state.update(outcome="sufficient", reason=reason, supporting=supporting, pending=None)
             plan = {
                 **state["result"]["plan"],
                 "outcome": "sufficient",
@@ -258,18 +273,20 @@ class QueryPlanner:
             raise ValueError(
                 f"request key conflict: {state['key']!r} was started with different input"
             )
-        if "result" in state:
-            # Completed steps and outcomes are replayed as recorded, never re-executed (§9).
-            return msgspec.convert(state["result"], QueryPlanResult)
-        return self._step(state, request, refinement=False)
+        if state["outcome"] != "sufficient" and state.get("pending") is not None:
+            # Retry the unfinished step with its own input under the remaining allowance.
+            return self._step(state)
+        # Completed steps are replayed as recorded, never re-executed (§9); the record
+        # holds Evidence identities and coverage only, so replay supplies no new text.
+        return msgspec.convert(state["result"], QueryPlanResult)
 
     # ------------------------------------------------------------------
     # Plan execution.
     # ------------------------------------------------------------------
 
-    def _step(
-        self, state: dict[str, Any], request: dict[str, Any], *, refinement: bool
-    ) -> QueryPlanResult:
+    def _step(self, state: dict[str, Any]) -> QueryPlanResult:
+        pending = state["pending"]
+        request, refinement = pending["input"], pending["step"] == "refinement"
         mode = request["mode"]
         plan: dict[str, Any] = {
             "key": state["key"],
@@ -289,15 +306,17 @@ class QueryPlanner:
         try:
             if policy is not None:
                 ledger = state["ledger"]
-                if refinement:
+                if refinement and not pending.get("admitted"):
                     if ledger["refinements"] >= policy["refinements"]:
                         raise _BudgetExhausted(f"refinement limit {policy['refinements']} reached")
                     ledger["refinements"] += 1
+                    pending["admitted"] = True  # a retried refinement is counted once
                 if mode != "global" and len(ledger["evidence_ids"]) >= policy["evidence_units"]:
                     raise _BudgetExhausted(
                         f"evidence unit limit {policy['evidence_units']} reached"
                     )
-            # One reservation covers loading, seed lookup and the retrieval.
+            # One reservation covers loading, seed lookup and the retrieval; each
+            # graph call reserves its own.
             self._reserve(state)
             snapshot = self._snapshot(state)
             plan["visible_set"] = state["visible_set"]
@@ -307,12 +326,19 @@ class QueryPlanner:
         seen = {
             item for step in state["progress"] for item in step["evidence_ids"] + step["context"]
         }
-        ids = [row.evidence.id for row in evidence]
         stalled = outcome in ("evidence_returned", "unsupported")
-        if refinement and stalled and not (set(ids + context) - seen):
-            outcome, reason = "unsupported", "no-progress"
+        if refinement and stalled:
+            evidence = [row for row in evidence if row.evidence.id not in seen]
+            if evidence:
+                outcome, reason = "evidence_returned", "evidence returned for host review"
+            elif set(context) - seen:
+                # New graph context is progress: earlier Evidence stays assessable.
+                outcome, reason = "context_returned", "new graph context, no new Evidence"
+            else:
+                outcome, reason = "unsupported", "no-progress"
+        ids = [row.evidence.id for row in evidence]
         status = outcome
-        if status == "evidence_returned":
+        if status in ("evidence_returned", "context_returned"):
             outcome = None  # the request stays open until the host assesses it
         state["progress"].append(
             {
@@ -324,7 +350,7 @@ class QueryPlanner:
                 "outcome": outcome,
             }
         )
-        state["outcome"], state["reason"] = outcome, reason
+        state["outcome"], state["reason"], state["pending"] = outcome, reason, None
         if policy is not None:
             ledger = state["ledger"]
             plan["budget"] = {
@@ -341,7 +367,16 @@ class QueryPlanner:
             }
         plan.update(outcome=outcome, reason=reason, progress=len(state["progress"]))
         result = QueryPlanResult(plan=plan, evidence=evidence, outcome=outcome, reason=reason)
-        state["result"] = msgspec.to_builtins(result)
+        record = msgspec.structs.replace(
+            result,
+            evidence=[
+                msgspec.structs.replace(
+                    row, evidence=msgspec.structs.replace(row.evidence, text=""), snippet=""
+                )
+                for row in evidence
+            ],
+        )
+        state["result"] = msgspec.to_builtins(record)
         self._save(state)
         return result
 
@@ -391,8 +426,8 @@ class QueryPlanner:
                 return "needs_clarification", "seed does not resolve to exactly one Entity: " + (
                     ", ".join(item["seed"] for item in plan["ambiguous_seeds"])
                 )
-            self._reserve(state)  # the graph step
             if mode == "path":
+                self._reserve(state)  # the graph step
                 path = snapshot.shortest_path(
                     titles[0], titles[1], direction=direction, scope=scope, max_depth=depth
                 )
@@ -403,6 +438,7 @@ class QueryPlanner:
                 retrieve = {"graph_seed_titles": path, "graph_max_depth": 0}
             else:
                 for title in titles:
+                    self._reserve(state)  # each graph call is one knowledge operation
                     reached = snapshot.related_pages(
                         title, direction=direction, scope=scope, max_depth=depth
                     )
@@ -410,6 +446,7 @@ class QueryPlanner:
                 plan["graph_context"] = list(context)
                 retrieve = {"graph_seed_titles": titles, "graph_max_depth": depth}
             retrieve.update(graph_scope=scope, graph_direction=direction)
+            self._check_deadline(state)  # graph work may have crossed it
         rows = snapshot.retrieve(state["input"]["question"], limit=limit, **retrieve)
         policy = state.get("budget_policy")
         if policy is None:
@@ -447,14 +484,18 @@ class QueryPlanner:
         if policy is None:
             return
         ledger = state["ledger"]
-        if time.time() >= state["deadline"]:
-            raise _BudgetExhausted(f"deadline of {policy['deadline_seconds']} seconds reached")
+        self._check_deadline(state)
         if ledger["knowledge_operations"] >= policy["knowledge_operations"]:
             raise _BudgetExhausted(
                 f"knowledge operation limit {policy['knowledge_operations']} reached"
             )
         ledger["knowledge_operations"] += 1
         self._save(state)
+
+    def _check_deadline(self, state: dict[str, Any]) -> None:
+        policy = state.get("budget_policy")
+        if policy is not None and time.time() >= state["deadline"]:
+            raise _BudgetExhausted(f"deadline of {policy['deadline_seconds']} seconds reached")
 
     # ------------------------------------------------------------------
     # Request identity and persistence.
