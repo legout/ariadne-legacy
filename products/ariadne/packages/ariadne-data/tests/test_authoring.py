@@ -285,28 +285,26 @@ def test_proposal_inputs_document_batch_ceiling_is_opt_in(tmp_path, enabled):
     docs = project / "data" / "docs"
     docs.mkdir(parents=True)
     (docs / "a.md").write_text(
-        "# a\n" + "x" * (authoring_inputs.EVIDENCE_PART_CHARS + 5), encoding="utf-8"
+        "# a\n" + "x" * 20_005, encoding="utf-8"
     )
     if enabled is not None:
         with (project / "ariadne.yaml").open("a", encoding="utf-8") as f:
             f.write(f"authoring:\n  document_response_budget_enabled: {str(enabled).lower()}\n")
     api = AuthoringProject(project)
     started = api.start_proposal()
-    limit = authoring.MAX_DOCUMENTS_PER_CALL
+    ok = api.inputs(started["proposal"], documents=["a.md"] * 16)
+    assert len(ok["documents"]) == 16
 
-    ok = api.inputs(started["proposal"], documents=["a.md"] * limit)
-    assert len(ok["documents"]) == limit
-
-    beyond = ["a.md"] * (limit + 4)
+    seventeen = ["a.md"] * 17
     if enabled:
         with pytest.raises(ValueError, match="bound"):
-            api.inputs(started["proposal"], documents=beyond)
+            api.inputs(started["proposal"], documents=seventeen)
         return
-    result = api.inputs(started["proposal"], documents=beyond)
-    assert len(result["documents"]) == limit + 4
+    result = api.inputs(started["proposal"], documents=seventeen)
+    assert len(result["documents"]) == 17
     for doc in result["documents"]:  # same stable part/digest/completeness as ever
         assert doc["part"] == 1 and doc["parts"] == 2 and doc["complete"] is False
-        assert len(doc["text"]) == authoring_inputs.EVIDENCE_PART_CHARS
+        assert len(doc["text"]) == 20_000
         assert doc["digest"] == ok["documents"][0]["digest"]
 
 
