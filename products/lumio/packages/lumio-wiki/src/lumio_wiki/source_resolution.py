@@ -42,11 +42,12 @@ SOURCE_MATCH_CANONICAL_TITLE = "canonical-title"
 SOURCE_MATCH_ALIAS = "alias"
 SOURCE_MATCH_PATH = "path"
 
-#: Bounded suggestion surface (issue #176: never dump unbounded registries).
+#: Suggestion ceiling (issue #176). Applies only when
+#: ``LUMIO_MAINTENANCE_REPORT_BUDGET_ENABLED`` is on (ADR-0030, K5).
 MAX_SUGGESTIONS = 8
 
-#: Bounded ambiguity surface (issue #176: a page may declare arbitrarily
-#: many sources; the candidate set is capped with a truthful truncation note).
+#: Ambiguity-candidate ceiling (issue #176), same switch; the truncation note
+#: stays truthful when it applies.
 MAX_CANDIDATES = 8
 
 
@@ -82,6 +83,12 @@ def _words(value: str) -> set[str]:
     return {word for word in re.split(r"[^a-z0-9]+", value.lower()) if len(word) >= 4}
 
 
+def _ceiling(limit: int) -> int | None:
+    from lumio_wiki.env_loader import maintenance_report_budget_enabled
+
+    return limit if maintenance_report_budget_enabled() else None
+
+
 def suggest_source_ids(known_ids, query: str) -> list[str]:
     """Return a bounded, sorted set of close registered Source IDs.
 
@@ -89,7 +96,8 @@ def suggest_source_ids(known_ids, query: str) -> list[str]:
     a Canonical Page Title shape ("Atlas Series Product Catalog") points at
     the registered id shape (``atlas-series-product-catalog``); a partial
     title ("Atlas Catalog Wrong") still overlaps on its significant words.
-    Bounded to :data:`MAX_SUGGESTIONS` (issue #176: never dump registries).
+    Bounded to :data:`MAX_SUGGESTIONS` only when
+    ``LUMIO_MAINTENANCE_REPORT_BUDGET_ENABLED`` is on; otherwise every close id.
     """
     needle = _normalize(query)
     if not needle:
@@ -104,7 +112,7 @@ def suggest_source_ids(known_ids, query: str) -> list[str]:
             matches.add(source_id)
         elif query_words and query_words & _words(source_id):
             matches.add(source_id)
-    return sorted(matches)[:MAX_SUGGESTIONS]
+    return sorted(matches)[: _ceiling(MAX_SUGGESTIONS)]
 
 
 def _identity(source_id: str, page: CompiledPage) -> SourceIdentity:
@@ -183,7 +191,8 @@ def _by_page_identity(pages: list[CompiledPage], query: str, known_ids) -> Sourc
             if source_id not in seen:
                 seen.add(source_id)
                 ordered.append((source_id, page))
-        truncated_count = max(len(ordered) - MAX_CANDIDATES, 0)
+        shown = _ceiling(MAX_CANDIDATES)
+        truncated_count = max(len(ordered) - shown, 0) if shown is not None else 0
         note = (
             f"{truncated_count} more declared source id(s) not shown — inspect "
             "the matched page's sources frontmatter for the complete set"
@@ -193,7 +202,7 @@ def _by_page_identity(pages: list[CompiledPage], query: str, known_ids) -> Sourc
         return SourceResolution(
             outcome=OUTCOME_AMBIGUOUS,
             matched_by=matched_by,
-            candidates=[_identity(source_id, page) for source_id, page in ordered[:MAX_CANDIDATES]],
+            candidates=[_identity(source_id, page) for source_id, page in ordered[:shown]],
             note=note,
         )
 

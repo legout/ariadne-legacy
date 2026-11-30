@@ -114,6 +114,13 @@ RETRIEVAL_GRAPH_BUDGET_ENABLED_ENV_VAR: Final[str] = "LUMIO_RETRIEVAL_GRAPH_BUDG
 #: (still non-interactive: GIT_TERMINAL_PROMPT=0, askpass suppressed, no stdin).
 GIT_PROBE_TIMEOUT_BUDGET_ENABLED_ENV_VAR: Final[str] = "LUMIO_GIT_PROBE_TIMEOUT_BUDGET_ENABLED"
 
+#: Trusted-local switch (ADR-0030, K:maintenance.report): a truthy value
+#: restores the fixed slices only: 10-entry Dream duplicate and synthesis lists
+#: and 8 source suggestions / ambiguity candidates. Absent or false lists every
+#: eligible entry. Omitted SDK arguments (diagnostic samples, source-coverage
+#: sample, impact depth/pages) keep their defaults in both modes.
+MAINTENANCE_REPORT_BUDGET_ENABLED_ENV_VAR: Final[str] = "LUMIO_MAINTENANCE_REPORT_BUDGET_ENABLED"
+
 #: The explicit Lumio configuration allowlist (issue #161, ADR-0019).
 #: ``.env`` discovery loads ONLY these keys; arbitrary project keys never
 #: enter ``os.environ``. Credential keys are deliberately absent: setup never
@@ -138,6 +145,7 @@ ENV_ALLOWLIST: Final[frozenset[str]] = frozenset(
         CAPTURE_DISCOVERY_BUDGET_ENABLED_ENV_VAR,
         RETRIEVAL_GRAPH_BUDGET_ENABLED_ENV_VAR,
         GIT_PROBE_TIMEOUT_BUDGET_ENABLED_ENV_VAR,
+        MAINTENANCE_REPORT_BUDGET_ENABLED_ENV_VAR,
     }
 )
 
@@ -327,3 +335,9 @@ def load_project_config(start_dir: str | Path | None = None) -> dict[str, str]:
         elif key in file_values:
             config[key] = file_values[key]
     return config
+
+
+def maintenance_report_budget_enabled() -> bool:
+    """True when trusted local setting ``LUMIO_MAINTENANCE_REPORT_BUDGET_ENABLED`` is on."""
+    value = load_project_config().get(MAINTENANCE_REPORT_BUDGET_ENABLED_ENV_VAR, "")
+    return value.strip().lower() in {"1", "true", "yes", "on"}

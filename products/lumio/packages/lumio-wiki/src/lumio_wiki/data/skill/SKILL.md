@@ -321,14 +321,16 @@ Knowledge Base connected:
    advisory, never validation errors): `source_coverage_*` counts report
    registered Knowledge Sources that NO published page declares in
    `sources[].id` (abandoned or incomplete distillation), with a bounded
-   sample and a truncation flag; `source_drift_*` findings report declared
+   sample (default 10) and a truncation flag; `source_drift_*` findings report declared
    sources that drifted from the private registry. Distill stranded sources
    through the ordinary ingest route (a worktree edit), or retire them via
    `source retire` if they will never contribute.
 4. Route duplicate-identity candidates: `duplicate_candidates` in the dream
    report lists read-only possible-duplicate Entity pairs (shared alias,
-   shared Canonical Page Title, or same-type title-token overlap), bounded
-   and ranked strongest-first. For each pair you review and agree is one
+   shared Canonical Page Title, or same-type title-token overlap), ranked
+   strongest-first: all eligible pairs by default, the strongest 10 only when
+   the trusted local setting `LUMIO_MAINTENANCE_REPORT_BUDGET_ENABLED=true`
+   is on. For each pair you review and agree is one
    Entity, use the EXISTING explicit merge path —
    `lumio-wiki merge-entity <kb> <retired-entity-id> <surviving-entity-id>`
    — which applies one reviewed worktree edit (claims retarget, links repair,
@@ -341,15 +343,16 @@ Knowledge Base connected:
    suggests a shared-topic page). Disputed, superseded, literal, and
    dangling targets never justify a pair. Author any synthetic page yourself
    and write it through the ordinary `ingest` route; nothing is
-   authored or staged automatically (ADR-0021).
+   authored or staged automatically (ADR-0021). The list is complete by
+   default and capped at 10 only under the same trusted local setting.
 6. Inspect one page's reach: `lumio-wiki dream <kb> --impact "<title or
    entity id>"` appends the transitive-impact block for that one page: its
    direct canonical in/out neighbors and the depth-bounded set of pages
    reachable from it, grouped by hop distance. `--impact-scope discovery`
    widens traversal with Extracted References; discovery edges select pages to inspect only —
    they are never Evidence and never support a conclusion.
-   The report is bounded (`max_depth` 3, `max_pages` 100) and ranks nothing
-   across the Knowledge Base.
+   The report defaults to `max_depth` 3 / `max_pages` 100 (an explicit larger
+   request is honored) and ranks nothing across the Knowledge Base.
 7. `lumio-wiki dream <kb> --stage [--limit N]` — apply the top repairs as
    ordinary worktree edits (authored Markdown links; nothing commits).
    Review the diff with Git; publication still requires the exact-revision

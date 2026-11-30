@@ -699,6 +699,25 @@ def test_source_coverage_sample_is_sorted_bounded_and_truncated(tmp_path: Path):
     assert report.truncated is True
 
 
+@pytest.mark.parametrize("setting", [None, "true"])
+def test_source_coverage_sample_default_is_retained_in_both_modes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, setting: str | None
+):
+    """Omitted sample_limit stays 10 in both modes; explicit 25 lists all 25 (#291)."""
+    monkeypatch.delenv("LUMIO_MAINTENANCE_REPORT_BUDGET_ENABLED", raising=False)
+    if setting is not None:
+        monkeypatch.setenv("LUMIO_MAINTENANCE_REPORT_BUDGET_ENABLED", setting)
+    registry = SourceRegistry(tmp_path / "coverage-registry")
+    for i in range(25):
+        registry.register_source(f"src-{i:02d}", b"bytes")
+    kb = _drift_kb([])
+    omitted = lw.run_source_coverage_check(kb, registry)
+    assert len(omitted.sample) == 10 and omitted.truncated is True
+    larger = lw.run_source_coverage_check(kb, registry, sample_limit=25)
+    assert len(larger.sample) == 25 and larger.truncated is False
+    assert len(lw.run_source_coverage_check(kb, registry, sample_limit=3).sample) == 3
+
+
 def test_source_coverage_retired_sources_still_reported(tmp_path: Path):
     """Retirement is lifecycle state, not distillation: still unreferenced."""
     registry = _coverage_registry(tmp_path)

@@ -9,6 +9,7 @@ suggestions on unknown input; and never a guess.
 
 from __future__ import annotations
 
+import pytest
 from lumio_wiki.records import CompiledPage, Source
 from lumio_wiki.source_resolution import (
     MAX_SUGGESTIONS,
@@ -56,7 +57,17 @@ KNOWN = {"atlas-heatworks-product-catalog", "handbook-src", "alpha-src", "beta-s
 # ---------------------------------------------------------------------------
 
 
-def test_suggest_is_bounded_and_empty_on_no_match():
+@pytest.fixture
+def switch_on(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("LUMIO_MAINTENANCE_REPORT_BUDGET_ENABLED", "true")
+
+
+@pytest.fixture(autouse=True)
+def _switch_absent(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("LUMIO_MAINTENANCE_REPORT_BUDGET_ENABLED", raising=False)
+
+
+def test_suggest_is_bounded_and_empty_on_no_match(switch_on):
     many = {f"team-src-{i}" for i in range(50)}
     assert len(suggest_source_ids(many, "team-src")) == MAX_SUGGESTIONS
     assert suggest_source_ids(KNOWN, "unrelated query") == []
@@ -99,7 +110,17 @@ def test_resolve_partially_registered_multi_source_page_stays_ambiguous():
     }
 
 
-def test_resolve_ambiguity_is_bounded_with_truthful_truncation_note():
+def test_suggestions_and_ambiguity_are_complete_when_switch_off():
+    """Off: every close id and every declared source is listed, with no truncation note (#291)."""
+    many = [f"src-{i}" for i in range(30)]
+    assert len(suggest_source_ids(set(many), "src")) == 30
+    result = resolve_source([_page("Wide", "wide.md", many)], set(many), "Wide")
+    assert result.outcome == OUTCOME_AMBIGUOUS
+    assert len(result.candidates) == 30
+    assert result.note == ""
+
+
+def test_resolve_ambiguity_is_bounded_with_truthful_truncation_note(switch_on):
     # Issue #176: a page may declare arbitrarily many sources; the candidate
     # set is capped and the truncation is disclosed — never an unbounded dump.
     from lumio_wiki.source_resolution import MAX_CANDIDATES

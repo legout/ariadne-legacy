@@ -212,8 +212,15 @@ def test_candidates_stably_ranked_strongest_first(kb_root: Path):
     assert keys == sorted(keys)
 
 
-def test_candidates_bounded_by_limit(kb_root: Path):
-    for n in range(lw.SYNTHESIS_CANDIDATE_LIMIT + 2):
+@pytest.mark.parametrize(("setting", "capped"), [(None, False), ("false", False), ("true", True)])
+def test_candidates_bounded_by_limit(
+    kb_root: Path, monkeypatch: pytest.MonkeyPatch, setting: str | None, capped: bool
+):
+    """The 10-entry list applies only when LUMIO_MAINTENANCE_REPORT_BUDGET_ENABLED is on (#291)."""
+    monkeypatch.delenv("LUMIO_MAINTENANCE_REPORT_BUDGET_ENABLED", raising=False)
+    if setting is not None:
+        monkeypatch.setenv("LUMIO_MAINTENANCE_REPORT_BUDGET_ENABLED", setting)
+    for n in range(12):  # plus the fixture's own claimant of Acme = 13
         _add_page(
             kb_root,
             f"s-{n}.md",
@@ -222,7 +229,9 @@ def test_candidates_bounded_by_limit(kb_root: Path):
             claims=_claims(f"s-{n}-uses-acme", "uses", "entity:acme-corp", f"Syn Page {n}"),
         )
     report = lw.run_dream_cycle(kb_root)
-    assert report.synthesis_count == lw.SYNTHESIS_CANDIDATE_LIMIT
+    # 13 claimants of Acme -> 13 direct + C(13, 2) = 78 shared-object pairs (hand-worked).
+    expected = lw.SYNTHESIS_CANDIDATE_LIMIT if capped else 13 + 78
+    assert report.synthesis_count == expected
 
 
 def test_finder_is_pure_over_given_pages(kb_root: Path):

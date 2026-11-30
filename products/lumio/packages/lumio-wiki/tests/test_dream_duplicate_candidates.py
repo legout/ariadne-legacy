@@ -134,11 +134,20 @@ def test_candidates_stably_ranked_strongest_first(kb_root: Path):
     assert keys == sorted(keys)
 
 
-def test_candidates_bounded_by_limit(kb_root: Path):
-    for n in range(lw.DUPLICATE_CANDIDATE_LIMIT + 2):
+@pytest.mark.parametrize(("setting", "capped"), [(None, False), ("false", False), ("true", True)])
+def test_candidates_bounded_by_limit(
+    kb_root: Path, monkeypatch: pytest.MonkeyPatch, setting: str | None, capped: bool
+):
+    """The 10-entry list applies only when LUMIO_MAINTENANCE_REPORT_BUDGET_ENABLED is on (#291)."""
+    monkeypatch.delenv("LUMIO_MAINTENANCE_REPORT_BUDGET_ENABLED", raising=False)
+    if setting is not None:
+        monkeypatch.setenv("LUMIO_MAINTENANCE_REPORT_BUDGET_ENABLED", setting)
+    for n in range(12):  # plus the fixture's own Acme Corp = 13 same-title entities
         _add_page(kb_root, f"acme-{n}.md", f"entity:acme-{n}", "Acme Corp")
     report = lw.run_dream_cycle(kb_root)
-    assert report.duplicate_count == lw.DUPLICATE_CANDIDATE_LIMIT
+    # 13 same-title entities -> C(13, 2) = 78 duplicate pairs (hand-worked).
+    expected = lw.DUPLICATE_CANDIDATE_LIMIT if capped else 78
+    assert report.duplicate_count == expected
 
 
 def test_duplicate_entity_ids_are_not_self_candidates(kb_root: Path):

@@ -10614,9 +10614,11 @@ def build_parser() -> argparse.ArgumentParser:
             "Title, alias, or page path to ONE registered Knowledge Source "
             "when the mapping is unambiguous, and report identity and "
             "availability metadata (issue #176). Ambiguity is reported "
-            "truthfully with bounded candidates — no guess is made; unknown "
-            "input returns a bounded set of close Source IDs or the exact "
-            "discovery command. Never issues a signed URL (that is "
+            "truthfully with candidates (all of them by default; at most 8 "
+            "when LUMIO_MAINTENANCE_REPORT_BUDGET_ENABLED is on, with an "
+            "omitted-count note) — no guess is made; unknown input returns "
+            "the close Source IDs (at most 8 when that setting is on) or the "
+            "exact discovery command. Never issues a signed URL (that is "
             "'source link' only)."
         ),
     )

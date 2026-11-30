@@ -30,6 +30,7 @@ from typing import Literal
 import msgspec
 
 from lumio_wiki.artifact_store import SourceBindingManifest
+from lumio_wiki.env_loader import maintenance_report_budget_enabled
 from lumio_wiki.knowledge_base import (
     GRAPH_SCOPE_CANONICAL,
     GRAPH_SCOPE_DISCOVERY,
@@ -308,7 +309,8 @@ def _revision_routing_fields(kb: KnowledgeBase, page_path: str) -> dict:
 # automatic merging; issue #172 keeps resolution review-only).
 # ---------------------------------------------------------------------------
 
-#: Default bound on duplicate-identity candidates carried on a DreamReport.
+#: Bound on duplicate-identity candidates carried on a DreamReport; applies only
+#: when ``LUMIO_MAINTENANCE_REPORT_BUDGET_ENABLED`` is on (ADR-0030, K3).
 DUPLICATE_CANDIDATE_LIMIT = 10
 
 #: Signal tiers, strongest last (the tier value). ``signals_rank`` carries the
@@ -340,7 +342,7 @@ class DuplicateEntityCandidate:
 # nothing is authored or staged automatically.
 # ---------------------------------------------------------------------------
 
-#: Default bound on synthesis candidates carried on a DreamReport.
+#: Bound on synthesis candidates carried on a DreamReport; same switch.
 SYNTHESIS_CANDIDATE_LIMIT = 10
 
 #: Support tiers, strongest value last. Only accepted entity-to-entity Claims
@@ -577,22 +579,35 @@ def find_transitive_impact(
     rather than guessing. Direct in/out edges are always canonical (accepted
     Claims); the depth census runs over ``scope``. Deterministic: every group
     is sorted Canonical Page Titles. Read-only and model-free.
+
+    ``max_depth`` / ``max_pages`` default to 3 / 100 in both modes (the requested
+    reach); explicit larger values are honored.
     """
     resolution = kb.resolve_entity(name)
     entity = resolution.entity
     if entity is None:
         return TransitiveImpactReport(seed_title=name, entity_id=None, scope=scope, found=False)
+    # related_pages' own 50-title default must not cut a direct-neighbour listing.
+    direct_results = len(kb.pages)
     direct_in = tuple(
         sorted(
             kb.related_pages(
-                entity.title, direction="incoming", scope=GRAPH_SCOPE_CANONICAL, max_depth=1
+                entity.title,
+                direction="incoming",
+                scope=GRAPH_SCOPE_CANONICAL,
+                max_depth=1,
+                max_results=direct_results,
             )
         )
     )
     direct_out = tuple(
         sorted(
             kb.related_pages(
-                entity.title, direction="outgoing", scope=GRAPH_SCOPE_CANONICAL, max_depth=1
+                entity.title,
+                direction="outgoing",
+                scope=GRAPH_SCOPE_CANONICAL,
+                max_depth=1,
+                max_results=direct_results,
             )
         )
     )
@@ -864,6 +879,8 @@ def run_source_coverage_check(
     ``status`` discloses why the registry tier was skipped when the caller
     already knows (the CLI resolver passes a fixed reason when no registry
     could be resolved); it is honored only when ``registry`` is None.
+
+    ``sample_limit`` defaults to 10 in both modes; an explicit larger value is honored.
     """
     if registry is None:
         return SourceCoverageReport(status=status or "not checked: no private Source Registry")
@@ -974,8 +991,11 @@ def _run_dream_cycle_loaded(
         manifest_status=manifest_status,
     )
     coverage = run_source_coverage_check(kb, coverage_registry, status=coverage_status)
-    duplicates = find_duplicate_entity_candidates(kb.pages)[:DUPLICATE_CANDIDATE_LIMIT]
-    synthesis = find_synthesis_candidates(kb.pages)[:SYNTHESIS_CANDIDATE_LIMIT]
+    capped = maintenance_report_budget_enabled()
+    duplicates = find_duplicate_entity_candidates(kb.pages)[
+        : DUPLICATE_CANDIDATE_LIMIT if capped else None
+    ]
+    synthesis = find_synthesis_candidates(kb.pages)[: SYNTHESIS_CANDIDATE_LIMIT if capped else None]
     impact = (
         find_transitive_impact(kb, impact_target, scope=impact_scope)
         if impact_target is not None
