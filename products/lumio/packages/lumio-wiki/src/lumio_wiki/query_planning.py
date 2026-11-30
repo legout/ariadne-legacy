@@ -1,0 +1,570 @@
+"""Model-free Query Planner over one exact local Published Version (spec 0012 §5).
+
+Core executes explicit ``basic``/``local``/``path`` plan steps from validated
+structured host understanding; it never runs a tool script, selects a mode from
+natural language, or answers. ``global`` needs prepared Community Reports and
+reports ``capability_unavailable`` instead of answering from local pages.
+
+Request work budget (ADR-0030): off unless trusted construction config sets
+``query_plan.work_budget_enabled``. Off persists only request facts (pin,
+visible set, input/key, progress, outcome): no ledger, clock or quantity/time
+refusal. On starts the clock at admission, reserves each knowledge operation in
+a persisted ledger before the work starts (loading included), debits failures,
+and keeps the original policy, counters and deadline across resume.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import tempfile
+import time
+from collections.abc import Iterator, Mapping
+from contextlib import contextmanager
+from pathlib import Path
+from typing import Any
+
+import msgspec
+
+from lumio_wiki.knowledge_base import (
+    DEFAULT_GRAPH_MAX_DEPTH,
+    GRAPH_DIRECTION_OUTGOING,
+    GRAPH_DIRECTIONS,
+    GRAPH_SCOPE_DISCOVERY,
+    GRAPH_SCOPE_VALUES,
+    KnowledgeBaseError,
+)
+from lumio_wiki.location import KnowledgeBaseSnapshot, PublishedFilesystemLocation
+from lumio_wiki.records import QueryPlanResult, RetrievalResult
+
+__all__ = ["QUERY_MODES", "QueryPlanner"]
+
+QUERY_MODES = ("basic", "local", "path", "global")
+
+# Spec 0012 §5.3 service limits; they apply only when the request budget is on.
+MAX_KNOWLEDGE_OPERATIONS = 16
+MAX_REFINEMENTS = 2
+MAX_EVIDENCE_UNITS = 32
+MAX_EVIDENCE_CHARACTERS = 48_000
+DEADLINE_SECONDS = 90
+
+_DEFAULT_LIMIT = 5  # KnowledgeBase.retrieve's documented default
+_DEFAULT_LOCAL_DEPTH = 2  # KnowledgeBase.retrieve's graph_max_depth default
+_GRAPH_FIELDS = ("seeds", "scope", "direction", "depth")
+_FIELDS = frozenset({"question", "mode", "limit", *_GRAPH_FIELDS})
+
+
+def _positive_int(value: Any, minimum: int) -> bool:
+    return type(value) is int and value >= minimum
+
+
+def _validate(understanding: Any) -> dict[str, Any]:
+    """Return the validated structured input or raise ``ValueError``."""
+    if not isinstance(understanding, Mapping):
+        raise ValueError("query understanding must be a mapping")
+    unknown = sorted(set(understanding) - _FIELDS)
+    if unknown:
+        raise ValueError(f"unsupported query understanding fields: {', '.join(unknown)}")
+    question = understanding.get("question")
+    if not isinstance(question, str) or not question.strip():
+        raise ValueError("question must be a non-empty string")
+    mode = understanding.get("mode")
+    if mode not in QUERY_MODES:
+        raise ValueError(f"mode must be one of {', '.join(QUERY_MODES)}")
+    if "limit" in understanding and not _positive_int(understanding["limit"], 1):
+        raise ValueError("limit must be a positive integer")
+    if mode in ("basic", "global"):
+        present = [name for name in _GRAPH_FIELDS if name in understanding]
+        if present:
+            raise ValueError(f"{mode} mode does not accept: {', '.join(present)}")
+        return dict(understanding)
+    seeds = understanding.get("seeds")
+    if (
+        not isinstance(seeds, list)
+        or not all(isinstance(seed, str) and seed for seed in seeds)
+        or not seeds
+    ):
+        raise ValueError(f"{mode} mode needs seeds as a non-empty list of names")
+    if mode == "path" and len(seeds) != 2:
+        raise ValueError("path mode needs exactly two seeds (source, target)")
+    for name, allowed in (("scope", GRAPH_SCOPE_VALUES), ("direction", GRAPH_DIRECTIONS)):
+        if name in understanding and (
+            not isinstance(understanding[name], str) or understanding[name] not in allowed
+        ):
+            raise ValueError(f"{name} must be one of {', '.join(sorted(allowed))}")
+    if "depth" in understanding and not _positive_int(understanding["depth"], 0):
+        raise ValueError("depth must be a non-negative integer")
+    return dict(understanding)
+
+
+def _visible_set(snapshot: KnowledgeBaseSnapshot) -> str:
+    # A local publication has no reader filter: every loaded page is visible.
+    paths = "\n".join(sorted(page.path for page in snapshot.pages))
+    return "sha256:" + hashlib.sha256(paths.encode("utf-8")).hexdigest()
+
+
+class _BudgetExhausted(Exception):
+    pass
+
+
+_LIMITS = {
+    "knowledge_operations": MAX_KNOWLEDGE_OPERATIONS,
+    "refinements": MAX_REFINEMENTS,
+    "evidence_units": MAX_EVIDENCE_UNITS,
+    "evidence_characters": MAX_EVIDENCE_CHARACTERS,
+    "deadline_seconds": DEADLINE_SECONDS,
+}
+
+
+class QueryPlanner:
+    """Run explicit plan steps against one pinned local Published Version.
+
+    Each request key is serialized by an OS-level lock in ``state_dir``. The
+    budget policy in force when a request is admitted is persisted with it and
+    pinned for every later resume or refinement, whatever this planner's config.
+    """
+
+    def __init__(
+        self,
+        location: PublishedFilesystemLocation,
+        state_dir: str | Path,
+        *,
+        config: Mapping[str, Any] | None = None,
+    ) -> None:
+        if not isinstance(location, PublishedFilesystemLocation):
+            raise TypeError("QueryPlanner needs a PublishedFilesystemLocation")
+        self._location = location
+        self._state_dir = Path(state_dir)
+        section = (config or {}).get("query_plan") or {}
+        self._budget_enabled = section.get("work_budget_enabled") is True
+
+    # ------------------------------------------------------------------
+    # Public operations.
+    # ------------------------------------------------------------------
+
+    def start(self, key: str, understanding: Mapping[str, Any]) -> QueryPlanResult:
+        """Start request ``key``; repeating the same input resumes it."""
+        request = _validate(understanding)
+        with self._lock(key):
+            state = self._load(key)
+            if state is not None:
+                return self._resume(state, request)
+            version = self._location.version or self._location.read_pointer()
+            if version is None:
+                raise KnowledgeBaseError(
+                    f"no published version pointer at {self._location.path}: nothing has "
+                    "been admitted at this destination yet"
+                )
+            state = {
+                "key": key,
+                "input": request,
+                "kb_identity": self._kb_identity(),
+                "published_version": version,
+                "visible_set": None,
+                "snapshot_fingerprint": None,
+                "progress": [],
+                # The unfinished step keeps its own input until it completes (§9).
+                "pending": {"step": "initial", "input": request},
+                "outcome": None,
+                "reason": None,
+            }
+            if self._budget_enabled:
+                # The request clock starts at admission (spec 0012 §5.3).
+                state["budget_policy"] = dict(_LIMITS)
+                state["ledger"] = {
+                    "knowledge_operations": 0,
+                    "refinements": 0,
+                    "evidence_ids": [],
+                    "evidence_characters": 0,
+                }
+                state["deadline"] = time.time() + DEADLINE_SECONDS
+            self._save(state)
+            return self._step(state)
+
+    def resume(self, key: str, understanding: Mapping[str, Any]) -> QueryPlanResult:
+        """Replay a completed request or retry its unfinished step; changed input conflicts."""
+        request = _validate(understanding)
+        with self._lock(key):
+            return self._resume(self._require(key), request)
+
+    def refine(self, key: str, understanding: Mapping[str, Any]) -> QueryPlanResult:
+        """Run a follow-up step that keeps the original question and version."""
+        request = _validate(understanding)
+        with self._lock(key):
+            state = self._require(key)
+            self._check_identity(state)
+            if state["outcome"] == "sufficient":
+                raise ValueError(
+                    f"request key conflict: {key!r} already completed with a host assessment"
+                )
+            if request["question"] != state["input"]["question"]:
+                raise ValueError(
+                    "request key conflict: a refinement must keep the original question"
+                )
+            pending = state.get("pending")
+            if pending is not None and pending["input"] != request:
+                raise ValueError(
+                    f"request key conflict: {key!r} has an unfinished {pending['step']} step "
+                    "with different input; resume it first"
+                )
+            if pending is None:
+                state["pending"] = {"step": "refinement", "input": request}
+                self._save(state)
+            return self._step(state)
+
+    def assess(self, key: str, *, supporting: list[str]) -> QueryPlanResult:
+        """Record the host's ``sufficient`` assessment for request ``key``.
+
+        ``supporting`` names Evidence unit IDs this request delivered; any other ID is
+        refused before state changes. Core never records ``sufficient`` on its own.
+        The result carries no new Evidence: the host already holds the named units.
+        """
+        if (
+            not isinstance(supporting, list)
+            or not supporting
+            or not all(isinstance(item, str) and item for item in supporting)
+        ):
+            raise ValueError("supporting must be a non-empty list of Evidence IDs")
+        with self._lock(key):
+            state = self._require(key)
+            self._check_identity(state)
+            if state["outcome"] is not None:
+                if state["outcome"] == "sufficient" and state.get("supporting") == supporting:
+                    return msgspec.convert(state["result"], QueryPlanResult)
+                raise ValueError(
+                    f"request key conflict: {key!r} already finished as {state['outcome']}"
+                )
+            delivered = {item for step in state["progress"] for item in step["evidence_ids"]}
+            missing = [item for item in supporting if item not in delivered]
+            if missing:
+                raise ValueError("Evidence not delivered by this request: " + ", ".join(missing))
+            state["progress"].append(
+                {
+                    "step": "assessment",
+                    "input": {"supporting": supporting},
+                    "evidence_ids": [],
+                    "context": [],
+                    "status": "sufficient",
+                    "outcome": "sufficient",
+                }
+            )
+            reason = "host assessment named supporting Evidence"
+            state.update(outcome="sufficient", reason=reason, supporting=supporting, pending=None)
+            plan = {
+                **state["result"]["plan"],
+                "outcome": "sufficient",
+                "reason": reason,
+                "progress": len(state["progress"]),
+                "supporting_evidence_ids": supporting,
+            }
+            result = QueryPlanResult(plan=plan, evidence=[], outcome="sufficient", reason=reason)
+            state["result"] = msgspec.to_builtins(result)
+            self._save(state)
+            return result
+
+    def read(self, key: str) -> dict[str, Any]:
+        """Return the persisted request facts for ``key``."""
+        return self._require(key)
+
+    def _resume(self, state: dict[str, Any], request: dict[str, Any]) -> QueryPlanResult:
+        self._check_identity(state)
+        if request != state["input"]:
+            raise ValueError(
+                f"request key conflict: {state['key']!r} was started with different input"
+            )
+        if state["outcome"] != "sufficient" and state.get("pending") is not None:
+            # Retry the unfinished step with its own input under the remaining allowance.
+            return self._step(state)
+        # Completed steps are replayed as recorded, never re-executed (§9); the record
+        # holds Evidence identities and coverage only, so replay supplies no new text.
+        return msgspec.convert(state["result"], QueryPlanResult)
+
+    # ------------------------------------------------------------------
+    # Plan execution.
+    # ------------------------------------------------------------------
+
+    def _step(self, state: dict[str, Any]) -> QueryPlanResult:
+        pending = state["pending"]
+        request, refinement = pending["input"], pending["step"] == "refinement"
+        mode = request["mode"]
+        plan: dict[str, Any] = {
+            "key": state["key"],
+            "question": state["input"]["question"],
+            "mode": mode,
+            "published_version": state["published_version"],
+            "visible_set": state["visible_set"],
+            "resolved_entity_ids": [],
+            "entity_matches": [],
+            "ambiguous_seeds": [],
+            "capabilities": [],
+            "fallbacks": [],
+        }
+        evidence: list[RetrievalResult] = []
+        context: list[str] = []
+        policy = state.get("budget_policy")
+        try:
+            if policy is not None:
+                ledger = state["ledger"]
+                if refinement and not pending.get("admitted"):
+                    if ledger["refinements"] >= policy["refinements"]:
+                        raise _BudgetExhausted(f"refinement limit {policy['refinements']} reached")
+                    ledger["refinements"] += 1
+                    pending["admitted"] = True  # a retried refinement is counted once
+                if mode != "global" and len(ledger["evidence_ids"]) >= policy["evidence_units"]:
+                    raise _BudgetExhausted(
+                        f"evidence unit limit {policy['evidence_units']} reached"
+                    )
+            # One reservation covers loading, seed lookup and the retrieval; each
+            # graph call reserves its own.
+            self._reserve(state)
+            snapshot = self._snapshot(state)
+            plan["visible_set"] = state["visible_set"]
+            outcome, reason = self._run(state, snapshot, request, plan, evidence, context)
+        except _BudgetExhausted as exc:
+            outcome, reason = "budget_exhausted", str(exc)
+        seen = {
+            item for step in state["progress"] for item in step["evidence_ids"] + step["context"]
+        }
+        stalled = outcome in ("evidence_returned", "unsupported")
+        if refinement and stalled:
+            evidence = [row for row in evidence if row.evidence.id not in seen]
+            if evidence:
+                outcome, reason = "evidence_returned", "evidence returned for host review"
+            elif set(context) - seen:
+                # New graph context is progress: earlier Evidence stays assessable.
+                outcome, reason = "context_returned", "new graph context, no new Evidence"
+            else:
+                outcome, reason = "unsupported", "no-progress"
+        ids = [row.evidence.id for row in evidence]
+        status = outcome
+        if status in ("evidence_returned", "context_returned"):
+            outcome = None  # the request stays open until the host assesses it
+        state["progress"].append(
+            {
+                "step": "refinement" if refinement else "initial",
+                "input": request,
+                "evidence_ids": ids,
+                "context": context,
+                "status": status,
+                "outcome": outcome,
+            }
+        )
+        state["outcome"], state["reason"], state["pending"] = outcome, reason, None
+        if policy is not None:
+            ledger = state["ledger"]
+            plan["budget"] = {
+                "consumed": dict(ledger),
+                "remaining": {
+                    "knowledge_operations": policy["knowledge_operations"]
+                    - ledger["knowledge_operations"],
+                    "refinements": policy["refinements"] - ledger["refinements"],
+                    "evidence_units": policy["evidence_units"] - len(ledger["evidence_ids"]),
+                    "evidence_characters": policy["evidence_characters"]
+                    - ledger["evidence_characters"],
+                },
+                "deadline": state["deadline"],
+            }
+        plan.update(outcome=outcome, reason=reason, progress=len(state["progress"]))
+        result = QueryPlanResult(plan=plan, evidence=evidence, outcome=outcome, reason=reason)
+        record = msgspec.structs.replace(
+            result,
+            evidence=[
+                msgspec.structs.replace(
+                    row, evidence=msgspec.structs.replace(row.evidence, text=""), snippet=""
+                )
+                for row in evidence
+            ],
+        )
+        state["result"] = msgspec.to_builtins(record)
+        self._save(state)
+        return result
+
+    def _run(
+        self,
+        state: dict[str, Any],
+        snapshot: KnowledgeBaseSnapshot,
+        request: dict[str, Any],
+        plan: dict[str, Any],
+        evidence: list[RetrievalResult],
+        context: list[str],
+    ) -> tuple[str, str]:
+        mode = request["mode"]
+        if mode == "global":
+            return "capability_unavailable", (
+                "Global Search needs prepared Community Reports for this exact Published "
+                "Version and visible set; none are prepared. Run the operator-side "
+                "community preparation first. No local answer is substituted."
+            )
+        limit = request.get("limit", _DEFAULT_LIMIT)
+        plan["limit"] = limit
+        plan["capabilities"].append("zero-index lexical retrieval")
+        retrieve: dict[str, Any] = {}
+        if mode != "basic":
+            scope = request.get("scope", GRAPH_SCOPE_DISCOVERY)
+            direction = request.get("direction", GRAPH_DIRECTION_OUTGOING)
+            depth = request.get(
+                "depth", DEFAULT_GRAPH_MAX_DEPTH if mode == "path" else _DEFAULT_LOCAL_DEPTH
+            )
+            plan.update(seeds=request["seeds"], scope=scope, direction=direction, depth=depth)
+            titles = []
+            for seed in request["seeds"]:
+                # Exact Entity ID, redirect, title, then alias; legacy pages never resolve.
+                resolution = snapshot.knowledge_base.resolve_entity(seed)
+                if resolution.entity is None:
+                    plan["ambiguous_seeds"].append(
+                        {"seed": seed, "candidates": sorted(e.id for e in resolution.candidates)}
+                    )
+                    continue
+                entity = resolution.entity
+                plan["entity_matches"].append(
+                    {"seed": seed, "id": entity.id, "match": resolution.matched_by}
+                )
+                plan["resolved_entity_ids"].append(entity.id)
+                titles.append(entity.title)
+            if plan["ambiguous_seeds"]:
+                return "needs_clarification", "seed does not resolve to exactly one Entity: " + (
+                    ", ".join(item["seed"] for item in plan["ambiguous_seeds"])
+                )
+            if mode == "path":
+                self._reserve(state)  # the graph step
+                path = snapshot.shortest_path(
+                    titles[0], titles[1], direction=direction, scope=scope, max_depth=depth
+                )
+                if path is None:
+                    return "unsupported", "no-path within the requested scope and depth"
+                plan["path"] = path
+                context.extend(path)
+                retrieve = {"graph_seed_titles": path, "graph_max_depth": 0}
+            else:
+                for title in titles:
+                    self._reserve(state)  # each graph call is one knowledge operation
+                    reached = snapshot.related_pages(
+                        title, direction=direction, scope=scope, max_depth=depth
+                    )
+                    context.extend(t for t in reached if t not in context)
+                plan["graph_context"] = list(context)
+                retrieve = {"graph_seed_titles": titles, "graph_max_depth": depth}
+            retrieve.update(graph_scope=scope, graph_direction=direction)
+        self._check_deadline(state)  # loading or graph work may have crossed it
+        rows = snapshot.retrieve(state["input"]["question"], limit=limit, **retrieve)
+        policy = state.get("budget_policy")
+        if policy is None:
+            evidence.extend(rows)
+        else:
+            ledger = state["ledger"]
+            for row in rows:
+                if row.evidence.id in ledger["evidence_ids"]:
+                    continue  # already supplied: no new charge, no repeated text
+                if len(ledger["evidence_ids"]) >= policy["evidence_units"]:
+                    raise _BudgetExhausted(
+                        f"evidence unit limit {policy['evidence_units']} reached; "
+                        f"{len(evidence)} units supplied, more may match"
+                    )
+                size = len(row.evidence.text)
+                if ledger["evidence_characters"] + size > policy["evidence_characters"]:
+                    raise _BudgetExhausted(
+                        f"evidence character limit {policy['evidence_characters']} reached"
+                    )
+                ledger["evidence_characters"] += size
+                ledger["evidence_ids"].append(row.evidence.id)
+                evidence.append(row)
+        if not evidence:
+            return "unsupported", "no Evidence within the searched scope"
+        # Core supplies Evidence; only a host assessment records ``sufficient``.
+        return "evidence_returned", "evidence returned for host review"
+
+    # ------------------------------------------------------------------
+    # Ledger (request budget on only).
+    # ------------------------------------------------------------------
+
+    def _reserve(self, state: dict[str, Any]) -> None:
+        """Reserve one knowledge operation before its work starts (budget on)."""
+        policy = state.get("budget_policy")
+        if policy is None:
+            return
+        ledger = state["ledger"]
+        self._check_deadline(state)
+        if ledger["knowledge_operations"] >= policy["knowledge_operations"]:
+            raise _BudgetExhausted(
+                f"knowledge operation limit {policy['knowledge_operations']} reached"
+            )
+        ledger["knowledge_operations"] += 1
+        self._save(state)
+
+    def _check_deadline(self, state: dict[str, Any]) -> None:
+        policy = state.get("budget_policy")
+        if policy is not None and time.time() >= state["deadline"]:
+            raise _BudgetExhausted(f"deadline of {policy['deadline_seconds']} seconds reached")
+
+    # ------------------------------------------------------------------
+    # Request identity and persistence.
+    # ------------------------------------------------------------------
+
+    def _kb_identity(self) -> str:
+        return str(self._location.path.resolve())
+
+    def _check_identity(self, state: dict[str, Any]) -> None:
+        if state["kb_identity"] != self._kb_identity():
+            raise ValueError(
+                f"request key conflict: {state['key']!r} was started against another "
+                "Knowledge Base root"
+            )
+
+    def _snapshot(self, state: dict[str, Any]) -> KnowledgeBaseSnapshot:
+        snapshot = PublishedFilesystemLocation(
+            self._location.path, version=state["published_version"]
+        ).resolve()
+        fingerprint, visible = snapshot.fingerprint.digest, _visible_set(snapshot)
+        if state["snapshot_fingerprint"] is None:
+            state["snapshot_fingerprint"], state["visible_set"] = fingerprint, visible
+            self._save(state)
+        elif (fingerprint, visible) != (state["snapshot_fingerprint"], state["visible_set"]):
+            raise ValueError(
+                "request key conflict: the pinned Published Version content no longer "
+                "matches the request's snapshot"
+            )
+        return snapshot
+
+    def _path(self, key: str) -> Path:
+        if not isinstance(key, str) or not key:
+            raise ValueError("request key must be a non-empty string")
+        return self._state_dir / f"{hashlib.sha256(key.encode('utf-8')).hexdigest()}.json"
+
+    @contextmanager
+    def _lock(self, key: str) -> Iterator[None]:
+        """Serialize every read-modify-write of one key across processes."""
+        import fcntl  # POSIX only; imported here so the package still imports elsewhere
+
+        path = self._path(key).with_suffix(".lock")
+        path.parent.mkdir(parents=True, exist_ok=True)
+        descriptor = os.open(path, os.O_CREAT | os.O_RDWR, 0o600)
+        try:
+            fcntl.flock(descriptor, fcntl.LOCK_EX)
+            yield
+        finally:
+            os.close(descriptor)  # closing releases the flock
+
+    def _load(self, key: str) -> dict[str, Any] | None:
+        try:
+            return json.loads(self._path(key).read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            return None
+
+    def _require(self, key: str) -> dict[str, Any]:
+        state = self._load(key)
+        if state is None:
+            raise ValueError(f"unknown request key: {key!r}")
+        return state
+
+    def _save(self, state: dict[str, Any]) -> None:
+        path = self._path(state["key"])
+        path.parent.mkdir(parents=True, exist_ok=True)
+        descriptor, tmp = tempfile.mkstemp(dir=path.parent, prefix=path.stem, suffix=".tmp")
+        try:
+            with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
+                handle.write(json.dumps(state, sort_keys=True))
+            os.replace(tmp, path)
+        except BaseException:
+            Path(tmp).unlink(missing_ok=True)
+            raise

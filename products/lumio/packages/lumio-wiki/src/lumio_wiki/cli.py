@@ -3441,6 +3441,35 @@ def _cmd_paths(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_query_plan(args: argparse.Namespace) -> int:
+    """Run one model-free Query Planner step on a local publication root.
+
+    The request budget stays off here (ADR-0030): enabling it is trusted
+    construction config, never a request or CLI input.
+    """
+    from lumio_wiki.knowledge_base import KnowledgeBaseError
+    from lumio_wiki.location import PublishedFilesystemLocation
+    from lumio_wiki.query_planning import QueryPlanner
+
+    planner = QueryPlanner(PublishedFilesystemLocation(args.root), args.state_dir)
+    if (args.input is None) == (args.assess_sufficient is None):
+        raise CliError("give exactly one of --input or --assess-sufficient")
+    try:
+        if args.assess_sufficient is not None:
+            result = planner.assess(args.key, supporting=args.assess_sufficient.split(","))
+        else:
+            try:
+                understanding = json.loads(args.input)
+            except json.JSONDecodeError as exc:
+                raise CliError(f"--input is not valid JSON: {exc}") from exc
+            run = planner.resume if args.resume else planner.start
+            result = run(args.key, understanding)
+    except (ValueError, KnowledgeBaseError) as exc:
+        raise CliError(str(exc)) from exc
+    print(json.dumps(msgspec.to_builtins(result)))
+    return 0
+
+
 def _cmd_entity(args: argparse.Namespace) -> int:
     """Resolve one stable Entity from an exact ID, title, or alias.
 
@@ -8553,6 +8582,36 @@ def build_parser() -> argparse.ArgumentParser:
     )
     _add_published_version_argument(paths_parser)
     paths_parser.set_defaults(func=_cmd_paths)
+
+    # query-plan
+    query_plan_parser = subparsers.add_parser(
+        "query-plan",
+        help="Run one model-free Query Plan step on a local publication root.",
+        description=(
+            "Execute an explicit basic/local/path/global plan from structured JSON "
+            "understanding against the publication's current version, pinned per "
+            "request key; --resume re-reads that pinned version, never the current one."
+        ),
+    )
+    query_plan_parser.add_argument(
+        "root", type=Path, help="Local publication root (current.json + versions/)."
+    )
+    query_plan_parser.add_argument(
+        "--state-dir", type=Path, required=True, help="Private request-state directory."
+    )
+    query_plan_parser.add_argument("--key", required=True, help="Request idempotency key.")
+    query_plan_parser.add_argument(
+        "--input", help="Structured query understanding as a JSON object."
+    )
+    query_plan_parser.add_argument(
+        "--assess-sufficient",
+        metavar="ID[,ID]",
+        help="Finish --key as sufficient, naming Evidence IDs this request delivered.",
+    )
+    query_plan_parser.add_argument(
+        "--resume", action="store_true", help="Resume the pinned request for --key."
+    )
+    query_plan_parser.set_defaults(func=_cmd_query_plan)
 
     # entity (deterministic entity resolution)
     entity_parser = subparsers.add_parser(
