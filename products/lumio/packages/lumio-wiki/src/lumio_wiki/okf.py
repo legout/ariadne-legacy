@@ -1179,12 +1179,12 @@ def _p3_has_sanctioned_computation(body: str) -> bool:
     """True when a fenced block sits in a ``Computation`` section (OKF v0.3 §10.3).
 
     The section runs to the next ATX heading of the same or a higher level;
-    heading-like lines inside a code fence are not headings. Cautious rule: a line of
-    only ``=`` or only ``-`` between the heading and a fence could be a Setext underline
-    that moved the fence out of the section, so that fence does not count.
+    heading-like lines inside a code fence are not headings. Cautious rule: any line of
+    only ``=`` or only ``-`` in the section outside a fence, before or after the fence,
+    could be a Setext underline, so the section does not count.
     """
     section_level: int | None = None
-    underline_seen = False
+    has_fence = underline_seen = False
     fence: str | None = None
     for line in body.splitlines():
         if fence is not None:
@@ -1194,8 +1194,8 @@ def _p3_has_sanctioned_computation(body: str) -> bool:
             continue
         fence_match = _P3_FENCE_RE.match(line)
         if fence_match and not (fence_match.group(1)[0] == "`" and "`" in fence_match.group(2)):
-            if section_level is not None and not underline_seen:
-                return True
+            if section_level is not None:
+                has_fence = True
             fence = fence_match.group(1)
             continue
         if section_level is not None and _P3_UNDERLINE_RE.match(line):
@@ -1204,11 +1204,13 @@ def _p3_has_sanctioned_computation(body: str) -> bool:
         if heading:
             level = len(heading.group(1))
             if section_level is not None and level <= section_level:
+                if has_fence and not underline_seen:
+                    return True
                 section_level = None
             if section_level is None and (heading.group(2) or "").strip().lower() == "computation":
                 section_level = level
-                underline_seen = False
-    return False
+                has_fence = underline_seen = False
+    return section_level is not None and has_fence and not underline_seen
 
 
 def _p3_is_checker_resource(value: Any, source_dir: str, included: set[str]) -> bool:
