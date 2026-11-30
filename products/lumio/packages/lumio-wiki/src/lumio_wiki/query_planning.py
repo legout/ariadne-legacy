@@ -446,7 +446,7 @@ class QueryPlanner:
                 plan["graph_context"] = list(context)
                 retrieve = {"graph_seed_titles": titles, "graph_max_depth": depth}
             retrieve.update(graph_scope=scope, graph_direction=direction)
-            self._check_deadline(state)  # graph work may have crossed it
+        self._check_deadline(state)  # loading or graph work may have crossed it
         rows = snapshot.retrieve(state["input"]["question"], limit=limit, **retrieve)
         policy = state.get("budget_policy")
         if policy is None:

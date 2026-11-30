@@ -604,6 +604,19 @@ def test_enabled_budget_reserves_each_graph_call_and_checks_deadline_before_retr
     assert late.outcome == "budget_exhausted"
     assert "deadline" in late.reason
     assert not retrieve_calls
+    # A slow successful load in basic mode stops before retrieval too.
+    monkeypatch.setattr(lw.KnowledgeBase, "related_pages", original_related)
+    original_visible = qp._visible_set
+
+    def slow_visible(snapshot):
+        clock[0] += qp.DEADLINE_SECONDS + 1
+        return original_visible(snapshot)
+
+    monkeypatch.setattr(qp, "_visible_set", slow_visible)
+    slow = planner.start("slow-basic", _input("basic"))
+    assert slow.outcome == "budget_exhausted"
+    assert "deadline" in slow.reason
+    assert not retrieve_calls
 
 
 def test_enabled_replay_does_not_redeliver_evidence_text(tmp_path, capsys):
