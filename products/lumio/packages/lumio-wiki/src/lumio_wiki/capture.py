@@ -702,21 +702,23 @@ def _session_id(client: str, path: Path) -> str:
     return digest[:16]
 
 
-def _jsonl_headers(path: Path, limit: int) -> list[dict]:
-    """Parse at most ``limit`` JSONL lines of ``path``; skip bad lines."""
+def _first_header(path: Path, limit: int, match: Callable[[dict], bool]) -> dict | None:
+    """Return the first of ``path``'s leading ``limit`` JSONL records that ``match``es.
+
+    Rule: decode records in order and stop at the header itself, so message
+    records after it are never decoded (discovery is metadata-only). Bad
+    lines are skipped.
+    """
     try:
         with path.open("r", encoding="utf-8", errors="replace") as handle:
-            headers: list[dict] = []
-            for _line in handle:
-                if len(headers) >= limit:
-                    break
+            for _, line in zip(range(limit), handle, strict=False):
                 try:
-                    decoded = json.loads(_line)
+                    decoded = json.loads(line)
                 except ValueError:
                     continue
-                if isinstance(decoded, dict):
-                    headers.append(decoded)
-            return headers
+                if isinstance(decoded, dict) and match(decoded):
+                    return decoded
+            return None
     except OSError as exc:
         raise CaptureError(f"client session file not readable: {path.name}") from exc
 
@@ -756,21 +758,11 @@ def _discovered(
 def _read_session_info(client: str, path: Path) -> ClientSession | None:
     """Read one session file's header metadata; None when unusable."""
     if client == "pi":
-        header = next(
-            (
-                line
-                for line in _jsonl_headers(path, 4)
-                if line.get("type") == "session" and line.get("id")
-            ),
-            None,
-        )
+        header = _first_header(path, 4, lambda r: r.get("type") == "session" and bool(r.get("id")))
         if header is None:
             return None
     else:  # codex
-        meta = next(
-            (line for line in _jsonl_headers(path, 8) if line.get("type") == "session_meta"),
-            None,
-        )
+        meta = _first_header(path, 8, lambda r: r.get("type") == "session_meta")
         payload = meta.get("payload") if isinstance(meta, dict) else None
         if not isinstance(payload, dict) or not payload.get("id"):
             return None

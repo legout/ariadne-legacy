@@ -128,6 +128,20 @@ def test_pi_discovery_reads_header_and_skips_malformed(tmp_path: Path) -> None:
     assert sessions[0].started_at == PI_TS
 
 
+@pytest.mark.parametrize("client", ["pi", "codex"])
+def test_discovery_decodes_only_up_to_the_header(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, client: str
+) -> None:
+    (_make_pi if client == "pi" else _make_codex)(tmp_path)
+    decoded: list[str] = []
+    real_loads = json.loads
+    monkeypatch.setattr(
+        "lumio_wiki.capture.json.loads", lambda line: decoded.append(line) or real_loads(line)
+    )
+    assert len(discover_sessions(client, root=tmp_path)) == 1
+    assert len(decoded) == 1  # the header only; message records are never decoded
+
+
 def test_discovery_filters_and_limit(tmp_path: Path) -> None:
     _make_codex(tmp_path)
     _make_pi(tmp_path)
