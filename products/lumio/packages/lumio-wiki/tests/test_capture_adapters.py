@@ -144,6 +144,34 @@ def test_discovery_filters_and_limit(tmp_path: Path) -> None:
     assert len(past) == 1
 
 
+def _three_pi_sessions(tmp_path: Path) -> Path:
+    for i in range(3):
+        _make_pi(
+            tmp_path,
+            session_id=f"1111111{i}-2222-4333-8444-555566667777",
+            filename_ts=f"2026-08-24T09-30-0{i}",
+        )
+    return tmp_path / "pi" / "agent" / "sessions"
+
+
+@pytest.mark.parametrize(
+    ("setting", "expected"),
+    [(None, 3), ("false", 3), ("true", 2)],
+)
+def test_discovery_budget_switch(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, setting: str | None, expected: int
+) -> None:
+    """K:capture.discovery — the former file ceiling applies only when switched on."""
+    root = _three_pi_sessions(tmp_path)
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr("lumio_wiki.capture.MAX_DISCOVERY_FILES", 2)
+    monkeypatch.delenv("LUMIO_CAPTURE_DISCOVERY_BUDGET_ENABLED", raising=False)
+    if setting is not None:
+        monkeypatch.setenv("LUMIO_CAPTURE_DISCOVERY_BUDGET_ENABLED", setting)
+    assert len(discover_sessions("pi", root=root)) == expected
+    assert len(discover_sessions("pi", root=root, limit=1)) == 1
+
+
 def test_project_filter_matches_cwd(tmp_path: Path) -> None:
     _make_pi(tmp_path, cwd="/alpha")
     _make_pi(tmp_path, cwd="/beta", session_id="22222222-3333-4444-8555-666677778888")
