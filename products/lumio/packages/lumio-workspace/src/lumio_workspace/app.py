@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, quote, urlsplit
 
+import msgspec
 from lumio_wiki.git_authoring import GitAuthoringError
 from lumio_wiki.knowledge_base import KnowledgeBaseError
 from lumio_wiki.location import PublishedFilesystemLocation, open_knowledge_base
@@ -39,6 +40,7 @@ from starlette.datastructures import Headers, MutableHeaders
 from starlette.requests import Request
 from starlette.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
 
+from . import planned_retrieval
 from .auth import (
     AuthenticationError,
     EntraBrowserAuth,
@@ -281,6 +283,7 @@ class WorkspaceConfig:
     retrieval_backend: str = "zero-index"
     retrieval_budget_enabled: bool = False
     enrichment_budget_enabled: bool = False
+    query_plan_work_budget_enabled: bool = False
 
     @property
     def operational_root(self) -> Path:
@@ -309,6 +312,9 @@ class WorkspaceConfig:
             retrieval_backend=os.environ.get("LUMIO_WORKSPACE_RETRIEVAL_BACKEND") or "zero-index",
             retrieval_budget_enabled=_env_flag("LUMIO_WORKSPACE_RETRIEVAL_BUDGET_ENABLED"),
             enrichment_budget_enabled=_env_flag("LUMIO_WORKSPACE_ENRICHMENT_BUDGET_ENABLED"),
+            query_plan_work_budget_enabled=_env_flag(
+                "LUMIO_WORKSPACE_QUERY_PLAN_WORK_BUDGET_ENABLED"
+            ),
         )
 
     def __post_init__(self) -> None:
@@ -850,6 +856,52 @@ def create_app(config: WorkspaceConfig, *, token_verifier: TokenVerifier | None 
         return _bounded_evidence_response(
             resolved, authorized, results, retrieval, budgeted=config.retrieval_budget_enabled
         )
+
+    @server.tool()
+    def plan_knowledge(
+        action: str,
+        key: str,
+        understanding: dict[str, Any] | None = None,
+        published_version: str | None = None,
+        supporting: list[str] | None = None,
+    ) -> dict[str, Any]:
+        """Run, resume, refine or assess one bounded Query Plan over the visible view.
+
+        ``action`` is start, resume, refine or assess; ``key`` names this actor's
+        request. ``understanding`` is the structured query (question, mode, and
+        seeds/scope/direction/depth/limit for graph modes). Start may pin an admitted
+        ``published_version``; resume keeps the original version and visibility.
+        Assess names the delivered Evidence IDs in ``supporting``. Standalone only.
+        """
+        if _analytics_configured(config):
+            raise WorkspaceError(
+                "standalone planned retrieval is not available in an integrated workspace; "
+                "integrated knowledge remains on its pinned governed release"
+            )
+        actor = _actor()
+        if not state.permits(config.workspace_id, actor):
+            raise WorkspaceError("workspace access is not available")
+        if action != "start" and published_version is not None:
+            raise WorkspaceError("published_version is accepted only when a request starts")
+        location = read_location(published_version if action == "start" else None)
+        plans = planned_retrieval.planner(
+            state,
+            config.workspace_id,
+            actor,
+            location,
+            _authorized_pages,
+            budget_enabled=config.query_plan_work_budget_enabled,
+        )
+        try:
+            if action == "assess":
+                result = plans.assess(key, supporting=supporting)  # type: ignore[arg-type]
+            elif action in ("start", "resume", "refine"):
+                result = getattr(plans, action)(key, understanding)
+            else:
+                raise ValueError("action must be one of start, resume, refine, assess")
+        except (KnowledgeBaseError, ValueError) as exc:
+            raise WorkspaceError(str(exc)) from exc
+        return msgspec.to_builtins(result)
 
     def analytics_service(*, required: bool = True) -> Any:
         if not _analytics_configured(config):

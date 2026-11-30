@@ -20,10 +20,10 @@ import json
 import os
 import tempfile
 import time
-from collections.abc import Iterator, Mapping
-from contextlib import contextmanager
+from collections.abc import Callable, Iterator, Mapping, Sequence
+from contextlib import AbstractContextManager, contextmanager
 from pathlib import Path
-from typing import Any
+from typing import Any, Protocol
 
 import msgspec
 
@@ -36,9 +36,9 @@ from lumio_wiki.knowledge_base import (
     KnowledgeBaseError,
 )
 from lumio_wiki.location import KnowledgeBaseSnapshot, PublishedFilesystemLocation
-from lumio_wiki.records import QueryPlanResult, RetrievalResult
+from lumio_wiki.records import CompiledPage, QueryPlanResult, RetrievalResult
 
-__all__ = ["QUERY_MODES", "QueryPlanner"]
+__all__ = ["QUERY_MODES", "QueryPlanner", "RequestStore"]
 
 QUERY_MODES = ("basic", "local", "path", "global")
 
@@ -99,7 +99,7 @@ def _validate(understanding: Any) -> dict[str, Any]:
 
 
 def _visible_set(snapshot: KnowledgeBaseSnapshot) -> str:
-    # A local publication has no reader filter: every loaded page is visible.
+    # The snapshot already carries only the authorized view (all pages locally).
     paths = "\n".join(sorted(page.path for page in snapshot.pages))
     return "sha256:" + hashlib.sha256(paths.encode("utf-8")).hexdigest()
 
@@ -117,25 +117,49 @@ _LIMITS = {
 }
 
 
+class RequestStore(Protocol):
+    """Persistence for request facts: one JSON-able record per request key."""
+
+    def lock(self, key: str) -> AbstractContextManager[None]: ...
+
+    def load(self, key: str) -> dict[str, Any] | None: ...
+
+    def save(self, key: str, state: dict[str, Any]) -> None: ...
+
+
 class QueryPlanner:
     """Run explicit plan steps against one pinned local Published Version.
 
-    Each request key is serialized by an OS-level lock in ``state_dir``. The
-    budget policy in force when a request is admitted is persisted with it and
-    pinned for every later resume or refinement, whatever this planner's config.
+    Each request key is serialized by an OS-level lock in ``state_dir``, or by
+    the trusted host's ``store``. The budget policy in force when a request is
+    admitted is persisted with it and pinned for every later resume or
+    refinement, whatever this planner's config.
+
+    ``view`` is a trusted host's authorization: it maps each resolved snapshot
+    to the reader's visible pages, and every lookup, Entity resolution, graph
+    step, ranking, count and visible-set identity runs only over that view.
     """
 
     def __init__(
         self,
         location: PublishedFilesystemLocation,
-        state_dir: str | Path,
+        state_dir: str | Path | None = None,
         *,
         config: Mapping[str, Any] | None = None,
+        view: Callable[[KnowledgeBaseSnapshot], Sequence[CompiledPage]] | None = None,
+        store: RequestStore | None = None,
     ) -> None:
         if not isinstance(location, PublishedFilesystemLocation):
             raise TypeError("QueryPlanner needs a PublishedFilesystemLocation")
+        if (state_dir is None) == (store is None):
+            raise TypeError("QueryPlanner needs exactly one of state_dir or store")
         self._location = location
-        self._state_dir = Path(state_dir)
+        self._store: RequestStore
+        if store is not None:
+            self._store = store
+        elif state_dir is not None:
+            self._store = _FileRequestStore(Path(state_dir))
+        self._view = view
         section = (config or {}).get("query_plan") or {}
         self._budget_enabled = section.get("work_budget_enabled") is True
 
@@ -515,6 +539,17 @@ class QueryPlanner:
         snapshot = PublishedFilesystemLocation(
             self._location.path, version=state["published_version"]
         ).resolve()
+        if self._view is not None:
+            # Authorize before any lookup: hidden pages leave the loaded view entirely.
+            pages = list(self._view(snapshot))
+            paths = {page.path for page in pages}
+            kb = snapshot.knowledge_base
+            kb = msgspec.structs.replace(
+                kb,
+                pages=pages,
+                canonical_pages={p: b for p, b in kb.canonical_pages.items() if p in paths},
+            )
+            snapshot = msgspec.structs.replace(snapshot, knowledge_base=kb)
         fingerprint, visible = snapshot.fingerprint.digest, _visible_set(snapshot)
         if state["snapshot_fingerprint"] is None:
             state["snapshot_fingerprint"], state["visible_set"] = fingerprint, visible
@@ -526,13 +561,40 @@ class QueryPlanner:
             )
         return snapshot
 
+    def _lock(self, key: str) -> AbstractContextManager[None]:
+        _check_key(key)
+        return self._store.lock(key)
+
+    def _load(self, key: str) -> dict[str, Any] | None:
+        _check_key(key)
+        return self._store.load(key)
+
+    def _require(self, key: str) -> dict[str, Any]:
+        state = self._load(key)
+        if state is None:
+            raise ValueError(f"unknown request key: {key!r}")
+        return state
+
+    def _save(self, state: dict[str, Any]) -> None:
+        self._store.save(state["key"], state)
+
+
+def _check_key(key: str) -> None:
+    if not isinstance(key, str) or not key:
+        raise ValueError("request key must be a non-empty string")
+
+
+class _FileRequestStore:
+    """The local default: one JSON file and one OS-level lock per key in ``state_dir``."""
+
+    def __init__(self, state_dir: Path) -> None:
+        self._state_dir = state_dir
+
     def _path(self, key: str) -> Path:
-        if not isinstance(key, str) or not key:
-            raise ValueError("request key must be a non-empty string")
         return self._state_dir / f"{hashlib.sha256(key.encode('utf-8')).hexdigest()}.json"
 
     @contextmanager
-    def _lock(self, key: str) -> Iterator[None]:
+    def lock(self, key: str) -> Iterator[None]:
         """Serialize every read-modify-write of one key across processes."""
         import fcntl  # POSIX only; imported here so the package still imports elsewhere
 
@@ -545,20 +607,14 @@ class QueryPlanner:
         finally:
             os.close(descriptor)  # closing releases the flock
 
-    def _load(self, key: str) -> dict[str, Any] | None:
+    def load(self, key: str) -> dict[str, Any] | None:
         try:
             return json.loads(self._path(key).read_text(encoding="utf-8"))
         except FileNotFoundError:
             return None
 
-    def _require(self, key: str) -> dict[str, Any]:
-        state = self._load(key)
-        if state is None:
-            raise ValueError(f"unknown request key: {key!r}")
-        return state
-
-    def _save(self, state: dict[str, Any]) -> None:
-        path = self._path(state["key"])
+    def save(self, key: str, state: dict[str, Any]) -> None:
+        path = self._path(key)
         path.parent.mkdir(parents=True, exist_ok=True)
         descriptor, tmp = tempfile.mkstemp(dir=path.parent, prefix=path.stem, suffix=".tmp")
         try:
