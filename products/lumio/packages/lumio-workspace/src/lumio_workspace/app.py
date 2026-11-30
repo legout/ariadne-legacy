@@ -534,11 +534,10 @@ def _bounded_evidence_response(
     pages_by_path = {page.path: page for page in authorized}
     included: list[dict[str, Any]] = []
     omitted: list[dict[str, Any]] = []
-    remaining = MAX_EVIDENCE_TEXT_CHARS if budgeted else float("inf")
     returned = 0
     for result in results:
         evidence = result.evidence
-        if len(evidence.text) > remaining:
+        if budgeted and returned + len(evidence.text) > MAX_EVIDENCE_TEXT_CHARS:
             omitted.append(
                 {
                     "page_title": evidence.page_title,
@@ -550,7 +549,6 @@ def _bounded_evidence_response(
                 }
             )
             continue
-        remaining -= len(evidence.text)
         returned += len(evidence.text)
         included.append(
             {

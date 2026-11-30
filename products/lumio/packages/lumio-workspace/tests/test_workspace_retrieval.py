@@ -213,7 +213,7 @@ def _git(repo: Path, *args: str) -> str:
 
 
 def _published_fixture(
-    tmp_path: Path, monkeypatch, backend: str = "zero-index"
+    tmp_path: Path, monkeypatch, backend: str = "zero-index", bulk_pages: int = 0
 ) -> tuple[WorkspaceConfig, str, str, str]:
     """v1, the admitted v2 edit, and complete-but-unadmitted residue (F2).
 
@@ -231,6 +231,13 @@ def _published_fixture(
     (kb / "network_topology.md").write_text(NETWORK_PAGE, encoding="utf-8")
     (kb / "escalation_runbook.md").write_text(ESCALATION_PAGE, encoding="utf-8")
     (kb / "operations_appendix.md").write_text(APPENDIX_PAGE, encoding="utf-8")
+    for n in range(bulk_pages):
+        (kb / f"bulk_{n:02d}.md").write_text(
+            NETWORK_PAGE.replace("entity:network-topology", f"entity:bulk-{n:02d}")
+            .replace("Network Topology", f"Bulk Page {n:02d}")
+            .replace("The reviewed gateway inventory stays internal.", "zebrafish marker."),
+            encoding="utf-8",
+        )
     (kb / ".lumio-authoring.yaml").write_bytes(
         serialize_source_reference_manifest(SourceReferenceManifest(version=1, namespace=NAMESPACE))
     )
@@ -602,14 +609,15 @@ def test_scoped_evidence_preserves_version_and_hides_restricted(
 
 
 def test_retrieval_budget_switch_gates_count_and_text_caps(tmp_path: Path, monkeypatch) -> None:
-    on, _, _, _ = _published_fixture(tmp_path, monkeypatch, "zero-index")
+    on, _, _, _ = _published_fixture(tmp_path, monkeypatch, "zero-index", bulk_pages=21)
     config = replace(on, retrieval_budget_enabled=False)
     token = _reader_token(config)
 
     # Off (default): a count above 20 and Evidence text above 16,000 characters succeed.
     with TestClient(create_app(config), base_url="https://workspace.test") as client:
         for tool in ("search_knowledge", "retrieve_knowledge"):
-            assert _tool_result(client, token, tool, {"query": "quiesce", "limit": 21}, 50)
+            found = _tool_result(client, token, tool, {"query": "zebrafish", "limit": 21}, 50)
+            assert len(found["results"]) == 21
         # An explicit smaller request still means what it says; zero stays invalid.
         one = _tool_result(
             client, token, "retrieve_knowledge", {"query": "quiesce", "limit": 1}, 51
@@ -629,7 +637,7 @@ def test_retrieval_budget_switch_gates_count_and_text_caps(tmp_path: Path, monke
     # On: both former caps apply unchanged, with truthful omission.
     with TestClient(create_app(on), base_url="https://workspace.test") as client:
         for tool in ("search_knowledge", "retrieve_knowledge"):
-            refused = _call_tool(client, token, tool, {"query": "quiesce", "limit": 21}, 54)
+            refused = _call_tool(client, token, tool, {"query": "zebrafish", "limit": 21}, 54)
             assert refused.json()["result"]["isError"] is True
             assert "between 1 and 20" in refused.json()["result"]["content"][0]["text"]
         appendix = _tool_result(client, token, "retrieve_knowledge", {"query": "appendix"}, 55)
@@ -637,12 +645,20 @@ def test_retrieval_budget_switch_gates_count_and_text_caps(tmp_path: Path, monke
         assert len(appendix["omitted"]) == 1
 
 
-def test_retrieval_budget_switch_reads_only_an_explicit_true(monkeypatch) -> None:
-    from lumio_workspace.app import _env_flag
-
+def test_retrieval_budget_switch_reads_only_an_explicit_true(tmp_path: Path, monkeypatch) -> None:
+    config, _, _, _ = _published_fixture(tmp_path, monkeypatch)
+    for key, value in (
+        ("AUTH_MODE", "local-token"),
+        ("ID", config.workspace_id),
+        ("EXTERNAL_URL", config.external_url),
+        ("PUBLISHED_PATH", str(config.published_path)),
+        ("STATE_PATH", str(config.state_path)),
+        ("PRIVATE_ROOT", str(config.private_root)),
+    ):
+        monkeypatch.setenv(f"LUMIO_WORKSPACE_{key}", value)
     name = "LUMIO_WORKSPACE_RETRIEVAL_BUDGET_ENABLED"
     monkeypatch.delenv(name, raising=False)
-    assert _env_flag(name) is False
+    assert WorkspaceConfig.from_env().retrieval_budget_enabled is False
     for value, expected in (
         ("true", True),
         ("TRUE", True),
@@ -652,4 +668,4 @@ def test_retrieval_budget_switch_reads_only_an_explicit_true(monkeypatch) -> Non
         ("", False),
     ):
         monkeypatch.setenv(name, value)
-        assert _env_flag(name) is expected
+        assert WorkspaceConfig.from_env().retrieval_budget_enabled is expected
