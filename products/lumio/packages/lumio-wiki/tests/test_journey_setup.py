@@ -381,6 +381,37 @@ def test_git_check_redacts_credential_bearing_auth_failures(tmp_path: Path, monk
     assert any("credential" in line for line in report.guidance)
 
 
+@pytest.mark.parametrize(
+    ("setting", "local", "remote"),
+    [(None, None, None), ("false", None, None), ("true", 15.0, 30.0)],
+)
+def test_git_probe_timeout_switch(
+    tmp_path: Path, monkeypatch, setting, local, remote
+):
+    """K8 — the 15/30 s probe timeouts apply only when switched on; the
+    non-interactive environment holds in both modes."""
+    from lumio_wiki import git_connection
+
+    real_run = subprocess.run
+    project = _init_repo(tmp_path / "project")
+    _git(project, "remote", "add", "origin", str(tmp_path / "never-contacted"))
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv("LUMIO_GIT_PROBE_TIMEOUT_BUDGET_ENABLED", raising=False)
+    if setting is not None:
+        monkeypatch.setenv("LUMIO_GIT_PROBE_TIMEOUT_BUDGET_ENABLED", setting)
+    seen: list[tuple[bool, object, str]] = []
+
+    def spy(argv, **kwargs):
+        seen.append(("ls-remote" in argv, kwargs["timeout"], kwargs["env"]["GIT_TERMINAL_PROMPT"]))
+        return real_run(argv, **kwargs)
+
+    monkeypatch.setattr(git_connection.subprocess, "run", spy)
+    check_git_connection(project)
+    assert {t for is_remote, t, _ in seen if not is_remote} == {local}
+    assert {t for is_remote, t, _ in seen if is_remote} == {remote}
+    assert {p for _, _, p in seen} == {"0"}
+
+
 def test_git_check_reports_missing_tool_timeout_and_absent_configuration(
     tmp_path: Path, monkeypatch
 ):

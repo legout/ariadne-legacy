@@ -34,8 +34,21 @@ READ_NOT_ATTEMPTED: Final[str] = "not-attempted"
 #: Push/PR capability is a constant truthful status: this probe never proves it.
 PUSH_PR_UNVERIFIED: Final[str] = "unverified"
 
+#: Former probe timeouts; they apply only when the trusted local setting
+#: ``LUMIO_GIT_PROBE_TIMEOUT_BUDGET_ENABLED`` is on (ADR-0030, K8). Otherwise
+#: probes run untimed; ``_base_probe_env`` (no prompt, no stdin) stays the bound.
 _LOCAL_TIMEOUT_SECONDS: Final[float] = 15.0
 _REMOTE_TIMEOUT_SECONDS: Final[float] = 30.0
+
+
+def _timeout(seconds: float) -> float | None:
+    from lumio_wiki.env_loader import (
+        GIT_PROBE_TIMEOUT_BUDGET_ENABLED_ENV_VAR,
+        load_project_config,
+    )
+
+    value = load_project_config().get(GIT_PROBE_TIMEOUT_BUDGET_ENABLED_ENV_VAR, "")
+    return seconds if value.strip().lower() in {"1", "true", "yes", "on"} else None
 _MESSAGE_LIMIT: Final[int] = 200
 
 #: ``scheme://user:password@host`` userinfo is redacted, never echoed (§2.1).
@@ -171,7 +184,7 @@ def _base_probe_env() -> dict[str, str]:
 
 
 def _run_git(
-    argv: list[str], *, timeout: float, env: dict[str, str]
+    argv: list[str], *, timeout: float | None, env: dict[str, str]
 ) -> subprocess.CompletedProcess[str]:
     """Execute one bounded read-only Git command (subprocess dependency boundary).
 
@@ -191,7 +204,7 @@ def _run_git(
 
 
 def _probe(
-    argv: list[str], *, timeout: float, env: dict[str, str]
+    argv: list[str], *, timeout: float | None, env: dict[str, str]
 ) -> tuple[subprocess.CompletedProcess[str] | None, str | None]:
     """Run one probe; ``(None, reason)`` when the executable or time is missing."""
     try:
@@ -219,7 +232,7 @@ def _resolve_ssh_command(project: Path | None, env: dict[str, str]) -> str | Non
     if not shell_command and project is not None:
         result, _error = _probe(
             _git_argv(project, "config", "--get", "core.sshcommand"),
-            timeout=_LOCAL_TIMEOUT_SECONDS,
+            timeout=_timeout(_LOCAL_TIMEOUT_SECONDS),
             env=env,
         )
         if result is not None and result.returncode == 0:
@@ -255,7 +268,7 @@ def _git_argv(project: Path | None, *args: str) -> list[str]:
 def _config_value(project: Path, key: str, env: dict[str, str]) -> str | None:
     result, _error = _probe(
         _git_argv(project, "config", "--get", key),
-        timeout=_LOCAL_TIMEOUT_SECONDS,
+        timeout=_timeout(_LOCAL_TIMEOUT_SECONDS),
         env=env,
     )
     if result is None or result.returncode != 0:
@@ -268,7 +281,7 @@ def _probe_repository(
 ) -> GitRepositoryStatus:
     result, _error = _probe(
         _git_argv(project, "rev-parse", "--is-inside-work-tree"),
-        timeout=_LOCAL_TIMEOUT_SECONDS,
+        timeout=_timeout(_LOCAL_TIMEOUT_SECONDS),
         env=env,
     )
     inside = result is not None and result.returncode == 0 and result.stdout.strip() == "true"
@@ -280,7 +293,7 @@ def _probe_repository(
         return GitRepositoryStatus(is_repository=False, branch=None, clean=None)
     branch_result, _error = _probe(
         _git_argv(project, "symbolic-ref", "--quiet", "--short", "HEAD"),
-        timeout=_LOCAL_TIMEOUT_SECONDS,
+        timeout=_timeout(_LOCAL_TIMEOUT_SECONDS),
         env=env,
     )
     branch = None
@@ -288,7 +301,7 @@ def _probe_repository(
         branch = _bounded(branch_result.stdout) or None
     status_result, _error = _probe(
         _git_argv(project, "status", "--porcelain"),
-        timeout=_LOCAL_TIMEOUT_SECONDS,
+        timeout=_timeout(_LOCAL_TIMEOUT_SECONDS),
         env=env,
     )
     clean = None
@@ -330,7 +343,7 @@ def _probe_remote(
     name = remote or "origin"
     url_result, _error = _probe(
         _git_argv(project, "remote", "get-url", name),
-        timeout=_LOCAL_TIMEOUT_SECONDS,
+        timeout=_timeout(_LOCAL_TIMEOUT_SECONDS),
         env=env,
     )
     if url_result is None or url_result.returncode != 0:
@@ -369,7 +382,7 @@ def _probe_remote(
         )
     ls_result, ls_error = _probe(
         _git_argv(project, "ls-remote", "--", name),
-        timeout=_REMOTE_TIMEOUT_SECONDS,
+        timeout=_timeout(_REMOTE_TIMEOUT_SECONDS),
         env=env,
     )
     if ls_result is not None and ls_result.returncode == 0:
@@ -440,7 +453,7 @@ def check_git_connection(project: str | Path, *, remote: str | None = None) -> G
 
     version_result, version_error = _probe(
         _git_argv(None, "--version"),
-        timeout=_LOCAL_TIMEOUT_SECONDS,
+        timeout=_timeout(_LOCAL_TIMEOUT_SECONDS),
         env=env,
     )
     if version_result is None or version_result.returncode != 0:

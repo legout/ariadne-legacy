@@ -109,6 +109,11 @@ CAPTURE_DISCOVERY_BUDGET_ENABLED_ENV_VAR: Final[str] = "LUMIO_CAPTURE_DISCOVERY_
 #: or false leaves them off; explicit ``--max-*`` values always apply.
 RETRIEVAL_GRAPH_BUDGET_ENABLED_ENV_VAR: Final[str] = "LUMIO_RETRIEVAL_GRAPH_BUDGET_ENABLED"
 
+#: Trusted-local switch (ADR-0030, K8): a truthy value restores the 15 s local /
+#: 30 s remote Git probe timeouts. Absent or false leaves the probes untimed
+#: (still non-interactive: GIT_TERMINAL_PROMPT=0, askpass suppressed, no stdin).
+GIT_PROBE_TIMEOUT_BUDGET_ENABLED_ENV_VAR: Final[str] = "LUMIO_GIT_PROBE_TIMEOUT_BUDGET_ENABLED"
+
 #: The explicit Lumio configuration allowlist (issue #161, ADR-0019).
 #: ``.env`` discovery loads ONLY these keys; arbitrary project keys never
 #: enter ``os.environ``. Credential keys are deliberately absent: setup never
@@ -132,6 +137,7 @@ ENV_ALLOWLIST: Final[frozenset[str]] = frozenset(
         READER_BASE_URL_ENV_VAR,
         CAPTURE_DISCOVERY_BUDGET_ENABLED_ENV_VAR,
         RETRIEVAL_GRAPH_BUDGET_ENABLED_ENV_VAR,
+        GIT_PROBE_TIMEOUT_BUDGET_ENABLED_ENV_VAR,
     }
 )
 

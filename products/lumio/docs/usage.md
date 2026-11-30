@@ -202,6 +202,7 @@ lumio-wiki capture session <kb> --compiled-page <page.md> --manifest <capture.ya
 lumio-wiki capture sessions --client codex|pi [--project PATH] [--since ISO] [--limit N]  # read-only past-session discovery
 lumio-wiki capture export --client codex|pi --session-id <id> --output <empty-dir>          # read-only transcript + manifest export
 # `capture sessions` inspects every history file by default. Trusted local setting `LUMIO_CAPTURE_DISCOVERY_BUDGET_ENABLED=true` (env or project .env, never a command argument) restores the former 5,000-file ceiling.
+# Git connection probes (`setup`/git check) run untimed by default (still non-interactive: no prompt, no stdin). Trusted local setting `LUMIO_GIT_PROBE_TIMEOUT_BUDGET_ENABLED=true` restores the former 15 s local / 30 s remote timeouts; a remote timeout is then reported as `timeout`.
 lumio-wiki remove-page <kb> "<title>" [--reason <text>]       # stage an explicit Page Removal as worktree edits
 lumio-wiki merge-entity <kb> <retired-id> <survivor-id> [--reason <text>]  # reviewed Entity Merge: retarget Claims/links, record redirect
 lumio-wiki rename-page <kb> "<title>" --to "<new-title>" [--category <c>] [--alias ...]  # rename/recategorize/re-alias one page in the worktree
