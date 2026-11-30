@@ -1,0 +1,331 @@
+"""Model-free query planning contract for #259.
+
+Proposed public seam: ``lumio_wiki.QueryPlanner(location, state_dir, *, config=None)``
+accepts a PublishedFilesystemLocation and a private request-state directory.
+``start(key, understanding)`` and ``resume(key, understanding)`` take structured
+mappings with question, mode, optional seeds, scope, direction, depth and limit;
+``refine(key, understanding)`` runs a follow-up with the original question.
+Results expose ``plan`` (a mapping), ``evidence`` (RetrievalResult records),
+``outcome`` and ``reason``. ``read(key)`` returns persisted request facts as a
+mapping; request identity conflicts raise ValueError. Operator config is a mapping
+with ``query_plan.work_budget_enabled``; it is never a request field. The CLI
+seam is ``query-plan ROOT --state-dir DIR --key KEY --input JSON [--resume]``
+and emits the same result as JSON. These names fix the otherwise unspecified
+interface for the builder, not a model or an executable tool language.
+"""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import lumio_wiki as lw
+import msgspec
+import pytest
+from lumio_wiki.cli import main
+from lumio_wiki.knowledge_base import _FilesystemKbSource, canonical_content
+from lumio_wiki.location import (
+    MANIFEST_OBJECT,
+    PublishedFilesystemLocation,
+    published_pointer_path,
+    published_version_path,
+)
+from lumio_wiki.s3_location import S3Pointer, build_published_manifest
+
+
+def _publish(root: Path, version: str, pages: dict[str, str]) -> None:
+    target = published_version_path(root, version)
+    target.mkdir(parents=True)
+    for name, body in pages.items():
+        (target / name).write_text(body, encoding="utf-8")
+    content = canonical_content(_FilesystemKbSource(target))
+    manifest = build_published_manifest(version, lw.fingerprint_sources(target).digest, content)
+    (target / MANIFEST_OBJECT).write_bytes(msgspec.json.encode(manifest))
+    published_pointer_path(root).write_bytes(msgspec.json.encode(S3Pointer(version=version)))
+
+
+def _page(title: str, entity: str, body: str, *, alias: str = "") -> str:
+    aliases = f'aliases: ["{alias}"]\n' if alias else "aliases: []\n"
+    return (
+        f'---\ntitle: "{title}"\nid: "entity:{entity}"\n{aliases}'
+        'tags: []\nsummary: "Test page"\nlifecycle: approved\nvisibility: public\n'
+        'sources:\n  - id: "fixture"\n    title: "Fixture"\n---\n\n'
+        f"# {title}\n\n{body}\n"
+    )
+
+
+@pytest.fixture
+def publication(tmp_path: Path) -> Path:
+    root = tmp_path / "published"
+    _publish(
+        root,
+        "v1",
+        {
+            "alpha.md": _page(
+                "Alpha", "alpha", "beacon Alpha. See [Beta](beta.md).", alias="shared"
+            ),
+            "beta.md": _page("Beta", "beta", "beacon Beta. See [Gamma](gamma.md).", alias="shared"),
+            "gamma.md": _page("Gamma", "gamma", "beacon Gamma."),
+            "delta.md": _page("Delta", "delta", "beacon Delta."),
+        },
+    )
+    return root
+
+
+def _planner(publication: Path, tmp_path: Path, *, enabled: bool = False):
+    config = {"query_plan": {"work_budget_enabled": True}} if enabled else None
+    return lw.QueryPlanner(  # pyright: ignore[reportAttributeAccess]
+        PublishedFilesystemLocation(publication), tmp_path / "requests", config=config
+    )
+
+
+def _input(mode: str, **kwargs):
+    return {"question": "beacon", "mode": mode, "limit": 40, **kwargs}
+
+
+def _titles(result):
+    return {row.evidence.page_title for row in result.evidence}
+
+
+@pytest.mark.parametrize(
+    ("mode", "extra", "titles", "ids"),
+    [
+        ("basic", {}, {"Alpha", "Beta", "Gamma", "Delta"}, []),
+        (
+            "local",
+            {"seeds": ["Alpha"], "scope": "discovery", "direction": "outgoing", "depth": 1},
+            {"Alpha", "Beta"},
+            ["entity:alpha"],
+        ),
+        (
+            "path",
+            {
+                "seeds": ["Alpha", "Gamma"],
+                "scope": "discovery",
+                "direction": "outgoing",
+                "depth": 2,
+            },
+            {"Alpha", "Beta", "Gamma"},
+            ["entity:alpha", "entity:gamma"],
+        ),
+    ],
+)
+def test_explicit_plans_return_scoped_compiled_page_evidence(
+    publication, tmp_path, mode, extra, titles, ids
+):
+    result = _planner(publication, tmp_path).start("plan", _input(mode, **extra))
+    assert result.plan["published_version"] == "v1"
+    assert result.plan["visible_set"]
+    assert result.plan["mode"] == mode
+    assert result.plan["resolved_entity_ids"] == ids
+    for name in ("scope", "direction", "depth"):
+        if name in extra:
+            assert result.plan[name] == extra[name]
+    assert _titles(result) == titles
+    assert all(row.evidence.source_type == "compiled_markdown" for row in result.evidence)
+    assert all(row.citation.page_title == row.evidence.page_title for row in result.evidence)
+
+
+def test_structured_input_rejects_tool_script_and_request_budget_override(publication, tmp_path):
+    planner = _planner(publication, tmp_path)
+    for value in (
+        {
+            "question": "beacon",
+            "mode": "basic",
+            "tools": [{"name": "page", "arguments": {"title": "Delta"}}],
+        },
+        {"question": "beacon", "mode": "basic", "work_budget_enabled": False},
+    ):
+        with pytest.raises(ValueError):
+            planner.start("invalid", value)
+
+
+def test_ambiguous_seed_requires_clarification(publication, tmp_path):
+    result = _planner(publication, tmp_path).start("ambiguous", _input("local", seeds=["shared"]))
+    assert result.outcome == "needs_clarification"
+    assert not result.evidence
+
+
+def test_global_requires_prepared_reports_not_local_fallback(publication, tmp_path):
+    result = _planner(publication, tmp_path).start("global", _input("global"))
+    assert result.outcome == "capability_unavailable"
+    assert "prepar" in result.reason.lower()
+    assert not result.evidence
+
+
+def test_refinement_finds_new_support_without_changing_question(publication, tmp_path):
+    planner = _planner(publication, tmp_path)
+    initial = _input("local", seeds=["Alpha"], scope="discovery", direction="outgoing", depth=0)
+    first = planner.start("refine", initial)
+    assert _titles(first) == {"Alpha"}
+    follow_up = {**initial, "depth": 1}
+    second = planner.refine("refine", follow_up)
+    assert "Beta" in _titles(second)
+    assert second.plan["question"] == "beacon"
+    assert second.plan["published_version"] == "v1"
+
+
+def test_no_progress_stops_as_unsupported(publication, tmp_path):
+    planner = _planner(publication, tmp_path)
+    request = _input("basic")
+    planner.start("no-progress", request)
+    result = planner.refine("no-progress", request)
+    assert result.outcome == "unsupported"
+    assert result.reason == "no-progress"
+
+
+def test_default_off_persists_request_facts_without_ledger_and_allows_33_evidence(tmp_path):
+    root = tmp_path / "many"
+    _publish(
+        root,
+        "v1",
+        {f"p{i:02}.md": _page(f"Page {i:02}", f"p{i:02}", "beacon evidence") for i in range(33)},
+    )
+    planner = _planner(root, tmp_path)
+    request = _input("basic")
+    result = planner.start("many", request)
+    assert len(result.evidence) == 33
+    facts = _planner(root, tmp_path).read("many")
+    assert facts["key"] == "many"
+    assert facts["input"] == request
+    assert facts["published_version"] == "v1"
+    assert facts["visible_set"] == result.plan["visible_set"]
+    assert facts["progress"]
+    assert facts["outcome"] == result.outcome
+    assert not ({"ledger", "deadline", "started_at", "counters", "budget"} & facts.keys())
+    assert result.outcome != "budget_exhausted"
+
+
+@pytest.mark.parametrize("enabled", [False, True])
+def test_changed_input_with_same_key_conflicts(publication, tmp_path, enabled):
+    planner = _planner(publication, tmp_path, enabled=enabled)
+    planner.start("same", _input("basic"))
+    with pytest.raises(ValueError, match="(?i)conflict"):
+        _planner(publication, tmp_path, enabled=enabled).resume(
+            "same", {"question": "different", "mode": "basic"}
+        )
+
+
+def test_enabled_budget_reserves_debits_failure_and_preserves_deadline_on_resume(
+    publication, tmp_path, monkeypatch
+):
+    planner = _planner(publication, tmp_path, enabled=True)
+    request = _input("basic")
+    original = lw.KnowledgeBase.retrieve
+    calls = []
+
+    def failing_once(kb, *args, **kwargs):
+        calls.append(planner.read("metered")["ledger"]["knowledge_operations"])
+        if len(calls) == 1:
+            raise RuntimeError("adapter failed")
+        return original(kb, *args, **kwargs)
+
+    monkeypatch.setattr(lw.KnowledgeBase, "retrieve", failing_once)
+    with pytest.raises(RuntimeError, match="adapter failed"):
+        planner.start("metered", request)
+    before = planner.read("metered")
+    assert calls == [1]
+    assert before["ledger"]["knowledge_operations"] == 1
+    resumed = _planner(publication, tmp_path, enabled=True)
+    resumed.resume("metered", request)
+    after = resumed.read("metered")
+    assert calls == [1, 2]
+    assert after["ledger"]["knowledge_operations"] == 2
+    assert after["deadline"] == before["deadline"]
+
+
+def test_enabled_operation_budget_stops_before_seventeenth_attempt(
+    publication, tmp_path, monkeypatch
+):
+    planner = _planner(publication, tmp_path, enabled=True)
+    request = _input("basic")
+    calls = []
+
+    def fail(kb, *args, **kwargs):
+        calls.append(1)
+        raise RuntimeError("adapter failed")
+
+    monkeypatch.setattr(lw.KnowledgeBase, "retrieve", fail)
+    with pytest.raises(RuntimeError, match="adapter failed"):
+        planner.start("exhaust", request)
+    for _ in range(15):
+        with pytest.raises(RuntimeError, match="adapter failed"):
+            _planner(publication, tmp_path, enabled=True).resume("exhaust", request)
+    result = _planner(publication, tmp_path, enabled=True).resume("exhaust", request)
+    assert len(calls) == 16
+    assert result.outcome == "budget_exhausted"
+    assert "operation" in result.reason.lower()
+
+
+def test_enabled_budget_refuses_excess_before_retrieval(tmp_path):
+    root = tmp_path / "many"
+    _publish(
+        root,
+        "v1",
+        {f"p{i:02}.md": _page(f"Page {i:02}", f"p{i:02}", "beacon evidence") for i in range(33)},
+    )
+    planner = _planner(root, tmp_path, enabled=True)
+    result = planner.start("limited", _input("basic"))
+    assert len(result.evidence) <= 32
+    assert result.outcome == "budget_exhausted"
+    assert "evidence" in result.reason.lower()
+
+
+def test_cli_resumes_pinned_local_publication_not_current(publication, tmp_path, capsys):
+    state = tmp_path / "requests"
+    request = json.dumps(_input("basic"))
+    args = [
+        "query-plan",
+        str(publication),
+        "--state-dir",
+        str(state),
+        "--key",
+        "cli",
+        "--input",
+        request,
+    ]
+    assert main(args) == 0
+    first = json.loads(capsys.readouterr().out)
+    assert first["plan"]["published_version"] == "v1"
+    assert {row["evidence"]["page_title"] for row in first["evidence"]} == {
+        "Alpha",
+        "Beta",
+        "Gamma",
+        "Delta",
+    }
+    _publish(publication, "v2", {"new.md": _page("New", "new", "beacon new version")})
+    assert main([*args, "--resume"]) == 0
+    resumed = json.loads(capsys.readouterr().out)
+    assert resumed["plan"]["published_version"] == "v1"
+    assert {row["evidence"]["page_title"] for row in resumed["evidence"]} == {
+        "Alpha",
+        "Beta",
+        "Gamma",
+        "Delta",
+    }
+
+
+def test_existing_retrieve_and_stdio_tool_surface_unchanged(publication):
+    pytest.importorskip("mcp")
+    import anyio
+    from lumio_wiki.mcp_server import build_server
+
+    snapshot = PublishedFilesystemLocation(publication).resolve()
+    assert {r.evidence.page_title for r in snapshot.retrieve("beacon", limit=10)} == {
+        "Alpha",
+        "Beta",
+        "Gamma",
+        "Delta",
+    }
+    server = build_server(PublishedFilesystemLocation(publication))
+    tools = anyio.run(server.list_tools)
+    assert [tool.name for tool in tools] == [
+        "search",
+        "page",
+        "related",
+        "paths",
+        "hot",
+        "index",
+        "health",
+        "status",
+    ]
