@@ -545,3 +545,46 @@ def test_browser_sessions_follow_selected_authentication_mode(tmp_path: Path, mo
             }
 
     asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("switch", [None, "true"])
+def test_db_lock_wait_ceiling_follows_operator_switch(
+    tmp_path: Path, monkeypatch, switch: str | None
+) -> None:
+    import sqlite3
+    import threading
+
+    env = {
+        "AUTH_MODE": "local-token",
+        "ID": "workspace-a",
+        "EXTERNAL_URL": "https://workspace.test",
+        "PUBLISHED_PATH": str(tmp_path / "published"),
+        "STATE_PATH": str(tmp_path / "state.sqlite3"),
+    }
+    for key, value in env.items():
+        monkeypatch.setenv(f"LUMIO_WORKSPACE_{key}", value)
+    name = "LUMIO_WORKSPACE_DB_WAIT_BUDGET_ENABLED"
+    monkeypatch.delenv(name, raising=False)
+    if switch:
+        monkeypatch.setenv(name, switch)
+    config = WorkspaceConfig.from_env()
+    assert config.db_wait_budget_enabled is (switch == "true")
+    state = WorkspaceState(config.state_path, db_wait_budget_enabled=config.db_wait_budget_enabled)
+
+    holder = sqlite3.connect(config.state_path, isolation_level=None, check_same_thread=False)
+    holder.execute("BEGIN IMMEDIATE")  # native writer exclusion: one writer at a time
+    release = threading.Timer(6.5, lambda: holder.execute("ROLLBACK"))
+    release.start()
+    started = time.monotonic()
+    try:
+        if switch:
+            with pytest.raises(sqlite3.OperationalError, match="locked"):
+                state.save_browser_session("s1", {"a": 1}, expires_at=int(time.time()) + 60)
+            assert time.monotonic() - started < 6.5  # former 5 s ceiling reports contention
+        else:
+            state.save_browser_session("s1", {"a": 1}, expires_at=int(time.time()) + 60)
+            assert time.monotonic() - started > 6  # waited past the former ceiling, then wrote
+            assert state.load_browser_session("s1") == {"a": 1}
+    finally:
+        release.join()
+        holder.close()

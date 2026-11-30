@@ -281,6 +281,7 @@ class WorkspaceConfig:
     retrieval_backend: str = "zero-index"
     retrieval_budget_enabled: bool = False
     enrichment_budget_enabled: bool = False
+    db_wait_budget_enabled: bool = False
 
     @property
     def operational_root(self) -> Path:
@@ -309,6 +310,7 @@ class WorkspaceConfig:
             retrieval_backend=os.environ.get("LUMIO_WORKSPACE_RETRIEVAL_BACKEND") or "zero-index",
             retrieval_budget_enabled=_env_flag("LUMIO_WORKSPACE_RETRIEVAL_BUDGET_ENABLED"),
             enrichment_budget_enabled=_env_flag("LUMIO_WORKSPACE_ENRICHMENT_BUDGET_ENABLED"),
+            db_wait_budget_enabled=_env_flag("LUMIO_WORKSPACE_DB_WAIT_BUDGET_ENABLED"),
         )
 
     def __post_init__(self) -> None:
@@ -670,7 +672,7 @@ def _render_membership(workspace: str, rows: list[tuple[str, bool, tuple[str, ..
 
 
 def create_app(config: WorkspaceConfig, *, token_verifier: TokenVerifier | None = None) -> Any:
-    state = WorkspaceState(config.state_path)
+    state = WorkspaceState(config.state_path, db_wait_budget_enabled=config.db_wait_budget_enabled)
     intake = IntakeService(state, config.operational_root)
     setup_previews: dict[str, tuple[Actor, Any]] = {}
     browser_auth = None
