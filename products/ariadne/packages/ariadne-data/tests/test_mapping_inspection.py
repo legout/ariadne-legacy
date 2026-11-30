@@ -109,7 +109,9 @@ def write_parquet(path: Path, rows: list[tuple], columns: list[str]) -> Path:
     return path
 
 
-def mapping_project(tmp_path: Path, *, sample_permission: bool = False) -> Path:
+def mapping_project(
+    tmp_path: Path, *, sample_permission: bool = False, work_budget: bool = False
+) -> Path:
     """A real temporary Git data project over four local parquet sources,
     committed as the human-created initial artifact revision. The HOST
     ``ariadne.yaml`` may carry the operator's explicit raw-example sample
@@ -151,8 +153,13 @@ def mapping_project(tmp_path: Path, *, sample_permission: bool = False) -> Path:
             {"name": "refdata", "type": "parquet", "path": "data/refdata/currency_map.parquet"},
         ]
     }
+    inspection: dict = {}
     if sample_permission:
-        registry["inspection"] = {"raw_examples": True}
+        inspection["raw_examples"] = True
+    if work_budget:  # ADR-0030 A:inspection.work: the operator opts the finite work limits in
+        inspection["work_budget_enabled"] = True
+    if inspection:
+        registry["inspection"] = inspection
     (project / "ariadne.yaml").write_text(
         yaml.safe_dump(registry, sort_keys=False), encoding="utf-8"
     )
@@ -216,9 +223,11 @@ def resource(source: str, table: str, schema: str | None = None) -> str:
     return table_resource(source, None, schema or source, table)
 
 
-def approved_project(tmp_path: Path, *, sample_permission: bool = False):
+def approved_project(tmp_path: Path, *, sample_permission: bool = False, work_budget: bool = False):
     """The started+approved proposal triple (project, api, started)."""
-    project = mapping_project(tmp_path, sample_permission=sample_permission)
+    project = mapping_project(
+        tmp_path, sample_permission=sample_permission, work_budget=work_budget
+    )
     api = AuthoringProject(project)
     started = api.start_proposal()
     approved(api, project, started)
@@ -566,7 +575,9 @@ def test_requests_may_only_lower_the_operator_ceilings(tmp_path):
     them — sample rows, execution seconds and response bytes each refuse a
     raising request by naming the ceiling, and the raw-example cap of ten is
     enforced even with permission."""
-    project, api, started = approved_project(tmp_path / "perm", sample_permission=True)
+    project, api, started = approved_project(
+        tmp_path / "perm", sample_permission=True, work_budget=True
+    )
     candidate = prefix_candidate()
     ok = api.inspect_mapping(
         started["proposal"],
@@ -682,7 +693,7 @@ def test_deadline_exhaustion_refuses_deterministically_without_a_receipt(tmp_pat
     clock seam (never a wall-clock race or a hosted service)."""
     import time as _time
 
-    project, api, started = approved_project(tmp_path)
+    project, api, started = approved_project(tmp_path, work_budget=True)
     real = _time.monotonic
     ticks = {"n": 0}
 
@@ -1059,7 +1070,7 @@ def test_inspect_mapping_refuses_a_request_that_raises_an_operator_ceiling(tmp_p
     """Issue #43 [7] (spec 0040: the MCP tool ``authoring_inspect_mapping``): the
     operation returns the core receipt with its retained evidence path, and a request
     may only LOWER the operator's ceilings — raising one refuses."""
-    project, api, started = approved_project(tmp_path)
+    project, api, started = approved_project(tmp_path, work_budget=True)
     out = api.inspect_mapping(
         started["proposal"],
         started["candidate_revision"],
@@ -1075,6 +1086,67 @@ def test_inspect_mapping_refuses_a_request_that_raises_an_operator_ceiling(tmp_p
             prefix_candidate(),
             limits={"sample_rows": 1001},
         )
+
+
+def test_work_budget_off_has_no_default_sample_clock_or_byte_ceiling(tmp_path, monkeypatch):
+    """ADR-0030 A:inspection.work, through the real loader and the approved
+    inspection: the SAME >1,000-row input with an omitted sample is fully
+    tested with the switch off (no 1,000 default, no timer, no 64 KiB ceiling)
+    and refused on the advancing clock with it on. Explicit smaller requests
+    keep their meaning off: a row count caps, a byte bound refuses before
+    retention, a timeout is refused (no timer exists off)."""
+    import time as _time
+
+    from ariadne.authoring_inputs import project_inspection_limits
+
+    rows = [("ABC", str(n), f"ABC{n}", "EU", "EUR", "EUR-SYM") for n in range(1500)]
+    monkeypatch.setattr(sys.modules[__name__], "ORDERS_ROWS", rows)
+    real = _time.monotonic
+    ticks = {"n": 0}
+
+    def jumped_clock():  # a live 20 s timer would be spent at the first read
+        ticks["n"] += 1
+        return real() + 10_000 * ticks["n"]
+
+    monkeypatch.setattr(execution, "_deadline_clock", jumped_clock)
+
+    project, api, started = approved_project(tmp_path / "off")
+    assert project_inspection_limits(project)["work_budget_enabled"] is False
+    args = (started["proposal"], started["candidate_revision"], prefix_candidate())
+    omitted = api.inspect_mapping(*args)["receipt"]
+    assert omitted["sample_rows"] is None
+    assert omitted["counts"]["tested_left"] == omitted["counts"]["eligible_left"] == 1500
+    assert omitted["designation"] == "full"
+    assert (
+        api.inspect_mapping(*args, limits={"sample_rows": 3})["receipt"]["counts"]["tested_left"]
+        == 3
+    )  # an explicit smaller row count holds
+    evidence = project / ".ariadne" / "evidence" / started["proposal"]
+    retained = sorted(p.name for p in evidence.iterdir())
+    with pytest.raises(ValueError, match="response"):  # explicit bound enforced before retention
+        api.inspect_mapping(*args, limits={"response_bytes": 512})
+    assert sorted(p.name for p in evidence.iterdir()) == retained
+    with pytest.raises(ValueError, match="work_budget_enabled"):  # no timer off: refused up front
+        api.inspect_mapping(*args, limits={"execution_seconds": 1})
+    with pytest.raises(ValueError, match="finite"):
+        api.inspect_mapping(*args, limits={"sample_rows": float("inf")})
+
+    _, api_on, started_on = approved_project(tmp_path / "on", work_budget=True)
+    with pytest.raises(ValueError, match="deadline"):
+        api_on.inspect_mapping(
+            started_on["proposal"], started_on["candidate_revision"], prefix_candidate()
+        )
+
+
+def test_work_budget_flag_must_be_a_boolean(tmp_path):
+    from ariadne.authoring_inputs import project_inspection_limits
+
+    project = mapping_project(tmp_path)
+    (project / "ariadne.yaml").write_text(
+        (project / "ariadne.yaml").read_text() + "inspection:\n  work_budget_enabled: 1\n"
+    )
+    with pytest.raises(ValueError, match="work_budget_enabled must be true or false"):
+        project_inspection_limits(project)
 
 
 def test_deadline_guard_interrupts_and_refuses_uncancellable_execution():
@@ -1541,7 +1613,7 @@ def test_non_finite_limits_refuse_and_the_ceiling_measures_the_final_envelope(tm
         effective_inspection_limits(DEFAULT_INSPECTION_LIMITS, {"response_bytes": float("nan")})
     with pytest.raises(ValueError, match="finite"):
         effective_inspection_limits(DEFAULT_INSPECTION_LIMITS, {"sample_rows": float("inf")})
-    project, api, started = approved_project(tmp_path)
+    project, api, started = approved_project(tmp_path, work_budget=True)
     full = api.inspect_mapping(
         started["proposal"], started["candidate_revision"], prefix_candidate()
     )

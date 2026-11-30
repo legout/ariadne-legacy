@@ -37,6 +37,10 @@ DEFAULT_INSPECTION_LIMITS = {
     "execution_seconds": 20.0,  # total inspection execution across all sources
     "response_bytes": 64 * 1024,  # serialized response ceiling
     "raw_examples": False,
+    # ADR-0030 A:inspection.work — the three finite work ceilings above (sample
+    # rows, seconds, response bytes) apply only when the operator sets
+    # ``inspection.work_budget_enabled: true`` in the trusted ariadne.yaml.
+    "work_budget_enabled": False,
     # the operator's evidence AGE
     # budget — how old a retained receipt may be and still attach its
     # verified summary. Age bounds the RECEIPT's validity for attachment;
@@ -53,6 +57,7 @@ _INSPECTION_LIMIT_KEYS = frozenset(
         "response_bytes",
         "raw_examples",
         "receipt_max_age_hours",
+        "work_budget_enabled",
     }
 )
 _REQUEST_LIMIT_KEYS = frozenset({"sample_rows", "execution_seconds", "response_bytes", "examples"})
@@ -133,6 +138,14 @@ def project_inspection_limits(project: str | Path) -> dict:
                 "only tighten the finite limits (spec 0010 §7)"
             )
         limits[key] = value
+    if "work_budget_enabled" in section:
+        flag = section["work_budget_enabled"]
+        if not isinstance(flag, bool):
+            raise ValueError(
+                f"{registry_path}: inspection.work_budget_enabled must be true or false, "
+                f"got {flag!r}"
+            )
+        limits["work_budget_enabled"] = flag
     if "raw_examples" in section:
         permission = section["raw_examples"]
         if not isinstance(permission, bool):
@@ -156,6 +169,9 @@ def effective_inspection_limits(ceilings: dict, request_limits: object) -> dict:
     invalid request limit is an explicit refusal naming the ceiling."""
     effective = dict(ceilings)
     effective["examples"] = 0
+    if not ceilings["work_budget_enabled"]:
+        effective["sample_rows"] = None  # off: no default sample cap (ADR-0030)
+        effective["response_bytes"] = None  # off: only an explicit request bounds the response
     if request_limits is None:
         return effective
     if not isinstance(request_limits, dict):
@@ -174,6 +190,16 @@ def effective_inspection_limits(ceilings: dict, request_limits: object) -> dict:
             continue
         value = request_limits[key]
         _finite_positive(value, f"inspection limits.{key}")
+        if not ceilings["work_budget_enabled"]:
+            # no ceiling to narrow: an explicit row/byte bound still means what it says
+            if key == "execution_seconds":
+                raise ValueError(
+                    "inspection limits.execution_seconds cannot be honoured: the operator "
+                    "has not enabled inspection.work_budget_enabled, so no timer runs; "
+                    "nothing was measured"
+                )
+            effective[key] = value
+            continue
         if value > ceilings[key]:
             raise ValueError(
                 f"inspection limits.{key}={value} would RAISE the operator ceiling "

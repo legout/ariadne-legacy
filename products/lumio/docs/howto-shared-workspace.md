@@ -38,6 +38,8 @@ Operator switch `LUMIO_WORKSPACE_RETRIEVAL_BUDGET_ENABLED` (read from the servic
 
 Operator switch `LUMIO_WORKSPACE_ENRICHMENT_BUDGET_ENABLED` (service environment only, never a request field; only `true` or `1`, case-insensitive, enables it): off (default) processes an enrichment selection and candidate beyond 20 pages, 200,000 characters, or 40 proposed Claims; on rejects the excess with narrow/split guidance, unchanged. Selected revisions, audience, explicit selection and human admission apply in both modes.
 
+Operator switch `LUMIO_WORKSPACE_DB_WAIT_BUDGET_ENABLED` (service and `lumio-workspace` CLI environment only, never a request field; only `true` or `1`, case-insensitive, enables it): off (default) sets no product cutoff for the private SQLite lock wait, so a contending operation waits for the lock (SQLite takes a finite wait, so the off value is its largest accepted wait, about 24 days, not a checked sentinel); on reports contention after the former 5 seconds. One native writer per operation, project serialization and serialized activation hold in both modes.
+
 The optional BM25 retrieval cache is owner/server configuration, never caller-selected. Set `LUMIO_WORKSPACE_RETRIEVAL_BACKEND=bm25` and run the operator-only command before serving:
 
 ```sh

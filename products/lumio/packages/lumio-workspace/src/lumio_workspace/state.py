@@ -14,6 +14,11 @@ from dataclasses import dataclass
 from pathlib import Path
 
 LOCAL_TENANT_ID = "local"
+# Former product lock-wait ceiling; applies only under LUMIO_WORKSPACE_DB_WAIT_BUDGET_ENABLED.
+DB_WAIT_SECONDS = 5
+# Off: no product clock. SQLite's busy handler can only be told a finite wait, so the largest
+# one it accepts (INT_MAX ms) is the transport value, not a product limit or sentinel check.
+_DB_WAIT_UNBOUNDED_SECONDS = (2**31 - 1) / 1000
 CAPABILITIES = frozenset({"read", "setup", "contribute", "review", "inspect_source"})
 
 
@@ -73,8 +78,9 @@ def _stored_response(raw: str) -> dict:
 
 
 class WorkspaceState:
-    def __init__(self, path: str | Path) -> None:
+    def __init__(self, path: str | Path, *, db_wait_budget_enabled: bool = False) -> None:
         self.path = Path(path)
+        self.db_wait_budget_enabled = db_wait_budget_enabled
         with self._connect() as connection:
             connection.execute(
                 """
@@ -180,7 +186,8 @@ class WorkspaceState:
                 connection.execute("ALTER TABLE setup_records ADD COLUMN attachment_digest TEXT")
 
     def _connect(self) -> sqlite3.Connection:
-        return sqlite3.connect(self.path, timeout=5)
+        wait = DB_WAIT_SECONDS if self.db_wait_budget_enabled else _DB_WAIT_UNBOUNDED_SECONDS
+        return sqlite3.connect(self.path, timeout=wait)
 
     def load_browser_session(self, session_id: str) -> dict | None:
         with self._connect() as connection:

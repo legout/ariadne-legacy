@@ -108,7 +108,7 @@ Report separate document, binding and evaluation results. Each evaluated require
 
 Do not relabel schema errors as source drift. Diagnostics identify the contract ID/version, local binding, object/property/rule ID or exact document pointer, expected versus observed value/type, and actionable reason. Do not leak credential values or raw sample rows. Known literal credential payloads remain subject to the existing authoring credential refusal; a valid schema is not permission to persist secrets. No code path reads credentials from contract metadata.
 
-Apply the operator’s inspection policy to contract checks: only when inspection work limits are enabled, 20 s total and 64 KiB of contract-response content, tightenable; retained-evidence age remains 24 hours or tighter regardless of budget. Candidate edits cannot raise limits or permissions. These are not per-rule fresh budgets. A sampled scan or incomplete/budget-exhausted response never becomes a successful full-scope report. Completed subchecks may be retained with their actual scope; remaining checks are explicitly incomplete.
+Apply the operator’s inspection policy to contract checks: only when `inspection.work_budget_enabled: true`, 20 s total and 64 KiB of contract-response content, tightenable; retained-evidence age remains 24 hours or tighter regardless of budget. Candidate edits cannot raise limits or permissions. These are not per-rule fresh budgets. A sampled scan or incomplete/budget-exhausted response never becomes a successful full-scope report. Completed subchecks may be retained with their actual scope; remaining checks are explicitly incomplete.
 
 Extend the existing Core-owned validation evidence with contract observations binding:
 

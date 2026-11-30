@@ -125,7 +125,8 @@ read-only gates.
    VARCHAR time column sorts as time ONLY through the declared `timestamp`
    interpretation; `order` is required (every key NULLS LAST, the remaining
    selected columns break ties deterministically); `limit` defaults to 10 and
-   is capped at 1,000 and the host row ceiling. The answer returns the rows,
+   is capped at 1,000 and the host row ceiling only when the operator enables
+   `query.top_n_budget_enabled` (off by default). The answer returns the rows,
    the compiled `sql` vs `executed_sql`, the plan and truthful provenance
    (the actual route and artifact identity, else unversioned/as-of data) —
    always `governed: false`, even on an admitted managed source, and it NEVER
@@ -312,8 +313,8 @@ staged artifacts: there is no staged route or automatic artifact import.
    holds: `authoring_resolve_term` returns existing representations, mapping
    hypotheses with their claim/confirmation status and cited receipts. When a
    bounded candidate is worth measuring, `authoring_inspect_mapping` measures
-   it (equality/prefix/lookup; requests may only LOWER the operator's
-   ceilings) and retains the core receipt. Then SAVE the labeled hypothesis
+   it (equality/prefix/lookup; the operator's 1,000-row/20 s/64 KiB ceilings apply
+   only when `inspection.work_budget_enabled` is on, and requests may then only LOWER them) and retains the core receipt. Then SAVE the labeled hypothesis
    through the typed page edit — automatically, no per-save prompt: cite the
    receipt id, keep `claim: hypothesis`, reuse the SAME stable
    representation/mapping IDs (an identical retry is a no-op; never suffixed

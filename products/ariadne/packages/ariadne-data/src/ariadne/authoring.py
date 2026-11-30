@@ -907,7 +907,8 @@ def _validate_view(
         "details": [check["detail"] for check in contract_checks],
     }
     if (
-        contract_view
+        contract_limits["work_budget_enabled"]
+        and contract_view
         and contract_inspection.contract_content_bytes(contract_content)
         > contract_limits["response_bytes"]
     ):
@@ -971,7 +972,10 @@ def _contract_evidence_eligible(
     limits = project_inspection_limits(project)
     return (
         approval is not None
-        and contract_inspection.contract_content_bytes(contracts) <= limits["response_bytes"]
+        and (
+            not limits["work_budget_enabled"]
+            or contract_inspection.contract_content_bytes(contracts) <= limits["response_bytes"]
+        )
         and contract_inspection.evidence_eligible(tree, contracts, approval, limits)
     )
 
@@ -1233,8 +1237,15 @@ def validate_proposal(project: str | Path, proposal: str, expected_revision: str
                 limits=contract_limits,
             )
             if contract_evidence.get("present"):
-                serialized = contract_inspection.contract_content_bytes(contract_evidence)
-                if serialized > contract_limits["response_bytes"]:
+                serialized = (
+                    contract_inspection.contract_content_bytes(contract_evidence)
+                    if contract_limits["work_budget_enabled"]
+                    else 0
+                )
+                if (
+                    contract_limits["work_budget_enabled"]
+                    and serialized > contract_limits["response_bytes"]
+                ):
                     contract_errors.append(
                         f"the serialized contract evidence is {serialized} bytes, over "
                         f"the {contract_limits['response_bytes']}-byte response ceiling "
@@ -2549,7 +2560,7 @@ def _scope_clause(scope: list[dict]) -> tuple[str, list]:
 
 
 def inspection_sample_statement(
-    table: dict, columns: list[str], scope: list[dict], limit: int
+    table: dict, columns: list[str], scope: list[dict], limit: int | None
 ) -> tuple[str, list]:
     """The bounded, deterministic materialized-sample statement of one
     participating asset: exactly the candidate's bound columns are
@@ -2560,11 +2571,12 @@ def inspection_sample_statement(
     projection = ", ".join(_quote(column) for column in columns)
     ordering = ", ".join(_quote(column) for column in columns)
     where, params = _scope_clause(scope)
+    tail = "" if limit is None else " LIMIT ?"  # constant text; the bound rides as a parameter
     sql = (
         f"SELECT {projection} FROM {_sql_ref(table['ref'])}.{_quote(table['name'])}{where} "
-        f"ORDER BY {ordering} LIMIT ?"
+        f"ORDER BY {ordering}{tail}"
     )
-    return sql, [*params, int(limit)]
+    return sql, params if limit is None else [*params, int(limit)]
 
 
 def inspection_count_statement(
@@ -2749,7 +2761,7 @@ def _measure(
     pairing_left = [pair["left"]["column"] for pair in pairing]
     pairing_right = [pair["right"]["column"] for pair in pairing]
     scope = candidate.get("scope") or []
-    sample_rows = int(limits["sample_rows"])
+    sample_rows = None if limits["sample_rows"] is None else int(limits["sample_rows"])
     example_budget = int(limits["examples"])
 
     unavailable: list[str] = []
@@ -3179,7 +3191,8 @@ def _measure(
         )
     limitations.append(
         "containment and pairing were measured over the materialized samples of "
-        f"each participating asset (at most {sample_rows} rows per asset)"
+        "each participating asset"
+        + ("" if sample_rows is None else f" (at most {sample_rows} rows per asset)")
     )
     limitations.extend(unavailable)
     measurement["outcome"] = "inconclusive" if unavailable else "complete"
@@ -3299,7 +3312,7 @@ def inspect_mapping(
     assert digest is not None
     approval = authoring_sources._effective_grant(project, resolved, digest, proposal, current)
     effective = effective_inspection_limits(project_inspection_limits(project), limits)
-    budget = execution.DeadlineBudget(effective["execution_seconds"])
+    budget = execution.inspection_deadline(effective, effective["execution_seconds"])
     owned = execution.DuckDBExecution(
         authoring_sources.identity_registry(approval["sources"], approval.get("storage_bindings")),
         budget=budget,
@@ -3440,11 +3453,12 @@ def inspect_mapping(
         # retained only after the complete envelope fits.
         "evidence": str(_receipt_path(project, proposal, receipt["receipt_id"])),
     }
-    size = len(json.dumps(envelope, ensure_ascii=False).encode("utf-8"))
-    if size > effective["response_bytes"]:
+    bound = effective["response_bytes"]  # None: off and no explicit request, nothing to measure
+    size = len(json.dumps(envelope, ensure_ascii=False).encode("utf-8")) if bound else 0
+    if bound and size > bound:
         raise ValueError(
             f"the serialized inspection response is {size} bytes, over the "
-            f"{effective['response_bytes']}-byte ceiling — lower the raw-example "
+            f"{bound}-byte ceiling — lower the raw-example "
             "count or narrow the candidate; no receipt was retained"
         )
     if pin is not None:  # the receipt is retained only while the draft is still the pinned one

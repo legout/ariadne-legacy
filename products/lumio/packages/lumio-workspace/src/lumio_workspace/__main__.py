@@ -8,7 +8,7 @@ import sys
 
 import uvicorn
 
-from .app import WorkspaceConfig, create_app
+from .app import WorkspaceConfig, _env_flag, create_app
 from .state import CAPABILITIES, Actor, WorkspaceState, local_actor
 
 
@@ -22,7 +22,13 @@ def _state(*, entra: bool = False) -> tuple[str, WorkspaceState, str]:
             "LUMIO_WORKSPACE_STATE_PATH; Entra commands also require "
             "LUMIO_WORKSPACE_TENANT_ID"
         )
-    return workspace_id, WorkspaceState(state_path), tenant_id
+    return (
+        workspace_id,
+        WorkspaceState(
+            state_path, db_wait_budget_enabled=_env_flag("LUMIO_WORKSPACE_DB_WAIT_BUDGET_ENABLED")
+        ),
+        tenant_id,
+    )
 
 
 def main(argv: list[str] | None = None) -> int:

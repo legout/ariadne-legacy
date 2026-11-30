@@ -221,6 +221,30 @@ def test_cli_dream_with_staging_loads_knowledge_base_once(kb_with_candidate: Pat
     assert load_count == 1
 
 
+def test_explicit_maintenance_limit_above_defaults_is_honoured(kb_root: Path, capsys):
+    """Omitted --limit keeps 20 (cross-link) / 5 (dream); an explicit one has no maximum (#292)."""
+    template = (kb_root / "entities" / "acme.md").read_text(encoding="utf-8")
+    names = [f"Zorbex{chr(97 + i // 26)}{chr(97 + i % 26)}" for i in range(30)]
+    for i, name in enumerate(names):
+        text = template.replace("Acme Corp", name).replace("entity:acme-corp", f"entity:z{i}")
+        text = text.replace('  - id: "acme"', f'  - id: "z{i}"')
+        (kb_root / "entities" / f"z{i}.md").write_text(text)
+    overview = kb_root / "concepts" / "overview.md"
+    mentions = " ".join(f"{n} is here." for n in names)
+    overview.write_text(overview.read_text().rstrip() + "\n\n" + mentions + "\n")
+
+    def listed(*argv: str) -> int:
+        assert main([*argv, str(kb_root)]) == 0
+        return sum(" -> " in line for line in capsys.readouterr().out.splitlines())
+
+    assert listed("cross-link") == 20
+    assert listed("dream") == 5
+    assert main(["cross-link", str(kb_root), "--limit", "30"]) == 0
+    assert capsys.readouterr().out.count(" -> ") == 30
+    assert main(["dream", str(kb_root), "--limit", "8"]) == 0
+    assert capsys.readouterr().out.count(" -> ") == 8
+
+
 def _retired_history_fixture(registry, source_id):
     state = msgspec.structs.replace(
         registry._state,

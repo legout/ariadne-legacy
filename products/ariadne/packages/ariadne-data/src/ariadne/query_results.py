@@ -23,7 +23,9 @@ execution_seconds  Shared execution deadline                20 s
 
 The row/cell/byte ceilings apply only with ``query.output_budget_enabled:
 true`` and the deadline only with ``query.deadline_budget_enabled: true``
-(ADR-0030; both default off; the numeric keys are validated either way).
+and the requested top-N ceilings (10,000 metric / 1,000 record, tightened by
+``max_rows``) only with ``query.top_n_budget_enabled: true`` (ADR-0030; all
+default off; the numeric keys are validated either way).
 
 An optional ``query:`` section in the host project's ``ariadne.yaml`` may only
 TIGHTEN them (integers for rows/bytes, finite positive seconds; booleans,
@@ -53,6 +55,9 @@ DEFAULT_QUERY_LIMITS: dict[str, float | int | bool] = {
     # ADR-0030 A:query.deadline — same plain boolean; execution_seconds below
     # is the active clock only when True (still validated when False).
     "deadline_budget_enabled": False,
+    # ADR-0030 A:query.top_n — same plain boolean; the requested-N ceilings
+    # (10,000 metric / 1,000 record, tightened by max_rows) apply only when True.
+    "top_n_budget_enabled": False,
     "max_rows": 1000,
     "response_bytes": 65536,
     "cell_bytes": 16384,
@@ -377,6 +382,10 @@ def effective_limits(section: dict | None) -> dict:
             f"query.deadline_budget_enabled must be true or false, got {deadline_flag!r}"
         )
     limits["deadline_budget_enabled"] = deadline_flag
+    top_n_flag = section.get("top_n_budget_enabled", False)
+    if not isinstance(top_n_flag, bool):
+        raise ValueError(f"query.top_n_budget_enabled must be true or false, got {top_n_flag!r}")
+    limits["top_n_budget_enabled"] = top_n_flag
     for key in _INT_LIMIT_KEYS:
         if key not in section:
             continue

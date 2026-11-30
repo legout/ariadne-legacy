@@ -1115,7 +1115,7 @@ def observe_contracts(
     if not pending:
         evidence["observations"] = observations
         return evidence, errors
-    budget = execution.DeadlineBudget(limits["execution_seconds"])
+    budget = execution.inspection_deadline(limits, limits["execution_seconds"])
 
     def _unavailable_observation(binding: Binding, detail: str) -> dict:
         """The honest unavailable observation: the permitted source/observation
