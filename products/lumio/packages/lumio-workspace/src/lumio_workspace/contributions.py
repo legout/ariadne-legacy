@@ -136,7 +136,9 @@ class ContributionService:
         profile_path: Path,
         destination: Path | None = None,
         analytics_enabled: bool = False,
+        enrichment_budget_enabled: bool = False,
     ) -> None:
+        self.enrichment_budget_enabled = enrichment_budget_enabled
         self.state = state
         self.intake = intake
         self.workspace_id = workspace_id
@@ -488,7 +490,7 @@ class ContributionService:
         """Author or correct a complete candidate for one persisted bounded selection."""
         if not 1 <= len(retry_key) <= 200 or not retry_key.isprintable():
             raise ContributionError("retry key must be printable and at most 200 characters")
-        if control is not None and len(control) > 200_000:
+        if self.enrichment_budget_enabled and control is not None and len(control) > 200_000:
             raise ContributionError(
                 "the candidate Control File exceeds the disclosed input bound",
                 code="batch_too_large",
@@ -855,7 +857,7 @@ class ContributionService:
                 for claim in page.claims
                 if claim.change in {"added", "edited", "status"}
             )
-            if enrichment and proposed_claims > 40:
+            if enrichment and self.enrichment_budget_enabled and proposed_claims > 40:
                 raise ContributionError(
                     "the candidate proposes more than 40 Claims; narrow or split the batch",
                     code="batch_too_large",

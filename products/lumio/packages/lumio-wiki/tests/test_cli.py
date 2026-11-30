@@ -977,9 +977,23 @@ def test_related_trace_reports_scope_direction_and_bounds(
     assert "direction=both" in out
     assert "max_depth=2" in out
     assert "max_results=5" in out
+    assert "max_edges=unbounded" in out
     # The trace reports ONLY what the traversal used; it does not imply a
     # persisted artifact was the traversal source (ADR-0011 truthfulness).
     assert "artifact=" not in out
+
+
+def test_trace_reports_effective_limits(
+    kb_root: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+):
+    """--trace shows the limits used: 50 titles by default, 1000 edges when the switch is on."""
+    monkeypatch.chdir(kb_root)
+    monkeypatch.setenv("LUMIO_RETRIEVAL_GRAPH_BUDGET_ENABLED", "true")
+    main(["related", str(kb_root), "Lumio Overview", "--max-edges", "5000", "--trace"])
+    out = capsys.readouterr().out
+    assert "max_edges=1000" in out and "max_results=50" in out
+    main(["paths", str(kb_root), "Lumio Overview", "Architecture", "--trace"])
+    assert "max_edges=1000" in capsys.readouterr().out
 
 
 def test_paths_max_depth_bounds_traversal(graph_kb: Path):

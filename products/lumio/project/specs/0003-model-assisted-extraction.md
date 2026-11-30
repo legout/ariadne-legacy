@@ -141,7 +141,7 @@ A new basic page gets a stable identity representing its artifact, `entity_types
 
 ### E2 — Bounded enrichment request
 
-Start from explicitly selected authorized published pages and report their exact revisions. Only with the Workspace enrichment budget enabled, limit the selection to 20 pages and 200,000 combined input characters (including authorized original passages), and the proposals to 40 Claims; reject excess with split/narrow guidance rather than silently truncating. There is no Pi budget, automatic scan, scheduled job or autonomous service provider loop.
+Start from explicitly selected authorized published pages and report their exact revisions. Only with the Workspace enrichment budget enabled (`LUMIO_WORKSPACE_ENRICHMENT_BUDGET_ENABLED`), limit the selection to 20 pages and 200,000 combined input characters (including authorized original passages), and the proposals to 40 Claims; reject excess with split/narrow guidance rather than silently truncating. There is no Pi budget, automatic scan, scheduled job or autonomous service provider loop.
 
 The task stores the exact base/selection and stable candidate identities. Interruption resumes that candidate; a different selection or source version gets a new matching review. Unsupported/uncertain relations remain explicit questions or proposed interpretations, not accepted facts.
 

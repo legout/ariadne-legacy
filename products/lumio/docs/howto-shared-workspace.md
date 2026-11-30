@@ -30,6 +30,8 @@ Ordinary reads, searches, and Evidence see exactly the shared audience: explicit
 
 Operator switch `LUMIO_WORKSPACE_RETRIEVAL_BUDGET_ENABLED` (read from the service environment only, never a request field; only `true` or `1`, case-insensitive, enables it; absent or any other value is off): off (default) honours a requested `limit` above 20 and returns Evidence text above 16,000 characters; on keeps `limit` 1-20 and the 16,000-character per-call Evidence-text cap with truthful indivisible-omission disclosure. Authorized view, 256-character query validation and request-shape checks apply in both modes.
 
+Operator switch `LUMIO_WORKSPACE_ENRICHMENT_BUDGET_ENABLED` (service environment only, never a request field; only `true` or `1`, case-insensitive, enables it): off (default) processes an enrichment selection and candidate beyond 20 pages, 200,000 characters, or 40 proposed Claims; on rejects the excess with narrow/split guidance, unchanged. Selected revisions, audience, explicit selection and human admission apply in both modes.
+
 The optional BM25 retrieval cache is owner/server configuration, never caller-selected. Set `LUMIO_WORKSPACE_RETRIEVAL_BACKEND=bm25` and run the operator-only command before serving:
 
 ```sh

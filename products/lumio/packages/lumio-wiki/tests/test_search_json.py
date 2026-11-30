@@ -210,3 +210,48 @@ def test_search_json_matches_human_result_count(kb_root: Path, capsys):
     assert rc == 0
     data = json.loads(capsys.readouterr().out)
     assert data["results_returned"] == human_count
+
+
+# ---------------------------------------------------------------------------
+# An explicit limit is honoured above the omitted defaults (#289).
+# ---------------------------------------------------------------------------
+
+
+def test_explicit_limit_above_defaults_is_honoured_everywhere(tmp_path: Path, capsys):
+    """No service maximum: N=50 gives 50; omitted gives 20 (search) / 5 (retrieve)."""
+    pages = [
+        CompiledPage(path=f"p{n:02}.md", title=f"Page {n:02}", body="needle haystack.\n")
+        for n in range(60)
+    ]
+    kb = KnowledgeBase(root=Path("."), pages=pages)
+    assert len(kb.search_pages("needle", limit=50)) == 50
+    assert len(kb.search_pages("needle")) == 20
+    assert len(kb.retrieve("needle", limit=50)) == 50
+    assert len(kb.retrieve("needle")) == 5
+
+    root = tmp_path / "kb"
+    root.mkdir()
+    for page in pages:
+        (root / page.path).write_text(
+            f"---\ntitle: {page.title}\n---\n\n# {page.title}\n\n{page.body}", encoding="utf-8"
+        )
+    for args, expected in ((["--limit", "50"], 50), ([], 20)):
+        assert main(["search", str(root), "needle", *args, "--json"]) == 0
+        assert len(json.loads(capsys.readouterr().out)["results"]) == expected
+
+    pytest.importorskip("mcp")
+    from lumio_wiki.location import FilesystemLocation, open_knowledge_base
+    from lumio_wiki.mcp_server import search_rows
+
+    snapshot = open_knowledge_base(FilesystemLocation(root))
+    assert len(search_rows(snapshot, "needle", limit=50)["results"]) == 50
+    assert len(search_rows(snapshot, "needle")["results"]) == 20
+
+    lancedb = pytest.importorskip("lumio_lancedb")
+    adapter = lancedb.LanceDBRetrievalAdapter()
+    index_dir = tmp_path / "idx"
+    adapter.build_index(pages, index_dir)
+    assert len(lancedb.search_pages(pages, "needle", limit=50, index_dir=index_dir)) == 50
+    assert len(lancedb.search_pages(pages, "needle", index_dir=index_dir)) == 20
+    assert len(adapter.retrieve(pages, "needle", limit=50, index_dir=index_dir)) == 50
+    assert len(adapter.retrieve(pages, "needle", index_dir=index_dir)) == 5

@@ -100,9 +100,9 @@ from lumio_wiki.env_loader import (
 )
 from lumio_wiki.knowledge_base import (
     DEFAULT_GRAPH_MAX_DEPTH,
-    DEFAULT_GRAPH_MAX_EDGES,
     DEFAULT_GRAPH_MAX_RESULTS,
     NAV_INDEX_BASENAME,
+    _graph_limit,
     due_review_pages,
     fingerprint_sources,
 )
@@ -3364,6 +3364,10 @@ def _entity_id_suffix(kb: KnowledgeBase, title: str) -> str:
     return ""
 
 
+def _trace_limit(value: int | None) -> str:
+    return "unbounded" if value is None else str(value)
+
+
 def _cmd_related(args: argparse.Namespace) -> int:
     kb = _open_read_kb(args.path, getattr(args, "published_version", None))
     titles = kb.related_pages(
@@ -3389,8 +3393,8 @@ def _cmd_related(args: argparse.Namespace) -> int:
                 direction=args.direction,
                 outcome_fields=[
                     f"max_depth={args.depth}",
-                    f"max_edges={args.max_edges}",
-                    f"max_results={args.max_results}",
+                    f"max_edges={_trace_limit(_graph_limit(args.max_edges))}",
+                    f"max_results={_trace_limit(args.max_results)}",
                     f"returned={len(titles)}",
                 ],
             )
@@ -3421,7 +3425,7 @@ def _cmd_paths(args: argparse.Namespace) -> int:
                 direction=args.direction,
                 outcome_fields=[
                     f"max_depth={args.max_depth}",
-                    f"max_edges={args.max_edges}",
+                    f"max_edges={_trace_limit(_graph_limit(args.max_edges))}",
                     f"found={'true' if found else 'false'}",
                     f"hops={hops}",
                 ],
@@ -8501,8 +8505,9 @@ def build_parser() -> argparse.ArgumentParser:
     related_parser.add_argument(
         "--max-edges",
         type=int,
-        default=DEFAULT_GRAPH_MAX_EDGES,
-        help=f"Max edges expanded before truncation (default: {DEFAULT_GRAPH_MAX_EDGES}).",
+        default=None,
+        help="Max edges expanded before truncation (default: unbounded; 1000 when "
+        "LUMIO_RETRIEVAL_GRAPH_BUDGET_ENABLED is on).",
     )
     related_parser.add_argument(
         "--max-results",
@@ -8537,8 +8542,9 @@ def build_parser() -> argparse.ArgumentParser:
     paths_parser.add_argument(
         "--max-edges",
         type=int,
-        default=DEFAULT_GRAPH_MAX_EDGES,
-        help=f"Max edges expanded before the search gives up (default: {DEFAULT_GRAPH_MAX_EDGES}).",
+        default=None,
+        help="Max edges expanded before the search gives up (default: unbounded; 1000 when "
+        "LUMIO_RETRIEVAL_GRAPH_BUDGET_ENABLED is on).",
     )
     paths_parser.add_argument(
         "--trace",

@@ -155,9 +155,11 @@ prepare_enrichment(
 
 The result identifies the exact pages, Source Versions, retention availability,
 existing identities, and complete Control File. It also reports the disclosed
-character count and the limits: 20 pages, 200,000 characters, and 40 proposed
-Claims. An oversized selection fails with a request to narrow or split it; the
-service never truncates the corpus silently. Retrying the identical request
+character count. Only with the operator switch
+`LUMIO_WORKSPACE_ENRICHMENT_BUDGET_ENABLED=true` does it report and enforce the
+limits: 20 pages, 200,000 characters, and 40 proposed Claims; an oversized
+selection then fails with a request to narrow or split it. Off (default) there
+is no such ceiling. The service never truncates the corpus silently. Retrying the identical request
 resumes the same task. No original passages are added to the selection, and the
 service performs no external ontology lookup by default.
 
