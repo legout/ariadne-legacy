@@ -575,7 +575,8 @@ def test_source_grant_and_combined_review_gate_pinned_query(tmp_path, monkeypatc
 
     _sqlite(
         project / "data" / "orders.sqlite",
-        [(1, 10, "completed"), (2, 20, "completed")],
+        [(1, 10, "completed"), (2, 20, "completed")]
+        + [(i, 0, "pending") for i in range(3, 102)],  # 101 rows: one past the former ceiling
     )
     _sqlite(project / "data" / "private.sqlite", [(1, 0, SENTINEL)])
     bindings = private / "source-bindings.json"
@@ -741,12 +742,13 @@ def test_source_grant_and_combined_review_gate_pinned_query(tmp_path, monkeypatc
     )
     assert [source["name"] for source in profiled["profile"]["sources"]] == ["orders_sqlite"]
     assert set(sqlite_profile["tables"]) == {"entries"}
-    assert sqlite_profile["tables"]["entries"]["row_count"] == 2
     if lifecycle_case == "sample_budget_on":
         assert config.profile_sample_budget_enabled is True
+        assert sqlite_profile["tables"]["entries"]["row_count"] == 100
         assert sqlite_profile["tables"]["entries"]["sample_limit"] == 100
     else:  # off: no hidden 100-row request; Core's full profile applies
         assert config.profile_sample_budget_enabled is False
+        assert sqlite_profile["tables"]["entries"]["row_count"] == 101
         assert "sample_limit" not in sqlite_profile["tables"]["entries"]
     assert opened
 
