@@ -175,9 +175,28 @@ def _require_graph_direction(direction: str) -> None:
         )
 
 
-def _require_non_negative_limit(name: str, value: int) -> None:
+def _graph_budget_enabled() -> bool:
+    """True when trusted local setting ``LUMIO_RETRIEVAL_GRAPH_BUDGET_ENABLED`` is on."""
+    from lumio_wiki.env_loader import (
+        RETRIEVAL_GRAPH_BUDGET_ENABLED_ENV_VAR,
+        load_project_config,
+    )
+
+    value = load_project_config().get(RETRIEVAL_GRAPH_BUDGET_ENABLED_ENV_VAR, "")
+    return value.strip().lower() in {"1", "true", "yes", "on"}
+
+
+def _graph_limit(value: int | None, default: int, enabled: bool) -> int | None:
+    """Resolve a graph ceiling: explicit values always apply; an omitted one
+    keeps its documented default only while the budget switch is on (ADR-0030, K2)."""
+    if value is not None:
+        return value
+    return default if enabled else None
+
+
+def _require_non_negative_limit(name: str, value: int | None) -> None:
     """Validate that a graph traversal limit is a non-negative integer."""
-    if value < 0:
+    if value is not None and value < 0:
         raise ValueError(f"{name} must be a non-negative integer, got {value}")
 
 
@@ -799,8 +818,8 @@ class KnowledgeBase(msgspec.Struct, frozen=True, dict=True):
         candidate_titles: Iterable[str] | None = None,
         relationship_type: str | None = None,
         max_depth: int = 1,
-        max_edges: int = DEFAULT_GRAPH_MAX_EDGES,
-        max_results: int = DEFAULT_GRAPH_MAX_RESULTS,
+        max_edges: int | None = None,
+        max_results: int | None = None,
     ) -> list[str]:
         """Return the bounded, authorized Canonical Page Titles related to ``title``.
 
@@ -831,12 +850,18 @@ class KnowledgeBase(msgspec.Struct, frozen=True, dict=True):
         ``max_edges`` bounds the number of edges inspected/expanded and
         ``max_results`` bounds the returned title count; both truncate
         deterministically (results are sorted by Canonical Page Title).
+        An explicit value always applies; an omitted one defaults to 1,000
+        edges / 50 titles only when ``LUMIO_RETRIEVAL_GRAPH_BUDGET_ENABLED``
+        is on, otherwise it is unbounded (ADR-0030, K2).
         ``max_depth``, ``max_edges``, and ``max_results`` must all be
         non-negative. When the resolved page is not in the authorized
         candidate set the result is empty.
         """
         _require_graph_scope(scope)
         _require_graph_direction(direction)
+        enabled = _graph_budget_enabled()
+        max_edges = _graph_limit(max_edges, DEFAULT_GRAPH_MAX_EDGES, enabled)
+        max_results = _graph_limit(max_results, DEFAULT_GRAPH_MAX_RESULTS, enabled)
         _require_non_negative_limit("max_depth", max_depth)
         _require_non_negative_limit("max_edges", max_edges)
         _require_non_negative_limit("max_results", max_results)
@@ -867,10 +892,11 @@ class KnowledgeBase(msgspec.Struct, frozen=True, dict=True):
                     continue
                 if edge.endpoint == current or edge.endpoint not in allowed:
                     continue
-                edges_expanded += 1
-                if edges_expanded > max_edges:
-                    frontier.clear()
-                    break
+                if max_edges is not None:
+                    edges_expanded += 1
+                    if edges_expanded > max_edges:
+                        frontier.clear()
+                        break
                 if edge.endpoint in visited:
                     continue
                 visited.add(edge.endpoint)
@@ -879,7 +905,8 @@ class KnowledgeBase(msgspec.Struct, frozen=True, dict=True):
 
         # Deterministic truncation: sort all discovered titles, then cap.
         # max_results is validated non-negative above, so the slice always binds.
-        return sorted(title_of.get(k, k) for k in found)[:max_results]
+        titles = sorted(title_of.get(k, k) for k in found)
+        return titles if max_results is None else titles[:max_results]
 
     def shortest_path(
         self,
@@ -890,7 +917,7 @@ class KnowledgeBase(msgspec.Struct, frozen=True, dict=True):
         scope: str = GRAPH_SCOPE_CANONICAL,
         candidate_titles: Iterable[str] | None = None,
         max_depth: int = DEFAULT_GRAPH_MAX_DEPTH,
-        max_edges: int = DEFAULT_GRAPH_MAX_EDGES,
+        max_edges: int | None = None,
     ) -> list[str] | None:
         """Return the directed shortest path between two Canonical Page Titles.
 
@@ -913,6 +940,7 @@ class KnowledgeBase(msgspec.Struct, frozen=True, dict=True):
         """
         _require_graph_scope(scope)
         _require_graph_direction(direction)
+        max_edges = _graph_limit(max_edges, DEFAULT_GRAPH_MAX_EDGES, _graph_budget_enabled())
         _require_non_negative_limit("max_depth", max_depth)
         _require_non_negative_limit("max_edges", max_edges)
         candidate = self._graph_candidate(candidate_titles)
@@ -942,9 +970,10 @@ class KnowledgeBase(msgspec.Struct, frozen=True, dict=True):
                 endpoint = edge.endpoint
                 if endpoint == current or endpoint not in allowed:
                     continue
-                edges_expanded += 1
-                if edges_expanded > max_edges:
-                    return None
+                if max_edges is not None:
+                    edges_expanded += 1
+                    if edges_expanded > max_edges:
+                        return None
                 if endpoint in target_keys:
                     keys = path + [endpoint]
                     return [title_of.get(k, k) for k in keys]
@@ -1623,6 +1652,7 @@ class KnowledgeBase(msgspec.Struct, frozen=True, dict=True):
         predicates: set[str] = set()
         origins: set[str] = set()
         frontier: deque[tuple[str, int]] = deque((seed, 0) for seed in sorted(resolved))
+        edge_ceiling = DEFAULT_GRAPH_MAX_EDGES if _graph_budget_enabled() else None
         edges_expanded = 0
         while frontier:
             current, depth = frontier.popleft()
@@ -1631,10 +1661,11 @@ class KnowledgeBase(msgspec.Struct, frozen=True, dict=True):
             for edge in neighbors(current):
                 if edge.endpoint == current or edge.endpoint not in allowed:
                     continue
-                edges_expanded += 1
-                if edges_expanded > DEFAULT_GRAPH_MAX_EDGES:
-                    frontier.clear()
-                    break
+                if edge_ceiling is not None:
+                    edges_expanded += 1
+                    if edges_expanded > edge_ceiling:
+                        frontier.clear()
+                        break
                 origins.add(edge.origin)
                 if edge.claim_id:
                     claim_ids.add(edge.claim_id)

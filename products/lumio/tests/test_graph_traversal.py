@@ -459,3 +459,59 @@ def test_shortest_path_rejects_negative_limits():
 def test_max_results_zero_is_valid_and_returns_empty():
     kb = _kb()
     assert kb.related_pages("Beta", max_results=0) == []
+
+
+# ---------------------------------------------------------------------------
+# K:retrieval.graph (ADR-0030, K2): the omitted-argument 1,000-edge / 50-title
+# cutoffs apply only when LUMIO_RETRIEVAL_GRAPH_BUDGET_ENABLED is on.
+# ---------------------------------------------------------------------------
+
+
+def _beyond_cutoff_pages() -> list[CompiledPage]:
+    """Source -> 1,100 leaves; Leaf0000 -> Target. Target sits past edge 1,000."""
+    leaves = [f"Leaf{i:04d}" for i in range(1100)]
+    return [
+        _page("Source", [Relationship(target=leaf, type="uses") for leaf in leaves]),
+        _page("Leaf0000", [Relationship(target="Target", type="uses")]),
+        *[_page(leaf) for leaf in leaves[1:]],
+        _page("Target"),
+    ]
+
+
+@pytest.fixture
+def graph_switch(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+
+    def _set(value: str | None) -> None:
+        monkeypatch.delenv("LUMIO_RETRIEVAL_GRAPH_BUDGET_ENABLED", raising=False)
+        if value is not None:
+            monkeypatch.setenv("LUMIO_RETRIEVAL_GRAPH_BUDGET_ENABLED", value)
+
+    return _set
+
+
+@pytest.mark.parametrize("setting", [None, "false"])
+def test_graph_budget_off_finds_target_beyond_former_edge_cutoff(graph_switch, setting):
+    graph_switch(setting)
+    kb = _kb(_beyond_cutoff_pages())
+    assert kb.shortest_path("Source", "Target") == ["Source", "Leaf0000", "Target"]
+    related = kb.related_pages("Source", max_depth=2)
+    assert len(related) == 1101 and "Target" in related
+
+
+def test_graph_budget_on_restores_former_limits(graph_switch):
+    graph_switch("true")
+    kb = _kb(_beyond_cutoff_pages())
+    assert kb.shortest_path("Source", "Target") is None
+    related = kb.related_pages("Source", max_depth=2)
+    assert len(related) == 50 and "Target" not in related
+
+
+def test_graph_budget_explicit_limits_apply_in_both_modes(graph_switch):
+    for setting in (None, "true"):
+        graph_switch(setting)
+        kb = _kb(_beyond_cutoff_pages())
+        assert kb.related_pages("Source", max_results=3) == ["Leaf0000", "Leaf0001", "Leaf0002"]
+        assert kb.shortest_path("Source", "Target", max_edges=5) is None
+        with pytest.raises(ValueError):
+            kb.related_pages("Source", max_edges=-1)

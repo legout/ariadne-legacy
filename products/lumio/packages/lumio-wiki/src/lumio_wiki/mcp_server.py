@@ -33,8 +33,6 @@ from typing import Any, Literal
 
 from lumio_wiki.knowledge_base import (
     DEFAULT_GRAPH_MAX_DEPTH,
-    DEFAULT_GRAPH_MAX_EDGES,
-    DEFAULT_GRAPH_MAX_RESULTS,
     NAV_INDEX_BASENAME,
     KnowledgeBaseError,
     _health_report,
@@ -136,8 +134,8 @@ def related_rows(
     depth: int = 1,
     scope: str = "canonical",
     direction: str = "outgoing",
-    max_edges: int = DEFAULT_GRAPH_MAX_EDGES,
-    max_results: int = DEFAULT_GRAPH_MAX_RESULTS,
+    max_edges: int | None = None,
+    max_results: int | None = None,
 ) -> dict[str, Any]:
     """Answer the v1 ``related`` contract: sorted title rows plus the echo.
 
@@ -164,7 +162,7 @@ def path_rows(
     scope: str = "canonical",
     direction: str = "outgoing",
     max_depth: int = DEFAULT_GRAPH_MAX_DEPTH,
-    max_edges: int = DEFAULT_GRAPH_MAX_EDGES,
+    max_edges: int | None = None,
 ) -> dict[str, Any]:
     """Answer the v1 ``paths`` contract from ``Snapshot.shortest_path``.
 
@@ -364,8 +362,8 @@ def build_server(location: KnowledgeBaseLocation) -> Any:
         depth: int = 1,
         scope: GraphScope = "canonical",
         direction: GraphDirection = "outgoing",
-        max_edges: int = DEFAULT_GRAPH_MAX_EDGES,
-        max_results: int = DEFAULT_GRAPH_MAX_RESULTS,
+        max_edges: int | None = None,
+        max_results: int | None = None,
     ) -> dict[str, Any]:
         """List pages related to a title; sorted rows with scope/direction."""
         return related_rows(
@@ -386,7 +384,7 @@ def build_server(location: KnowledgeBaseLocation) -> Any:
         scope: GraphScope = "canonical",
         direction: GraphDirection = "outgoing",
         max_depth: int = DEFAULT_GRAPH_MAX_DEPTH,
-        max_edges: int = DEFAULT_GRAPH_MAX_EDGES,
+        max_edges: int | None = None,
     ) -> dict[str, Any]:
         """Find the shortest directed path between two titles."""
         return path_rows(

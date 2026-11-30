@@ -336,7 +336,7 @@ lumio-wiki paths "Aurora Helpdesk" "Starlight DB" --scope canonical --trace
 
 ```text
 Aurora Helpdesk (entity:aurora-helpdesk) -> Starlight DB (entity:starlight-db)
-# trace: scope=canonical direction=outgoing max_depth=5 max_edges=1000 found=true hops=1
+# trace: scope=canonical direction=outgoing max_depth=5 max_edges=unbounded found=true hops=1
 ```
 
 These reads run against the **authoring tree** (`./kb`) — the Maintainer's

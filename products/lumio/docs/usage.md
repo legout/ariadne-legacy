@@ -186,6 +186,7 @@ lumio-wiki page [<kb>] "<title>" [--raw|--json] # lossless or bounded page read
 lumio-wiki related <kb> "<title>"            # list pages related to a title
               [--scope canonical|discovery] [--direction outgoing|incoming|both]
               [--depth N] [--max-edges N] [--max-results N] [--trace]
+# `related`/`paths` apply no automatic edge or title cutoff by default. Trusted local setting `LUMIO_RETRIEVAL_GRAPH_BUDGET_ENABLED=true` (env or project .env, never a command argument) restores the former 1,000-edge / 50-title defaults; an explicit `--max-edges`/`--max-results` always applies.
 lumio-wiki paths <kb> "<src>" "<dst>"        # shortest typed path between two titles
               [--scope canonical|discovery] [--max-depth N] [--trace]
 lumio-wiki entity <kb> "<name>"              # resolve a stable Entity from an exact ID, title, or alias
@@ -273,7 +274,7 @@ matched: title, alias, tag, body
 
 $ lumio-wiki related products/lumio/tests/fixtures/valid "Technology Stack" --scope discovery --trace
 Architecture
-# trace: scope=discovery direction=outgoing max_depth=1 max_edges=1000 max_results=50 returned=1
+# trace: scope=discovery direction=outgoing max_depth=1 max_edges=unbounded max_results=unbounded returned=1
 ```
 
 ### MCP server
