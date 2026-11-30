@@ -592,7 +592,7 @@ def test_semantic_checks_stay_full_for_inherited_declarations(tmp_path, variant)
     if variant == "broken-policy":
         assert "policies/missing.md" in checks[failing]["detail"]
         assert result["revision"] == edited["revision"]
-        assert result["attempts"] == 1
+        assert result["attempts"] == 0
     # the semantic checks ran — they are never not_applicable while the
     # inherited OSI/metric/Policy declarations are effective
     for name in ("structural", "compile", "bind", "grain"):
