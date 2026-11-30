@@ -6,6 +6,7 @@ import re
 import subprocess
 import time
 from contextlib import contextmanager
+from dataclasses import replace
 from pathlib import Path
 
 import lumio_wiki.git_authoring as native_authoring
@@ -229,7 +230,12 @@ def _decision(client: TestClient, task_id: str, digest: str, decision: str):
 
 
 def _fixture(
-    tmp_path: Path, *, destination_name: str = "published", source_refresh: bool = False
+    tmp_path: Path,
+    *,
+    destination_name: str = "published",
+    source_refresh: bool = False,
+    bulk_pages: int = 0,
+    bulk_padding: int = 0,
 ) -> tuple[WorkspaceConfig, WorkspaceState, dict[str, str], str]:
     authoring_repo = tmp_path / "authoring-repo"
     kb = authoring_repo / "kb"
@@ -247,6 +253,10 @@ def _fixture(
         "entities/service_b.md": _page("Service B", "entity:service-b", "service", source=True),
         "entities/team_c.md": _page("Team C", "entity:team-c", "team", source=True),
     }
+    for n in range(bulk_pages):
+        pages[f"entities/bulk_{n:02d}.md"] = _page(
+            f"Bulk {n:02d}", f"entity:bulk-{n:02d}", "team", source=True
+        ) + ("x" * bulk_padding if n == 0 else "")
     if source_refresh:
         pages["procedures/historical_runbook.md"] = _page(
             "Historical Runbook",
@@ -281,6 +291,8 @@ def _fixture(
             "entity:team-c",
         )
     }
+    for n in range(bulk_pages):
+        bindings[f"entity:bulk-{n:02d}"] = {"operations-notes": SOURCE_DIGEST}
     if source_refresh:
         bindings["entity:historical-runbook"] = {"operations-notes": HISTORICAL_DIGEST}
         bindings["entity:restricted-runbook"] = {"operations-notes": SOURCE_DIGEST}
@@ -403,6 +415,7 @@ def test_enrichment_stays_pending_and_subset_requires_fresh_review(
     tmp_path: Path, monkeypatch
 ) -> None:
     config, state, tokens, base = _fixture(tmp_path)
+    config = replace(config, enrichment_budget_enabled=True)  # former limits apply when on
     selected_ids = [
         "entity:operations-runbook",
         "entity:team-a",
@@ -1265,3 +1278,139 @@ def test_source_refresh_preserves_history_and_invalidates_bound_enrichment(
             store.get_artifact(source_id="operations-notes", content_hash=version_d_digest)
             == version_d
         )
+
+
+def test_enrichment_budget_switch_gates_pages_characters_and_claims(
+    tmp_path: Path, monkeypatch
+) -> None:
+    # 21 pages (> 20), one padded so the selection exceeds 200,000 characters.
+    config, _state, tokens, base = _fixture(tmp_path, bulk_pages=21, bulk_padding=200_100)
+    bulk_ids = [f"entity:bulk-{n:02d}" for n in range(21)]
+    over_claims = "".join(
+        f'  - id: "claim:team-a-note-{index}"\n'
+        '    predicate: "team-note"\n'
+        f'    value: "note-{index}"\n'
+        '    value_type: "string"\n'
+        '    status: "accepted"\n'
+        '    evidence:\n      - section: "Ownership"\n'
+        for index in range(41)
+    )
+
+    def run(cfg: WorkspaceConfig, key: str, ids: list[str]):
+        with TestClient(create_app(cfg), base_url="https://workspace.test") as client:
+            return _call_tool(
+                client,
+                tokens["contributor_api"],
+                "prepare_enrichment",
+                {
+                    "workspace_id": cfg.workspace_id,
+                    "page_ids": ids,
+                    "expected_version": base,
+                    "request_key": key,
+                },
+                1,
+            ).json()["result"]
+
+    off = config
+    with TestClient(create_app(off), base_url="https://workspace.test") as owner:
+        _login(owner, tokens["owner_browser"])
+        assert owner.post(
+            "/setup",
+            headers={"Origin": "https://workspace.test"},
+            data={"digest": _digest(owner.get("/setup").text)},
+        ).status_code == 200
+    # Off (default): more than 20 pages and 200,000 characters are processed in full.
+    done = run(off, "off-big", bulk_ids)
+    assert done["isError"] is False, done
+    prepared = done["structuredContent"]
+    assert len(prepared["pages"]) == 21
+    assert prepared["selected_characters"] > 200_000
+    assert "limits" not in prepared
+    # An explicit smaller request still means what it says.
+    small = run(off, "off-small", bulk_ids[1:3])["structuredContent"]
+    assert [p["id"] for p in small["pages"]] == bulk_ids[1:3]
+    assert run(off, "off-empty", [])["isError"] is True
+
+    # Off: 41 proposed Claims are accepted for a pending candidate.
+    team = run(off, "off-team", ["entity:team-a"])["structuredContent"]
+    with TestClient(create_app(off), base_url="https://workspace.test") as client:
+        candidate = _call_tool(
+            client,
+            tokens["contributor_api"],
+            "prepare_contribution",
+            {
+                "retry_key": "off-claims",
+                "enrichment_task_id": team["task_id"],
+                "sources": [],
+                "pages": [
+                    {
+                        "filename": "team-a.md",
+                        "markdown": _claim_page(
+                            "Team A",
+                            "entity:team-a",
+                            "team",
+                            source=True,
+                            claim_block=over_claims,
+                        ),
+                    }
+                ],
+            },
+            2,
+        ).json()["result"]
+    assert candidate["isError"] is False, candidate
+
+    # On: the former limits apply unchanged.
+    on = replace(config, enrichment_budget_enabled=True)
+    pages_refused = run(on, "on-pages", bulk_ids)
+    assert pages_refused["isError"] is True
+    assert "1 to 20 distinct pages" in pages_refused["content"][0]["text"]
+    chars_refused = run(on, "on-chars", bulk_ids[:1])
+    assert chars_refused["isError"] is True
+    assert "200,000-character bound" in chars_refused["content"][0]["text"]
+    ok = run(on, "on-ok", ["entity:team-a"])["structuredContent"]
+    assert ok["limits"] == {"pages": 20, "characters": 200_000, "proposed_claims": 40}
+    with TestClient(create_app(on), base_url="https://workspace.test") as client:
+        refused = _call_tool(
+            client,
+            tokens["contributor_api"],
+            "prepare_contribution",
+            {
+                "retry_key": "on-claims",
+                "enrichment_task_id": ok["task_id"],
+                "sources": [],
+                "pages": [
+                    {
+                        "filename": "team-a.md",
+                        "markdown": _claim_page(
+                            "Team A",
+                            "entity:team-a",
+                            "team",
+                            source=True,
+                            claim_block=over_claims,
+                        ),
+                    }
+                ],
+            },
+            3,
+        ).json()["result"]
+    assert refused["isError"] is True
+    assert "more than 40 Claims" in refused["content"][0]["text"]
+
+
+def test_enrichment_budget_switch_reads_only_an_explicit_true(tmp_path: Path, monkeypatch) -> None:
+    config, _state, _tokens, _base = _fixture(tmp_path)
+    for key, value in (
+        ("AUTH_MODE", "local-token"),
+        ("ID", config.workspace_id),
+        ("EXTERNAL_URL", config.external_url),
+        ("PUBLISHED_PATH", str(config.published_path)),
+        ("STATE_PATH", str(config.state_path)),
+        ("PRIVATE_ROOT", str(config.private_root)),
+    ):
+        monkeypatch.setenv(f"LUMIO_WORKSPACE_{key}", value)
+    name = "LUMIO_WORKSPACE_ENRICHMENT_BUDGET_ENABLED"
+    monkeypatch.delenv(name, raising=False)
+    assert WorkspaceConfig.from_env().enrichment_budget_enabled is False
+    for value, expected in (("true", True), ("1", True), ("false", False), ("yes", False)):
+        monkeypatch.setenv(name, value)
+        assert WorkspaceConfig.from_env().enrichment_budget_enabled is expected
