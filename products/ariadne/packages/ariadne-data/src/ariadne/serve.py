@@ -1016,8 +1016,9 @@ def build_app(facade: FacadeSource, *, project: str | Path = ".", toolset: str =
         async def authoring_inspect_mapping(candidate: dict, limits: dict | None = None) -> dict:
             """Measure one structured mapping-inspection candidate over the GRANTED
             source identities and retain the core receipt in the project evidence area
-            (guarded read-only statements, operator-owned finite ceilings; a request may
-            only LOWER them). Never a page edit, approval or admission.
+            (guarded read-only statements; the 1,000-row/20 s/64 KiB ceilings apply only when the
+            operator enables inspection.work_budget_enabled, and a request may then only
+            LOWER them). Never a page edit, approval or admission.
 
             Args:
                 candidate: the discriminated candidate object (family, ordered

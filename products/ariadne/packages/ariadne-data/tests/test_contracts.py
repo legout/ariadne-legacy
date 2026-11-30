@@ -979,7 +979,8 @@ def test_contract_source_and_sql_authority_precedes_execution(tmp_path, connecti
     tight_project = contract_project(tmp_path / "tight")
     registry = tight_project / "ariadne.yaml"
     registry.write_text(
-        registry.read_text(encoding="utf-8") + "inspection:\n  execution_seconds: 0.0001\n",
+        registry.read_text(encoding="utf-8")
+        + "inspection:\n  work_budget_enabled: true\n  execution_seconds: 0.0001\n",
         encoding="utf-8",
     )
     run_git(tight_project, "add", "--", "ariadne.yaml")
@@ -1303,7 +1304,10 @@ def test_contract_evidence_dependency_and_age_gate(tmp_path, monkeypatch, capsys
     full = bounds_api.validate_proposal(bounds["proposal"], contracted(bounds_api, bounds))
     assert full["ok"] is True
     config = bounds_project / "ariadne.yaml"
-    config.write_text(config.read_text() + "inspection:\n  execution_seconds: 0.0001\n")
+    config.write_text(
+        config.read_text()
+        + "inspection:\n  work_budget_enabled: true\n  execution_seconds: 0.0001\n"
+    )
     history = bounds_api.validate_proposal(bounds["proposal"], full["revision"])
     assert history["ok"] is True and history["idempotent"] is True
     assert (
@@ -1343,6 +1347,8 @@ def test_contract_evidence_dependency_and_age_gate(tmp_path, monkeypatch, capsys
     # Fresh oversized content is refused too, not merely labelled failed
     # while returning the full >64KiB quality-rule description.
     large_project = contract_project(tmp_path / "large")
+    large_config = large_project / "ariadne.yaml"  # the 64 KiB ceiling needs the opt-in
+    large_config.write_text(large_config.read_text() + "inspection:\n  work_budget_enabled: true\n")
     large_api = AuthoringProject(large_project)
     large = large_api.start_proposal()
     approved(large_api, large_project, large)
@@ -1360,6 +1366,10 @@ def test_contract_evidence_dependency_and_age_gate(tmp_path, monkeypatch, capsys
     # Schema-valid string operands are unsupported, and their diagnostics
     # count toward §6's 64KiB ceiling too, including stored review responses.
     operand_project = contract_project(tmp_path / "large-operand")
+    operand_config = operand_project / "ariadne.yaml"
+    operand_config.write_text(
+        operand_config.read_text() + "inspection:\n  work_budget_enabled: true\n"
+    )
     operand_api = AuthoringProject(operand_project)
     operand_started = operand_api.start_proposal()
     approved(operand_api, operand_project, operand_started)

@@ -142,6 +142,12 @@ def query_deadline(limits: dict) -> DeadlineBudget | NoDeadline:
     return NoDeadline()
 
 
+def inspection_deadline(limits: dict, seconds: float) -> DeadlineBudget | NoDeadline:
+    """The inspection clock: a real budget only when the operator enabled
+    ``inspection.work_budget_enabled`` (ADR-0030 A:inspection.work)."""
+    return DeadlineBudget(seconds) if limits["work_budget_enabled"] else NoDeadline()
+
+
 def assert_single_statement(sql: str) -> None:
     """Spec §6 no-unvalidated-execution invariant: the executor receives exactly
     one statement. Uses duckdb's own parser (extract_statements), so semicolons

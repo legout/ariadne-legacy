@@ -485,9 +485,10 @@ def _verified_evidence(project: Path, proposal: str, revision: str, review: dict
             "storage_bindings": bindings,
         }
         tree = project / proposals.WORKTREES_REL / proposal
-        if contract_inspection.contract_content_bytes(contracts) > limits[
-            "response_bytes"
-        ] or not contract_inspection.evidence_eligible(tree, contracts, approval, limits):
+        if (
+            limits["work_budget_enabled"]
+            and contract_inspection.contract_content_bytes(contracts) > limits["response_bytes"]
+        ) or not contract_inspection.evidence_eligible(tree, contracts, approval, limits):
             raise ValueError(
                 "contract observation dependencies, full scope or output limits are "
                 "ineligible — revalidate before admission; nothing was activated"
