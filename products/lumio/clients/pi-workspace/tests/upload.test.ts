@@ -1,6 +1,9 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { createServer } from "node:http";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import test from "node:test";
 import { uploadExactBytes } from "../upload.ts";
 
@@ -56,5 +59,80 @@ test("uploadExactBytes sends the independent original bytes unchanged", async ()
     // Do not leave the fixture's keep-alive connection open after the check.
     server.closeAllConnections();
     server.close();
+  }
+});
+
+async function withServer(
+  reply: (received: Buffer) => [number, object],
+  run: (baseUrl: string) => Promise<void>,
+) {
+  const server = createServer((request, response) => {
+    const chunks: Buffer[] = [];
+    request.on("data", (chunk: Buffer) => chunks.push(chunk));
+    request.on("end", () => {
+      const [status, body] = reply(Buffer.concat(chunks));
+      response.writeHead(status, { "content-type": "application/json" });
+      response.end(JSON.stringify(body));
+    });
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  try {
+    const address = server.address();
+    assert(address && typeof address === "object");
+    await run(`http://127.0.0.1:${address.port}`);
+  } finally {
+    server.closeAllConnections();
+    server.close();
+  }
+}
+
+test("uploadExactBytes streams a file by path with the exact bytes", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "lumio-upload-"));
+  try {
+    const path = join(dir, "runbook.md");
+    await writeFile(path, FIXTURE);
+    await withServer(
+      (received) => {
+        assert.deepEqual(received, FIXTURE);
+        return [200, { upload_id: "u", source_id: "s", filename: "runbook.md", sha256: EXPECTED_SHA256, size: FIXTURE.length, reused: false }];
+      },
+      async (baseUrl) => {
+        const receipt = await uploadExactBytes({
+          baseUrl, token: "synthetic-not-a-credential", sourceId: "s",
+          filename: "runbook.md", retryKey: "k", path,
+        });
+        assert.equal(receipt.sha256, EXPECTED_SHA256);
+      },
+    );
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("a file over 25 MiB is sent and the server's source_too_large refusal is shown unchanged", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "lumio-upload-"));
+  try {
+    const path = join(dir, "big.md");
+    const size = 26 * 1024 * 1024;
+    await writeFile(path, Buffer.alloc(size, 0x61));
+    let receivedSize = 0;
+    await withServer(
+      (received) => {
+        receivedSize = received.length;
+        return [413, { error: "original exceeds the 25 MiB limit", code: "source_too_large" }];
+      },
+      async (baseUrl) => {
+        await assert.rejects(
+          uploadExactBytes({
+            baseUrl, token: "synthetic-not-a-credential", sourceId: "s",
+            filename: "big.md", retryKey: "k", path,
+          }),
+          { message: "workspace upload failed (413): original exceeds the 25 MiB limit" },
+        );
+      },
+    );
+    assert.equal(receivedSize, size);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
   }
 });

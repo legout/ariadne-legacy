@@ -1,10 +1,15 @@
+import { createReadStream } from "node:fs";
+import { Readable } from "node:stream";
+
 export interface ExactUpload {
   baseUrl: string;
   token: string;
   sourceId: string;
   filename: string;
   retryKey: string;
-  bytes: Uint8Array;
+  // Exactly one of bytes or path; a path is streamed, never read whole into memory.
+  bytes?: Uint8Array;
+  path?: string;
 }
 
 export interface UploadReceipt {
@@ -26,8 +31,11 @@ export async function uploadExactBytes(input: ExactUpload): Promise<UploadReceip
       "X-Lumio-Filename": input.filename,
       "X-Lumio-Retry-Key": input.retryKey,
     },
-    body: Uint8Array.from(input.bytes).buffer as ArrayBuffer,
-  });
+    body: input.path
+      ? (Readable.toWeb(createReadStream(input.path)) as ReadableStream)
+      : (Uint8Array.from(input.bytes ?? []).buffer as ArrayBuffer),
+    duplex: "half",
+  } as RequestInit);
   if (!response.ok) {
     let detail = response.statusText;
     try {
