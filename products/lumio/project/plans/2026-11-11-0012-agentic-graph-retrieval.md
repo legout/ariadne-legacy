@@ -53,7 +53,7 @@ Owner decisions of 2026-11-29, recorded on [#117](https://github.com/legout/aria
 
 - A is answered. The #117 hold remains for B pending approval; G2–G4 and V stay gated.
 - Pi 1.7.0 was the negative #258 spike; #265 closed unmerged. CI’s 1.5.0 disclosure fixture is not a client version requirement.
-- **Delivery cut:** G1 is delivered through four sequential issues: [#258](https://github.com/legout/ariadne/issues/258) qualifies bounded calls on Pi, with a stop if a required bound cannot be enforced; [#259](https://github.com/legout/ariadne/issues/259) delivers a bounded plan through the local SDK and CLI; [#260](https://github.com/legout/ariadne/issues/260) resumes a scoped plan through the authenticated Workspace tools; [#261](https://github.com/legout/ariadne/issues/261) wires the Pi command and guard. #117 stays the canonical G1 body and acceptance point and closes only when all four are accepted; #118 still waits for #117.
+- G1 stays under #117: A (#258) answered, B (#259) model-free SDK/CLI, C (#260) scoped resume after B, D (#261) reference command after A and C. Close #117 only on acceptance of all four; #118 still waits.
 - **Standalone stdio MCP server:** unchanged. Its v1 surface keeps exactly eight tools. G1's public surface is the SDK, the CLI and the authenticated Workspace tools; `mcp_server.py` is not an owned file of G1.
 
 ## Canonical task ownership
