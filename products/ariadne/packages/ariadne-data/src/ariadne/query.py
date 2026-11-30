@@ -1285,8 +1285,13 @@ class _QueryRuntimeSession(_DiscoverySession):
                     "second query, no COUNT"
                 ),
                 "guards": (
-                    "execution-only row/cell/byte/deadline guards bound the "
-                    "executed statement (spec 0014 §4); the logical sql is "
+                    "the execution deadline"
+                    + (
+                        " and the enabled row/cell/byte guards bound"
+                        if self._limits["output_budget_enabled"]
+                        else " bounds"
+                    )
+                    + " the executed statement (spec 0014 §4); the logical sql is "
                     "provenance, executed_sql is what actually ran"
                 ),
             },

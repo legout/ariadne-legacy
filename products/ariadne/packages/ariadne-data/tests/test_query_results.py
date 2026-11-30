@@ -396,10 +396,9 @@ def make_runtime(served, **limits):
     project, _db = served
     registry = project / "ariadne.yaml"
     document = yaml.safe_load(registry.read_text(encoding="utf-8"))
-    if limits:
-        document["query"] = limits
-    else:
-        document.pop("query", None)
+    # ADR-0030 A:query.output: the caps these tests exercise apply only with
+    # the operator switch on; pass output_budget_enabled=False to test off.
+    document["query"] = {"output_budget_enabled": True, **limits}
     registry.write_text(yaml.safe_dump(document, sort_keys=False), encoding="utf-8")
     return ProjectRuntime.open_project(project)
 
@@ -480,6 +479,7 @@ def _stepped_clock(jump_after: int):
         "fixed_size_array_seam",
         "unicode_identifiers_are_ascii_bounded_in_refusals",
         "mcp_error_envelope_matches_the_actual_form",
+        "off_returns_results_beyond_the_former_ceilings",
     ],
 )
 def test_query_result_limits(case, served, admitted_project, tmp_path, monkeypatch, capsys):
@@ -687,7 +687,8 @@ def test_query_result_limits(case, served, admitted_project, tmp_path, monkeypat
         project = admitted_project(tmp_path / "proj")
         registry = project / "ariadne.yaml"
         registry.write_text(
-            registry.read_text(encoding="utf-8") + "\nquery:\n  response_bytes: 2000\n",
+            registry.read_text(encoding="utf-8")
+            + "\nquery:\n  output_budget_enabled: true\n  response_bytes: 2000\n",
             encoding="utf-8",
         )
         # 2000 clears the refusal-form floor (every refusable representation
@@ -712,7 +713,11 @@ def test_query_result_limits(case, served, admitted_project, tmp_path, monkeypat
 
         marker = "NEVER-SERIALIZED-COMPONENT"
         envelope = {"context": "x" * 3000, "later": marker}
-        limits = {**query_results.DEFAULT_QUERY_LIMITS, "response_bytes": 1000}
+        limits = {
+            **query_results.DEFAULT_QUERY_LIMITS,
+            "output_budget_enabled": True,
+            "response_bytes": 1000,
+        }
         monkeypatch.setattr(qr.json, "dumps", spy_dumps)
         with pytest.raises(QueryResultError) as raised:
             query_results.account_rows(limits, envelope, [])
@@ -833,6 +838,7 @@ def test_query_result_limits(case, served, admitted_project, tmp_path, monkeypat
 
         project = tmp_path / "cli-project"
         project.mkdir()
+        (project / "ariadne.yaml").write_text("query:\n  output_budget_enabled: true\n")
 
         class FailingRuntime:
             message = "E" * 200_000
@@ -873,6 +879,15 @@ def test_query_result_limits(case, served, admitted_project, tmp_path, monkeypat
         assert code == 1
         assert json.loads(capsys.readouterr().err)["error"]["message"] == "small verbatim failure"
 
+        # failure containment holds with the budget OFF too (ADR-0030 decision 4)
+        (project / "ariadne.yaml").write_text("query:\n  output_budget_enabled: false\n")
+        runtime.message = "E" * 200_000
+        capsys.readouterr()
+        assert cli.main(["query", "total", "--project", str(project)]) == 1
+        captured = capsys.readouterr()
+        assert len(captured.err.encode("utf-8")) <= 65_536 + 64
+        assert json.loads(captured.err)["error"]["code"] == "result_byte_limit"
+
     elif case == "refusal_payloads_are_bounded":
         rt = make_runtime(served, response_bytes=2000, max_rows=2)
         refusals = []
@@ -896,17 +911,49 @@ def test_query_result_limits(case, served, admitted_project, tmp_path, monkeypat
             payload = json.dumps(refusal.refusal(), default=str).encode("utf-8")
             assert len(payload) <= 2000  # the refusal itself fits its bounds
 
+    elif case == "off_returns_results_beyond_the_former_ceilings":
+        # ADR-0030 A:query.output: switch absent/false -> complete results.
+        project, _db = served
+        big = {"rows": [{"n": i, "pad": "p" * 40} for i in range(1500)], "cell": "x" * 20000}
+        for section in (None, {"output_budget_enabled": False, "max_rows": 2}):
+            limits = query_results.effective_limits(section)
+            assert limits["output_budget_enabled"] is False
+            query_results.account_rows(limits, big, big["rows"])
+            query_results.finalize_response(limits, big, response_measure=lambda r: 10**9)
+        con = duckdb.connect()
+        con.execute("CREATE TABLE t AS SELECT range AS n, repeat('x', 20000) AS c FROM range(1500)")
+        from ariadne.execution import DuckDBExecution
+
+        off = DuckDBExecution.__new__(DuckDBExecution)
+        off.con = con
+        bounded = off.fetch_bounded(
+            "SELECT n, c FROM t ORDER BY n",
+            query_results.effective_limits(None),
+            DeadlineBudget(20.0),
+        )
+        assert not bounded.row_overflow and not bounded.cell_overflow
+        assert len(bounded.rows) == 1500 and len(bounded.rows[0]["c"]) == 20000
+        # on: the former refusals apply unchanged
+        on = query_results.effective_limits({"output_budget_enabled": True})
+        with pytest.raises(QueryResultError) as raised:
+            query_results.account_rows(on, big, big["rows"])
+        assert raised.value.code == "result_byte_limit"
+        bounded_on = off.fetch_bounded("SELECT n, c FROM t ORDER BY n", on, DeadlineBudget(20.0))
+        assert bounded_on.row_overflow
+
     elif case == "host_config_section_validation":
         for bad in (
             {"max_rows": True},
             {"max_rows": 0},
             {"max_rows": -1},
             {"max_rows": 1001},
-            {"response_bytes": 64},  # cannot carry even the compact refusal
+            {"output_budget_enabled": True, "response_bytes": 64},  # cannot carry a refusal
             {"execution_seconds": float("nan")},
             {"execution_seconds": 0},
             {"execution_seconds": 21},
             {"unexpected": 5},
+            {"output_budget_enabled": 1},
+            {"output_budget_enabled": "true"},
             "not-a-mapping",
         ):
             with pytest.raises(ValueError):
@@ -915,6 +962,9 @@ def test_query_result_limits(case, served, admitted_project, tmp_path, monkeypat
         tightened = query_results.effective_limits({"max_rows": 5, "execution_seconds": 2.5})
         assert tightened["max_rows"] == 5 and tightened["execution_seconds"] == 2.5
         assert tightened["response_bytes"] == 65536  # untouched keys keep defaults
+        assert tightened["output_budget_enabled"] is False  # ADR-0030: off by default
+        # an inactive amount is validated but never refuses (spec 0014 §5)
+        assert query_results.effective_limits({"response_bytes": 64})["response_bytes"] == 64
         with pytest.raises(ValueError):
             make_runtime(served, response_bytes=64)
 
@@ -925,7 +975,10 @@ def test_query_result_limits(case, served, admitted_project, tmp_path, monkeypat
         capsys.readouterr()
         registry = project / "ariadne.yaml"
         original_registry = registry.read_text(encoding="utf-8")
-        registry.write_text(original_registry + "\nquery:\n  max_rows: 2\n", encoding="utf-8")
+        registry.write_text(
+            original_registry + "\nquery:\n  output_budget_enabled: true\n  max_rows: 2\n",
+            encoding="utf-8",
+        )
         capsys.readouterr()
         code = cli.main(
             ["query", "event_count", "--by", "label", "--json", "--project", str(project)],

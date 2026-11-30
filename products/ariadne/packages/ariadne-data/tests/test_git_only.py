@@ -36,7 +36,7 @@ def test_ad_hoc_is_ephemeral_and_explicit_authoring_retains_definition(tmp_path,
     capsys.readouterr()
 
     runtime = QueryRuntime.open_project(project)
-    runtime._limits["max_rows"] = 2
+    runtime._limits.update(output_budget_enabled=True, max_rows=2)
     staging = project / "staging"
     refs_before = run_git(
         project, "for-each-ref", "--format=%(refname)=%(objectname)", "refs/heads"

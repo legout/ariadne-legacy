@@ -518,7 +518,7 @@ def test_local_revenue_release_and_later_policy_isolation(tmp_path):
         assert "data_signals" in result and result["result"]["complete"] is True
         # Full context is checked before SQL, not silently omitted for a tighter host budget.
         old_limits = runtime._limits
-        runtime._limits = {**old_limits, "response_bytes": 1000}
+        runtime._limits = {**old_limits, "output_budget_enabled": True, "response_bytes": 1000}
         with pytest.raises(query_results.QueryResultError):
             revenue(runtime)
         runtime._limits = old_limits
