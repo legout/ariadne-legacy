@@ -243,6 +243,8 @@ lumio-wiki skill status [--scope user|project | --agent <name>] # read-only drif
 lumio-wiki skill update [--scope user|project | --agent <name>] # explicit atomic refresh
 ```
 
+Omitted `--limit` defaults to 20 for `cross-link` and 5 for `dream`; an explicit `--limit` is honoured with no maximum.
+
 **Reading from S3.** Any read command (`validate`, `search`, `page`,
 `related`, `paths`, `hot`, `index`) accepts an `s3://bucket/path` URI instead
 of a local directory. S3 reads resolve one immutable Published Version through
