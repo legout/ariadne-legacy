@@ -496,6 +496,7 @@ def _xlsx_service(tmp_path: Path, project: Path):
     "lifecycle_case",
     [
         "journey",
+        "sample_budget_on",
         "joiner_reject",
         "busy_reuse",
         "creator_submission",
@@ -589,22 +590,29 @@ def test_source_grant_and_combined_review_gate_pinned_query(tmp_path, monkeypatc
         ),
         encoding="utf-8",
     )
-    config = WorkspaceConfig(
-        workspace_id="workspace-analytics",
-        external_url="https://workspace.test",
-        published_path=destination,
-        published_version=native_review["revision"],
-        state_path=tmp_path / "state.sqlite3",
-        identity=None,
-        auth_mode="local-token",
-        authoring_path=project / "knowledge",
-        private_profile_path=profile,
-        private_root=tmp_path / "operations",
-        namespace=NAMESPACE,
-        analytics_project_id="retail",
-        analytics_project_path=project,
-        analytics_source_bindings_path=bindings,
-    )
+    # The real config loader reads the operator switch (service environment only).
+    env = {
+        "ID": "workspace-analytics",
+        "EXTERNAL_URL": "https://workspace.test",
+        "PUBLISHED_PATH": str(destination),
+        "PUBLISHED_VERSION": native_review["revision"],
+        "STATE_PATH": str(tmp_path / "state.sqlite3"),
+        "AUTH_MODE": "local-token",
+        "AUTHORING_PATH": str(project / "knowledge"),
+        "PRIVATE_PROFILE": str(profile),
+        "PRIVATE_ROOT": str(tmp_path / "operations"),
+        "NAMESPACE": NAMESPACE,
+        "ANALYTICS_PROJECT_ID": "retail",
+        "ANALYTICS_PROJECT_PATH": str(project),
+        "ANALYTICS_SOURCE_BINDINGS": str(bindings),
+    }
+    for key, value in env.items():
+        monkeypatch.setenv(f"LUMIO_WORKSPACE_{key}", value)
+    sample_switch = "LUMIO_WORKSPACE_PROFILE_SAMPLE_BUDGET_ENABLED"
+    monkeypatch.delenv(sample_switch, raising=False)
+    if lifecycle_case == "sample_budget_on":
+        monkeypatch.setenv(sample_switch, "true")
+    config = WorkspaceConfig.from_env()
     assert config.authoring_path is not None
     state = WorkspaceState(config.state_path)
     contributor = Actor(tenant_id="local", object_id="contributor")
@@ -734,7 +742,12 @@ def test_source_grant_and_combined_review_gate_pinned_query(tmp_path, monkeypatc
     assert [source["name"] for source in profiled["profile"]["sources"]] == ["orders_sqlite"]
     assert set(sqlite_profile["tables"]) == {"entries"}
     assert sqlite_profile["tables"]["entries"]["row_count"] == 2
-    assert sqlite_profile["tables"]["entries"]["sample_limit"] == 100
+    if lifecycle_case == "sample_budget_on":
+        assert config.profile_sample_budget_enabled is True
+        assert sqlite_profile["tables"]["entries"]["sample_limit"] == 100
+    else:  # off: no hidden 100-row request; Core's full profile applies
+        assert config.profile_sample_budget_enabled is False
+        assert "sample_limit" not in sqlite_profile["tables"]["entries"]
     assert opened
 
     if lifecycle_case == "concurrent_claim":

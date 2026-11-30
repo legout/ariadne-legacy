@@ -710,7 +710,9 @@ class AnalyticsService:
         try:
             measured = self.api.inputs(
                 response["native_proposal"],
-                sample_rows=100,
+                # Operator switch LUMIO_WORKSPACE_PROFILE_SAMPLE_BUDGET_ENABLED: off omits the
+                # sample (Core's full profile); on requests 100 rows, under Core's own policy.
+                sample_rows=100 if self.config.profile_sample_budget_enabled else None,
                 selector=(response.get("native_source", response["source"]), response["table"]),
                 expected_revision=response["native_candidate"],
             )
