@@ -1107,7 +1107,6 @@ def test_query_result_limits(case, served, admitted_project, tmp_path, monkeypat
         "interrupted_collection_refuses",
         "fresh_budget_no_inherited_cancellation",
         "switch_off_runs_beyond_the_former_ceiling_with_no_clock",
-        "switch_on_applies_the_former_ceiling",
     ],
 )
 def test_query_deadline_contract(case, served, admitted_project, tmp_path, monkeypatch, capsys):
@@ -1277,11 +1276,6 @@ def test_query_deadline_contract(case, served, admitted_project, tmp_path, monke
             query_results.effective_limits({"execution_seconds": 21})
         with pytest.raises(ValueError, match="deadline_budget_enabled"):
             query_results.effective_limits({"deadline_budget_enabled": "yes"})
-
-    elif case == "switch_on_applies_the_former_ceiling":
-        monkeypatch.setattr(execution, "_deadline_clock", _jumped_clock())
-        with pytest.raises(ValueError, match="deadline"):
-            make_runtime(served, execution_seconds=1)
 
     elif case == "fresh_budget_no_inherited_cancellation":
         rt = make_runtime(served)

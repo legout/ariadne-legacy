@@ -1284,16 +1284,7 @@ class _QueryRuntimeSession(_DiscoverySession):
                     "in the same execution; no lookahead payload cells, no "
                     "second query, no COUNT"
                 ),
-                "guards": (
-                    "the execution deadline"
-                    + (
-                        " and the enabled row/cell/byte guards bound"
-                        if self._limits["output_budget_enabled"]
-                        else " bounds"
-                    )
-                    + " the executed statement (spec 0014 §4); the logical sql is "
-                    "provenance, executed_sql is what actually ran"
-                ),
+                "guards": self._guards_text(),
             },
             "governed": False,  # every Ad-hoc Record Query, even on admitted sources
             "provenance": self._record_provenance(),
@@ -1313,6 +1304,25 @@ class _QueryRuntimeSession(_DiscoverySession):
         if budget.expired():  # the last check before return
             raise query_results.deadline_refusal(budget.seconds)
         return result
+
+    def _guards_text(self) -> str:
+        """Name only the enabled limit groups (spec 0014 §6), per switch."""
+        on = [
+            name
+            for name, enabled in (
+                ("the execution deadline", self._limits["deadline_budget_enabled"]),
+                ("the row/cell/byte guards", self._limits["output_budget_enabled"]),
+            )
+            if enabled
+        ]
+        bound = (
+            " ".join(on[:1] + (["and " + on[1]] if len(on) > 1 else []))
+            + (" bound" if len(on) > 1 else " bounds")
+            + " the executed statement (spec 0014 §4); "
+            if on
+            else "no execution deadline or row/cell/byte guard is enabled; "
+        )
+        return bound + "the logical sql is provenance, executed_sql is what actually ran"
 
     def _record_provenance(self) -> dict:
         """The record answer's truthful provenance: the actual

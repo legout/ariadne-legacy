@@ -738,20 +738,16 @@ def test_an_mcp_preview_with_an_unrepresentable_cap_is_a_configuration_error(ser
 
 
 def test_a_budget_spent_after_the_fetch_refuses(served, capsys, monkeypatch):
-    from ariadne import preview, query_results
+    from ariadne import query_results
 
     now = [0.0]
-    from ariadne.execution import DeadlineBudget
+    from ariadne import execution
 
     registry = served / "ariadne.yaml"
     doc = yaml.safe_load(registry.read_text(encoding="utf-8"))
     doc["query"] = {"deadline_budget_enabled": True}  # the clock is opt-in (ADR-0030)
     registry.write_text(yaml.safe_dump(doc, sort_keys=False), encoding="utf-8")
-    monkeypatch.setattr(
-        preview,
-        "query_deadline",
-        lambda limits: DeadlineBudget(limits["execution_seconds"], clock=lambda: now[0]),
-    )
+    monkeypatch.setattr(execution, "_deadline_clock", lambda: now[0])
     finalize = query_results.finalize_response
 
     def slow_finalize(*a, **k):
