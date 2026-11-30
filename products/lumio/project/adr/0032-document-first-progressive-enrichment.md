@@ -20,7 +20,7 @@ After normal content admission, documents can be searched, read, and cited indep
 
 For the first approved implementation, retain the existing one-Entity-per-Compiled-Page contract and seed a minimal neutral artifact type. A basic page's identity denotes that knowledge artifact; it does not assert that the document is a business system, person, or Policy. Enrichment can add actual business-Entity pages and supported relationships through review without silently changing an existing ID's referent. This avoids both user-operated ontology setup and a new untyped canonical format. Spec0003 §9 defines the approved default and compatibility handling; no existing KB vocabulary is silently rewritten.
 
-The existing host agent can author candidates through native boundaries. On-request enrichment is the first approved trigger. A new scheduler, provider service, autonomous agent swarm, or auto-publication mechanism is not necessary. Generated indexes and exact manifest bookkeeping remain deterministic and do not each become a human review item.
+The user’s chosen host can author candidates through native boundaries. On-request enrichment is the first approved trigger. A new scheduler, provider service, autonomous agent swarm, or auto-publication mechanism is not necessary. Generated indexes and exact manifest bookkeeping remain deterministic and do not each become a human review item.
 
 ## Alternatives and consequences
 
@@ -29,7 +29,7 @@ The existing host agent can author candidates through native boundaries. On-requ
 - **Automatically accept high-confidence extractions:** reduces visible review but confuses model confidence with source support and organizational authority. Not selected.
 - **Preserve source-backed pages first; propose semantic structure later:** retains useful portable content and existing validation seams, while accepting that the graph may initially be sparse. Sparse honest structure is preferable to invented completeness.
 
-This is an accepted scoped extension of [ADR-0021](0021-entity-claim-ontology-and-progressive-graph-materialization.md): retain stable identity, controlled types for declared semantics, evidence-bearing Claims, separate canonical/discovery graphs, and bounded traversal. Change the ordinary onboarding default and take the deferred assisted-extraction work into a reviewable target. Do not restore the retired proposal store: [ADR-0029](0029-git-native-knowledge-authoring.md) still supplies Git authoring and exact publication admission.
+This is an accepted scoped extension of [ADR-0021](0021-entity-claim-ontology-and-progressive-graph-materialization.md): retain stable identity, controlled types for declared semantics, evidence-bearing Claims, separate canonical/discovery graphs, and requested traversal scope and any enabled graph ceilings. Change the ordinary onboarding default and take the deferred assisted-extraction work into a reviewable target. Do not restore the retired proposal store: [ADR-0029](0029-git-native-knowledge-authoring.md) still supplies Git authoring and exact publication admission.
 
 Claim anchors in compiled content are not proof of raw-source entailment. The reviewer must be able to inspect actual support and attribution; valid coordinates or two agreeing agents cannot turn a meeting suggestion into company policy. Source updates produce visible review needs, not silent revision of accepted history. Confidential input cannot become public graph topology through enrichment.
 

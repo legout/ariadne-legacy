@@ -231,7 +231,7 @@ A release number alone does not prove SDK/Core compatibility.
 7. Release B changes Context. An existing local or S3 session still uses A;
    a new session sees B only after complete human admission. A failed activation
    leaves the prior descriptor intact and reports actual publication residue.
-8. Complete required input_context exceeds the host/transport ceiling. Refuse
+8. Complete required input_context exceeds an enabled product output ceiling. Refuse
    without query execution when the Context alone cannot fit. Final result
    overflow also refuses; it never removes mandatory Context to fit.
 9. A valid Ad-hoc result has governed: false, context: null and pinned
@@ -353,7 +353,7 @@ symbol is binding on implementation:
 | `graph.relationship_audit` | `plan_query` relationship/grain audits over the admitted graph (`plan.audits`, `plan.relationship_audit`) | `query_metrics` |
 | `detail.path_proof` | `plan_detail` field/path/join proofs and relationship audit over proven lookup paths | `query_detail` |
 
-Response/transport budget guards, T2 mapping confirmation, admission/identity
+Administrator control of optional response/transport budgets, T2 mapping confirmation, admission/identity
 rechecks, the single-statement/EXPLAIN bind and evidence freshness/eligibility
 are invariants, never attachable targets. `get_metric` executes only invariant
 gates in this revision, so its calculation-subject bindings are explanatory
@@ -481,7 +481,7 @@ appears only when the collection itself is consumed or referenced.
 explanatory records prove no narrative-to-SQL equivalence. `evidence_caveats`
 reuses the contract-native evidence disclosure (advisory stale/unknown vs
 required invalid) with no new numerical measurement interpreter. The complete
-envelope is budget-accounted through the existing public seam
+envelope is budget-accounted only if the output budget is enabled through the existing public seam
 (`query_results.account_rows`/`finalize_response`, as `_sdk_metric_contexts`
 uses) before any live operation; mandatory-Context overflow refuses without
 execution, and final whole-response safeguards never elide mandatory content.
@@ -505,12 +505,11 @@ For each revision-3 operation, in this order:
 4. Complete Context/enforcement/budget preflight: per-resource Table binding
    by exact `core_ref` match, optional Dataset Overview, complete typed
    closure classification (§10.1) and scope check, enforcement applicability
-   for this operation, then the full `input_context` budget preflight — all
+   for this operation, then any enabled `input_context` budget preflight — all
    before any planner, live audit, bind or SELECT work. Dependencies are
    never obtained by prematurely executing live checks (e.g. the Ad-hoc
    grain-preserving guard reads data and stays in stage 5).
 5. The existing live sequence unchanged (grain guard where applicable,
    compile, audits, single-statement guard, EXPLAIN bind, guarded collection,
-   deadline).
-6. Final whole-response safeguards unchanged (completeness, accounting,
-   transport preflight, last deadline check).
+   deadline if enabled).
+6. Final whole-response safeguards unchanged (completeness, enabled accounting/transport preflight, deadline check only when enabled).

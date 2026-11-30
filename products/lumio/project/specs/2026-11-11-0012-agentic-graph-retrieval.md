@@ -39,7 +39,7 @@ installed contract provenance `unknown`.
 
 Add four progressively enhanced retrieval capabilities to Lumio:
 
-1. a bounded agentic Query Planner over basic, local, path, and global modes;
+1. an agentic Query Planner with an optional service budget over basic, local, path, and global modes;
 2. a structured Graph Context serializer for multi-hop reasoning;
 3. derived community hierarchies, citable Community Reports, and Global Search;
 4. conservative semantic Entity resolution for query planning and review.
@@ -134,7 +134,7 @@ initial no-embedding path or #107's baseline evaluation.
    request never silently becomes a local answer, and a semantic-resolution
    request never silently becomes an unsupported top-1 guess.
 7. The selected host agent may propose understanding, follow-ups, and reports,
-   but cannot widen visibility, change the bound version, bypass request budgets,
+   but cannot widen visibility, change the bound version, bypass enabled product budgets,
    create accepted Claims, or supply publication admission. Workspace and Core
    enforce their tools' structural/authorization checks, not semantic truth.
 8. Every result discloses capability use, fallbacks, omissions, ambiguity, and
@@ -149,9 +149,9 @@ The planner supports exactly four modes:
 | Mode | Required behavior |
 | --- | --- |
 | `basic` | Retrieve citation-ready Evidence using the configured zero-index, BM25, semantic, or hybrid adapter. |
-| `local` | Resolve Entity seeds, perform authorized bounded graph expansion, then rank Evidence from the eligible Compiled Pages. |
-| `path` | Resolve path endpoints, perform bounded path discovery, then retrieve Evidence supporting the selected path and answer. |
-| `global` | Rank Community Reports, inspect bounded report sections and their Evidence Bundles, then synthesize a corpus-level answer. |
+| `local` | Resolve Entity seeds, perform authorized graph expansion within the requested scope and any enabled graph limits, then rank Evidence from the eligible Compiled Pages. |
+| `path` | Resolve path endpoints, perform path discovery within the requested scope and any enabled graph limits, then retrieve Evidence supporting the selected path and answer. |
+| `global` | Rank Community Reports, inspect selected report sections and their Evidence Bundles, then synthesize a corpus-level answer. |
 
 Core accepts explicit mode/seed inputs and executes deterministic plan steps
 without a model. Natural-language mode selection and structured
@@ -159,12 +159,7 @@ without a model. Natural-language mode selection and structured
 rejects malformed or unauthorized fields. No deterministic natural-language
 intent or entailment oracle is promised.
 
-Pi is the first host route, extending the existing client/tool boundary. Local
-SDK/CLI callers use the same deterministic operations with explicit parameters;
-a supported host may orchestrate them locally. Installing the SDK alone does
-not provide autonomous answering. Other hosts are supported only after their
-model-policy, budget, citation, and tool journey is qualified. No model-provider
-credentials or new answer loop are added to Workspace.
+Pi is a reference client, not a prerequisite; any client may use the same authorized operations. Local SDK/CLI use needs neither Workspace nor a model. The SDK does not answer autonomously or add a Workspace provider runtime.
 
 ### 5.2 Query Plan
 
@@ -176,7 +171,7 @@ A Query Plan records at least:
 - graph seeds, scope, direction, and depth where applicable;
 - selected community IDs and exact report-set/artifact IDs for global mode;
 - global coverage class and included/omitted member-page identities;
-- request identity, iteration, consumed/reserved/remaining request-wide budget;
+- request identity, progress and outcome; only when enabled, the service’s consumed/reserved/remaining request budget;
 - used capabilities, fallbacks, omissions, and Retrieval Trace.
 
 A Query Plan is a retrieval strategy, not Evidence, source access, query
@@ -184,37 +179,19 @@ execution authority, or publication approval.
 
 ### 5.3 Bounded refinement
 
-One initial retrieval plus at most two refinement rounds is the default, not
-an adequate cost bound by itself. Every request also receives the following
-**approved first-release defaults**, applied across all rounds and global
-map/reduce work, not reset per stage:
+There is no request work budget unless the administrator enables it. When enabled, one initial retrieval plus at most two refinements and the following service limits apply cumulatively across all stages:
 
-| Resource | Request-wide default limit |
+| Resource | Service limit when enabled |
 | --- | --- |
-| Host model calls, including classification, partial answers, reduction, and final synthesis | 6 |
-| Cumulative model input/output | 24,000 input tokens / 6,000 output tokens |
 | Knowledge-tool operations, including reads, graph steps, and follow-ups | 16 |
-| Query-embedding requests | 6, at most 2,000 input tokens each |
+| Product-issued query-embedding requests | 6, at most 2,000 input tokens each |
 | Selected Community Reports across all levels/rounds | 6 distinct reports |
 | Member Evidence supplied to the host | 32 distinct units / 48,000 text characters cumulatively |
-| Wall time from request start | 90 seconds |
+| Deadline for product work from original request start | 90 seconds |
 
-Existing graph depth/edge/result limits remain additional per-operation bounds;
-#103's existing per-call text cap is not widened. The operator can configure
-limits and a caller may request lower limits, never higher effective ones.
-Automatic retries and failed calls debit the same budgets. Preparation uses a
-separate operator-approved job budget with explicit input, calls/tokens, and
-deadline limits; a Reader request cannot trigger or borrow that job.
+Per-operation work caps (including graph caps and #103’s text cap) apply only under their own admin switches. A caller may narrow scope but cannot raise an enabled ceiling. Reserve before product work and debit retries and failures only when the request budget is on. Preparation requires separate operator authorization; only product-run jobs with their own budget enabled have input, call/token and deadline limits. Readers cannot start or borrow such jobs.
 
-Core/Workspace own tool, Evidence, graph, and artifact accounting. The supported
-host adapter owns model-call/token/deadline accounting for this request. It
-reserves call input and maximum output before invocation, checks elapsed time
-before each operation, and cancels or bounds in-flight work at the deadline;
-unsupported accounting or cancellation must be reported as
-`capability_unavailable`, not advertised as an enforced bounded agent. Existing
-model usage/cost policy applies in addition. Client-supplied usage assertions
-alone are not enforcement. The same request identity shares its counters on
-retry/resume; a new request is a distinct user action, not an automatic reset.
+With the request budget off, persist only request facts needed for scoped readback, progress, idempotency and outcome; do not reserve, count, start a clock or stop for amount or time. With it on, Core/Workspace own the service ledger and deadline across retry/resume; a new request requires a distinct user action. Neither mode measures, limits or cancels a host call.
 
 A refinement may resolve an additional Entity, narrow or expand graph context,
 reformulate retrieval, select another community, or fetch member Evidence. It
@@ -229,13 +206,9 @@ Planning stops with one explicit outcome:
   scope; it does not prove absence throughout the Knowledge Base;
 - `needs_clarification` — an entity-critical ambiguity prevents a truthful plan;
 - `capability_unavailable` — a required optional capability is not prepared;
-- `budget_exhausted` — the configured bound ended before adequate support.
+- `budget_exhausted` — the enabled product work budget ended before adequate support.
 
-No-new-Evidence and no-new-graph-context rounds stop rather than loop. If support
-remains unresolved, the result is `budget_exhausted` with a `no-progress` stop
-reason, not a claim of corpus-wide absence. Before an operation exceeds any
-remaining allowance, stop with `budget_exhausted` and report the binding limit;
-do not launch it and hope later rounds stay small. A supported partial answer
+Stop on no new Evidence or graph context in either mode; unresolved support yields `unsupported` with reason `no-progress`, not a corpus-wide negative. Before exceeding an enabled allowance, stop with `budget_exhausted` and report the binding limit; do not start that operation. A supported partial answer
 may be returned only with its limited scope explicit, not as a complete answer.
 Global mode returns `capability_unavailable` with preparation guidance when its
 required artifact is missing; it does not silently answer from a few local
@@ -244,12 +217,12 @@ pages.
 ## 6. Graph Context Serializer
 
 Core exposes a read-only Graph Context operation over stable Entity IDs, exact
-Published Versions, authorized visible pages, and existing graph bounds.
+Published Versions, authorized visible pages, and requested graph scope and any enabled graph bounds.
 
 A Graph Context contains:
 
 - resolved seed Entities and page references;
-- bounded nodes, edges, paths, and hop distances;
+- nodes, edges, paths, and hop distances for the requested scope;
 - accepted entity-to-entity Claims with Claim ID and Predicate;
 - accepted literal Claims attached as node attributes when relevant;
 - Claim Evidence anchors and corresponding Compiled Page Citations;
@@ -294,7 +267,7 @@ A preparation operation binds:
 - canonical or discovery graph scope;
 - community algorithm identity and version;
 - report generator/host/model identity and generation parameters affecting meaning;
-- operator preparation request key and approved job budget;
+- operator preparation request key and job authorization and any enabled preparation budget;
 - exact input manifest and output content digests.
 
 Core performs hierarchical community detection and matches communities to the
@@ -312,8 +285,7 @@ regenerate them. An explicit regeneration uses a new request key even when the
 other settings match, producing a new report set without overwriting prior
 citations. Generator identity alone is not a claim of reproducible prose.
 
-The community algorithm is an optional extra. Report generation uses the host's
-explicitly permitted model, without a new Workspace model client or runtime.
+The community algorithm is an optional extra. Report prose comes from the operator-selected author; Lumio does not police its model or add a Workspace model client/runtime.
 The model-free base can load and validate previously prepared artifacts.
 
 ### 7.3 Community Reports and Evidence Bundles
@@ -329,17 +301,14 @@ Evidence Bundle containing:
 - `generated-unverified` status, generation origin, and coverage/omissions.
 
 Activation validates required references, exact version/visible-set binding,
-section identity, digests, and boundedness. Missing/mismatched references reject
+section identity, digests, format validity and any enabled service limits. Missing/mismatched references reject
 the entire set; sections are not silently dropped to force success. These
 checks do **not** establish that prose follows from the referenced passages.
 Reports remain generated, unverified synthesis, labeled as such in every read
 and retrieval result. There is no new entailment oracle or human report-review
 lifecycle.
 
-Before using a report statement, the host must read the referenced member
-passages and check the proposed answer's meaning, attribution, exceptions, and
-scope against them. It must omit unsupported statements or refuse/narrow the
-answer. For example, “Alex proposed 30-day retention” cannot support “the company
+For a supported report-based answer, check each assertion against its cited member passages for meaning, attribution, exceptions and scope; omit, narrow or refuse what the passages do not support. For example, “Alex proposed 30-day retention” cannot support “the company
 adopted 30-day retention,” even when the report makes that assertion and all
 anchors resolve. Generation and answer-time checks by a model are not
 independent proof of truth; a small independently annotated host evaluation
@@ -359,7 +328,7 @@ not enter reports or Evidence Bundles.
 Global Search:
 
 1. ranks relevant Community Reports for the question;
-2. selects a bounded set of communities and report sections;
+2. selects a set within the requested scope and any enabled service allowance of communities and report sections;
 3. inspects their Evidence Bundles and retrieves the exact member Evidence;
 4. synthesizes per-community partial answers using only authorized material;
 5. reduces those partial answers into one cited aggregate answer;
@@ -372,16 +341,15 @@ unclustered coverage. Disclosure describes what was inspected; it does not
 license universal conclusions from a ranked sample.
 
 Questions requiring “all,” “none,” exact corpus counts, “most common,” or a
-complete ranking cannot be answered from selected Community Reports. The host
-must offer a clearly narrower thematic answer or refuse the exhaustive claim.
+complete ranking cannot be answered from selected Community Reports. A supported product answer offers a narrower thematic conclusion or refuses the exhaustive claim.
 An admitted passage explicitly stating a domain-wide rule may still support
 that rule; this prohibition concerns unsupported corpus-coverage/aggregation
 claims. No new exhaustive aggregation engine is introduced by this revision.
 
 Parent and child reports are overlapping views. Count each member page and
-Evidence identity once in coverage and budget accounting, preserve canonical
+Evidence identity once in coverage and, if enabled, service budget accounting, preserve canonical
 and discovery scope separation, and never treat repeated summaries or citations
-as independent corroboration or additive incident counts. The host prefers a
+as independent corroboration or additive incident counts. The plan prefers a
 non-overlapping frontier and discloses any necessary overlap. Insufficient
 support produces an appropriately scoped stop/follow-up under §5.3.
 
@@ -394,8 +362,7 @@ alone never identify a citation. A new query resolves the operator-selected
 active report-set ID for that exact tuple once, then pins it for all rounds.
 A later preparation cannot change that request's report selection.
 
-Core exposes exact report/section readback; Workspace exposes the same bounded,
-authorized operation through its existing read-only tool boundary. Inputs name
+Core exposes exact report/section readback; Workspace exposes the same authorized, optionally work-limited operation through its existing read-only tool boundary. Inputs name
 the report-set ID, report ID, section ID, and optional read bounds. Outputs
 carry those identities, stored generated prose/status, digest, exact member
 Evidence references, and omissions. Reads verify identity/digests and recheck
@@ -434,9 +401,7 @@ vector statistics. Missing corpus vectors produce an explicit unavailable
 capability, not a fake empty candidate set.
 
 **Query vectors** are computed for new question/entity text at request time.
-The explicitly configured host/local embedding adapter, or an owner-authorized
-remote embedding provider, may embed that text under current processing policy
-and §5.3's request budget. Provider failure or denied query processing is
+A configured local adapter or expressly authorized remote provider may encode query text. Only product-issued encoding debits an enabled §5.3 budget; a supplied vector is checked for compatibility without metering its creator. Provider failure or denied query processing is
 `capability_unavailable`, not an empty result. No provider is enabled by default;
 no credentials come from model output. Corpus content is not uploaded merely
 to embed a query.
@@ -493,16 +458,14 @@ not production semantic quality.
 - Visibility-specific communities, reports, vectors, and caches are separate.
   Hidden pages cannot influence membership, labels, statistics, counts, traces,
   omissions, or citations.
-- Model structures that are malformed, exceed bounds, reference unknown
+- Model structures that are malformed, exceed format or enabled service bounds, reference unknown
   Entities, or have missing/mismatched Evidence bindings are rejected.
   Semantically unsupported report prose is not guaranteed to fail structural
   activation; it remains unverified and must not be repeated as truth.
 - Missing optional capabilities name the preparation/install action. Existing
   basic behavior continues unchanged where that does not alter the requested
   mode's meaning.
-- Preparation keys preserve recorded report bytes. Planning retries preserve
-  pinned inputs and spent budgets but do not promise identical new model prose;
-  neither operation silently resets counters or replaces citation targets.
+- Preparation keys preserve recorded report bytes. Planning retries preserve pinned inputs, outcomes and any enabled ledger, but do not promise identical host prose or replace citation targets.
 
 ## 10. Compatibility and migration
 
@@ -523,7 +486,7 @@ embedding capabilities load lazily and produce actionable `doctor`/error
 guidance. The selected host supplies report drafting and answer synthesis; no
 new LLM extra is required for this path, and the existing optional unattended
 Distiller is unchanged. `lumio-lancedb` remains the only enhanced persisted
-Entity/Claim projection; traversal remains bounded and in memory.
+Entity/Claim projection; traversal stays in memory, within requested scope and any enabled graph limits.
 
 No existing GitHub issue body is rewritten by this specification. Later planning
 and ticket updates must preserve the dependencies and tracker boundaries in §2.
@@ -532,7 +495,7 @@ and ticket updates must preserve the dependencies and tracker boundaries in §2.
 
 | ID | Independently authored scenario and required outcome |
 | --- | --- |
-| AC1 | Explicit basic/local/path/global inputs and validated host interpretations produce the expected plans naming exact publication, visible set, bounds, stable Entity IDs, and pinned report-set IDs. Model-free use makes no natural-language classification claim. |
+| AC1 | Explicit basic/local/path/global inputs and validated host interpretations produce the expected plans naming exact publication, visible set, requested scope and any enabled limits, stable Entity IDs, and pinned report-set IDs. Model-free use makes no natural-language classification claim. |
 | AC2 | An initial local retrieval misses a known supporting page; one refinement finds it. A subsequent refinement yielding no new Evidence stops with a truthful outcome rather than looping. |
 | AC3 | A global question without prepared reports returns `capability_unavailable` and preparation guidance; it does not return a local-only answer. |
 | AC4 | Graph Context renders an accepted `operated-by` Claim with its Claim ID and Evidence anchors, while a body link remains explicitly navigation-only. Disputed/superseded Claims are absent from ordinary Reader context. |
@@ -540,7 +503,7 @@ and ticket updates must preserve the dependencies and tracker boundaries in §2.
 | AC6 | Canonical and discovery preparations over one authored graph produce separate artifacts. A discovery-only connection never appears as an accepted Claim in either artifact. |
 | AC7 | Unconnected pages remain disclosed singleton/unclustered entries. Selected parent/child reports share a page; coverage counts it once, with included/omitted sets and any overlap disclosed. |
 | AC8 | Two authored communities support an exploratory thematic answer. It cites exact report sections and independently expected member passages, retaining the generated-unverified report status rather than claiming exhaustive coverage. |
-| AC9 | A missing/mismatched bundle or cross-version anchor rejects the whole report set. A structurally valid report falsely turns an authored proposal into adopted policy: activation labels it unverified, and the host must check the passage and omit/correct/refuse that assertion. Structural fixtures do not stand in for the separate real-host semantic example. |
+| AC9 | A missing/mismatched bundle or cross-version anchor rejects the whole report set. A structurally valid report falsely turns an authored proposal into adopted policy: activation labels it unverified, and the reference journey checks the passage and omits/corrects/refuses that assertion. Structural fixtures do not stand in for the separate real-host semantic example. |
 | AC10 | Report-only citations and mismatched member references fail deterministic validation. A citation-bearing answer is not labeled semantically verified solely because those checks pass. |
 | AC11 | A restricted marker cannot affect an unauthorized Reader's community membership, report text, entity vectors, counts, snippets, traces, omissions, or citations. |
 | AC12 | For one publication, activate report set A then B. An in-flight request/citation pinned to A reads A's exact stored section, not B; neither can bind to a different publication or visible set. |
@@ -549,11 +512,11 @@ and ticket updates must preserve the dependencies and tracker boundaries in §2.
 | AC15 | A hidden Entity cannot be returned as a candidate or influence semantic candidates, scores, thresholds, traces, or fallback disclosures. Missing semantic capability is distinguished from zero candidates. |
 | AC16 | The base wheel imports and performs existing basic/local/path operations without community or LLM extras. Optional capabilities fail with actionable guidance, not import-time failure. |
 | AC17 | A previously unseen paraphrase invokes the configured compatible query encoder without rebuilding corpus vectors. Denied/mismatched encoding reports unavailable. Independent evaluation distinguishes wrong automatic resolution, correct ambiguity refusal, and negatives against exact/alias/FTS; deterministic embeddings prove mechanics only. |
-| AC18 | Existing page-only retrieval and citations behave unchanged when no optional capability is selected. No raw source, unadmitted candidate, or graph edge becomes Evidence. |
-| AC19 | Host classification, global map/reduce, query embedding, tool calls, retries, and refinements share one budget. Excess fan-out is refused before launch; deadline/cost exhaustion stops truthfully, and resume cannot reset counters. A host unable to enforce its part is unavailable for bounded agentic mode. |
+| AC18 | Page-only retrieval preserves ranking, visibility and citation identity, subject to the independently configured work limits when no optional capability is selected. No raw source, unadmitted candidate, or graph edge becomes Evidence. |
+| AC19 | By default a progressing plan can pass the former quantity and time thresholds with no ledger, deadline or amount/time exhaustion. With the service budget enabled, reserve before product work, debit failures and retries cumulatively, refuse excess before launch and preserve counters and the original deadline on resume. Neither mode counts host calls or tokens. |
 | AC20 | A ranked sample suggests deployment errors, while omitted authored pages contain more authentication incidents. “Most common cause” is refused or explicitly narrowed to selected themes; parent/child repetitions cannot inflate counts. |
 | AC21 | Backup/restore preserves exact report bytes and bundle IDs. Disposable-index cleanup preserves them; explicit authorized deletion previews affected citations and later exact read returns unavailable without regeneration. |
-| AC22 | The supported Pi host performs model understanding, report drafting, and synthesis through authorized tools without adding a server agent runtime. The local SDK/CLI route executes explicit plans and exact readback without Workspace; host semantic/budget qualification is reported separately from structural checks. |
+| AC22 | Demonstrate the optional Pi journey and model-free local SDK/CLI plan/readback separately. Report the observed synthesis and disclosure mode, not host qualification or a host budget; no server agent runtime. |
 
 ## 12. Capture and planning handoff
 
@@ -570,8 +533,7 @@ and ticket updates must preserve the dependencies and tracker boundaries in §2.
   exploratory-only global conclusions, and exact report-retention contract are
   covered by written revision-2 approval. Algorithm/library selection belongs
   to planning.
-  Actual host budget enforcement, model-policy behavior, and semantic examples
-  require qualification; unproven support is not a completed capability. No
+  Report observed adapter, optional disclosure and semantic-example behavior separately from service budget tests; none qualifies a host for access. No
   universal entailment or semantic-quality claim is made.
 - **Next gate:** the owner-approved [plan0012](../plans/2026-11-11-0012-agentic-graph-retrieval.md)
   maps this behavior to its four canonical feature issues and epic-owned final

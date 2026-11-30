@@ -81,7 +81,7 @@ Sources: [Git-authoring specification 0008](2026-10-15-0008-git-native-knowledge
   destination and expected active Published Version.
 - Original bytes, extracted working material, private registry state and
   credentials remain outside the content repository and Reader publications.
-- The host Pi agent performs distillation. No Lumio-owned agent runtime or
+- The contributor’s agent (Pi in the reference journey) performs distillation. No Lumio-owned agent runtime or
   additional model provider is required.
 - MCP remains read-only. No new web application, central source service,
   authentication service, custom encryption system or Git hosting abstraction.

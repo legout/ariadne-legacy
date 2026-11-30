@@ -352,8 +352,7 @@ Apply the change under the ordinary §3.3 draft pin: compare the generation and 
 ### 3.6 `preview`
 
 1. `ariadne preview` and MCP `preview` compile and run a metric **from the active draft
-   generation**. They use the governed compiler, grain and fan-out guard, deadlines and
-   caps.
+   generation**. They use the governed compiler, grain and fan-out guard and any enabled product deadline and caps.
 2. **Sources and identity.**
    - Use the source bindings of the exact draft revision. Every identity consumed must
      be granted under §3.4.4 and the connection is sealed with `lock_down`. A completed
@@ -419,7 +418,7 @@ The guarantees these surfaces protected stay tested through `approve`:
 ### 4.1 `ariadne sql` / MCP `sql`: supported grammar and guards
 
 1. **Scope.** `sql` runs **one** caller-written query over the **served** approved
-   sources and returns `governed:false`. It is read-only and bounded.
+   sources and returns `governed:false`. It is read-only; work ceilings are optional.
 2. **Supported statement subset.** A statement that is not classified as supported is
    refused before binding. Supported in B2:
    - a single `SELECT` statement, including the `FROM`-first shorthand, with `WITH`
@@ -463,8 +462,7 @@ The guarantees these surfaces protected stay tested through `approve`:
    qualified relation is resolved against the session's catalog. It must resolve to
    exactly the registry entry the guard accepted. The statement then runs as checked;
    it is never rewritten after authorization.
-5. **Budgets.** The deadline covers parse, guard, bind and fetch. Results use the
-   existing row and byte caps. **When a cap is exhausted, the call returns the existing
+5. **Budgets.** An enabled deadline covers parse, guard, bind and fetch. Results use the row and byte caps only when enabled. **When a cap is exhausted, the call returns the existing
    typed refusal**, not a truncated success, and it does not count the full size.
 6. **Result.** The result carries:
    - `governed:false`;
@@ -472,7 +470,7 @@ The guarantees these surfaces protected stay tested through `approve`:
    - `tables` (the approved relations read);
    - `policies` (§4.2);
    - `warnings` (§4.3);
-   - the rows within caps.
+   - the rows within the requested scope and any enabled caps.
 
 ### 4.2 Policy and caveat disclosure for `sql`
 
@@ -523,8 +521,7 @@ not a warning.
 
 ### 4.4 `ariadne context` / MCP `context`
 
-1. Returns a bounded pack (default 16 000 characters) with truthful omission
-   disclosure. It contains:
+Return the in-scope pack with truthful omissions; the 16,000-character ceiling applies only with the context-pack budget enabled. It contains:
    - the relevant datasets and columns with their descriptions;
    - the **already published** observed values, with their visibility, observation
      time and omissions;
@@ -730,7 +727,7 @@ Their safety tests (source containment, caps, deadline, redaction) are migrated 
     The successful query stores normalized SQL with `?`, `a1`/`c1` placeholders and no
     comments. The file mode is 0600. When the log is unavailable, the query result is
     still returned with `run_log: unavailable`.
-18. **Context pack.** `ariadne context` returns a pack within budget with the relevant
+18. **Context pack.** `ariadne context` returns a pack within any enabled context-pack budget with the relevant
     dataset, relationship, observed values marked with their age, and an authorized
     Answer Example. Exact SQL is absent by default and present on explicit opt-in.
     Omissions are disclosed. No source is opened.

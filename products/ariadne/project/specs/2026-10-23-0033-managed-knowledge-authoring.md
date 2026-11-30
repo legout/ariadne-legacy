@@ -30,7 +30,7 @@ Inspected baseline: `dcc95a9`.
 Support external agents using the packaged skills, CLIs and native Git to
 contribute managed knowledge to an integrated Content Repository, then let an
 operator admit the exact contribution through Ariadne's existing overall route.
-Qualify BB with Pi across independent contributor and maintainer environments.
+Demonstrate the BB/Pi journey across independent contributor and maintainer environments; it is not a condition on another host.
 Reuse Lumio's metadata-only baseline bootstrap, bounded private S3-compatible
 exchange and manual fallback. Lumio owns extraction, provenance, original
 retention, ontology and source transfer; Core owns analytics validation and

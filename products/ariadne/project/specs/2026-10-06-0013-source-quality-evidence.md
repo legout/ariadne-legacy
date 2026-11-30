@@ -9,7 +9,7 @@
 | **Scope** | Advisory disclosure of supplied, scoped, as-of source-quality reports and Data Watermarks for directly identified query dependencies. |
 | **Sources** | [Anthropic assessment](../research/2026-10-06-anthropic-self-service-analytics-assessment.md), [Context trust specification 0011](2026-10-06-0011-context-trust-signals.md), [schema/identifier specification 0010](2026-10-02-0010-context-layer-schema-and-identifiers.md), [modular-core/Git specification 0009](2026-10-02-0009-modular-core-git-authoring.md), [business-answer evaluation 0012](2026-10-06-0012-business-answer-evaluation.md), [ADR-0016](../adr/0016-modular-core-git-authoring.md), [ADR-0017](../adr/0017-context-schema-and-identifier-knowledge.md), [shared Context implementation](../../src/ariadne/context.py), [Query runtime](../../src/ariadne/query.py), [canonical asset identity](../../src/ariadne/sources.py), [vocabulary](../../CONTEXT.md). |
 | **Contract** | planning-contract v1; installed skill provenance unknown. |
-| **Later output-budget reconciliation** | Owner-approved design [0014, revision 1](2026-10-08-0014-bounded-record-queries-and-results.md), 2026-10-08: all metadata participates in the complete query-response byte budget. Oversized responses refuse without dropping required context/provenance; fitting results retain data_signals and their truthful coverage. This is not quality-based refusal and does not change source-evidence interpretation, values, admission, producer rules or native permissions. Existing plans/tickets require separate approved reconciliation. |
+| **Later output-budget reconciliation** | Owner-approved design [0014, revision 1](2026-10-08-0014-bounded-record-queries-and-results.md), 2026-10-08: all metadata participates in any enabled query-response byte budget. Responses exceeding that budget refuse without dropping required context/provenance; fitting results retain data_signals and their truthful coverage. This is not quality-based refusal and does not change source-evidence interpretation, values, admission, producer rules or native permissions. Existing plans/tickets require separate approved reconciliation. |
 
 ## 1. Purpose and boundaries
 
@@ -19,7 +19,7 @@ The owner selected advisory supplied evidence over core-generated probes or enfo
 
 Non-goals: new source queries/probes; automatic `MAX(event_time)` calculations; upstream pipeline changes; background scanning; external report fetching; continuous feeds or a new store; executable checks or scripts supplied through reports; query refusal based on these signals; quality/confidence scores; inference of business rules from statistics; automatic approval; raw data/result dumps; permission/tool expansion; producer changes to existing schema observations or Context expiry; implementation, ticket changes or publication.
 
-This is **separate from specification 0011**. That source assesses trust/lifecycle metadata in already-consumed Context pages through `context_signals`. This source adds a distinct, bounded source-quality view and its expressly identified table-metadata reads. It does not modify 0011's tasks, warning codes, consumed set, AC1–9, or advisory contract.
+This is **separate from specification 0011**. That source assesses trust/lifecycle metadata in already-consumed Context pages through `context_signals`. This source adds a distinct source-quality view with an optional work limit and its expressly identified table-metadata reads. It does not modify 0011's tasks, warning codes, consumed set, AC1–9, or advisory contract.
 
 ## 2. Evidence ownership and authoring
 
@@ -31,7 +31,7 @@ Use existing typed Context page edits and exact-revision human admission. Valida
 
 Citations point to actual supplied source evidence through the page's existing `sources` mechanism. A referenced URL/file is an identity/citation, not permission to fetch it. Report acquisition, document access and any retention/export of internal evidence need their own applicable approvals. The Agent cannot author a successful report merely because a query returned plausible rows.
 
-The execution plan defines the exact versioned metadata schema and finite metadata/result bounds within this contract. It must reject unsupported versions, malformed supported content, contradictory identities, executable content presented as a check, and attempts to overwrite system-owned observations. It does not add report types or acquisition capabilities under the guise of serialization.
+The execution plan defines the exact versioned metadata schema and mandatory metadata-format bounds and optional result-work ceilings within this contract. It must reject unsupported versions, malformed supported content, contradictory identities, executable content presented as a check, and attempts to overwrite system-owned observations. It does not add report types or acquisition capabilities under the guise of serialization.
 
 ## 3. Report and watermark contract
 

@@ -70,7 +70,7 @@ Behavioral acceptance lives in PRD-0007.
   compatibility contracts and fall under the same consumer-evidence rules as
   any public API (PRD-0006).
 - Plan 05 is unaffected: the server consumes the retained Snapshot façade and
-  bounded traversal owner; it introduces no new traversal or storage path.
+  shared traversal owner with opt-in ceilings; it introduces no new traversal or storage path.
 - S3 Locations inherit the existing credential and redaction rules; the server
   adds no new secret handling.
 - Adding write tools later is additive and does not break v1 consumers.

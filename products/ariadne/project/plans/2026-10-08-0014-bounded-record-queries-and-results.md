@@ -20,8 +20,8 @@ Reuse Python >=3.12, DuckDB, SQLGlot, stdlib serialization/timezone support, PyY
 
 ### Blocking technical evidence within the first consuming slice
 
-- **S1:** demonstrate output guards before Python transfer, bounded cursor collection, exact core/actual SDK result-envelope accounting, and a bounded collision-safe staging receipt **before any definition write**. Inspect the resolved supported MCP SDK; do not assume a dict's JSON size equals its tool-result envelope or reserialize differently after preflight. Failure to establish these properties blocks S2, not merely a test assertion.
-- **S1:** prove the existing owned-connection deadline/source-setup mechanism covers request-time construction and can stop the operation. No timeout engine replacement or success-after-expiry fallback.
+- **S1:** with the output budget enabled, demonstrate output guards before Python transfer, bounded cursor collection, exact core/actual SDK result-envelope accounting, and a bounded collision-safe staging receipt **before any definition write**. Inspect the resolved supported MCP SDK; do not assume a dict's JSON size equals its tool-result envelope or reserialize differently after preflight. Failure to establish these properties blocks S2, not merely a test assertion.
+- **S1:** with the deadline enabled, prove the existing owned-connection deadline/source-setup mechanism covers request-time construction and can stop the operation. No timeout engine replacement or success-after-expiry fallback.
 - **S2:** establish available timezone data/backend support for strict Berlin parsing, including both DST rejection examples in specification §7 V1. Use stdlib `zoneinfo` where appropriate; no new dependency, lexical-time ordering or guessed offset. If the prescribed behavior cannot be delivered, stop for source/design reconciliation rather than weakening it.
 - **S3:** resolve a candidate-bound native test environment with the declared `tau_agent`/`tau_mcp`, MCP and pytest dependencies, plus an actual provider/client environment for genuine answer evidence. The earlier `uv run --with-editable` recipe has a reported native `tool.uv.sources` path-map problem; do not repeat it blindly or alter manifests. Missing tooling/evidence remains blocked/unverified.
 
@@ -33,7 +33,7 @@ Behavior and ceilings remain owned by specification §§3–6. This section fixe
 
 ### Operator configuration
 
-Use an optional **`query:`** section in the host project's `ariadne.yaml`, with these closed keys mapped to specification §4:
+Use an optional **`query:`** section in the host project's `ariadne.yaml`, with independent admin activation for output, deadline and top-N, and the following existing numeric keys mapped to specification §4:
 
 | Key | Bound |
 | :--- | :--- |
@@ -43,16 +43,16 @@ Use an optional **`query:`** section in the host project's `ariadne.yaml`, with 
 | `mcp_response_bytes` | Complete MCP tool-result envelope |
 | `execution_seconds` | Shared execution deadline |
 
-Defaults and tightening-only validation come from the specification, not request fields. Validate integer byte/row limits and finite positive seconds, reject booleans/unknown keys/attempted increases, and reject budgets unable to represent the selected transport's compact refusal before using them.
+Enabled-group defaults and tightening-only value validation come from the specification, not request fields. Validate integer byte/row limits and finite positive seconds, reject booleans/unknown keys/attempted increases, and reject budgets unable to represent the selected transport's compact refusal before using them.
 
-Managed factories read the **logical host project** configuration, never the pinned candidate/snapshot's limit section. CLI legacy use reads the fixed host CWD configuration; MCP reads its one launch-selected project. An explicit legacy `--sources` remains source identity, not a second implicit limit root. Direct Python construction may receive validated limits through a keyword-only host argument, otherwise uses built-ins. No tool/request schema accepts host budgets, a project root or a codec.
+Managed factories read the **logical host project** configuration, never the pinned candidate/snapshot's limit section. CLI legacy use reads the fixed host CWD configuration; MCP reads its one launch-selected project. An explicit legacy `--sources` remains source identity, not a second implicit limit root. Direct Python construction may receive validated limits through a keyword-only host argument, otherwise uses no work budgets. No tool/request schema accepts host budgets, a project root or a codec.
 
 ### Owners and seams
 
 - **`src/ariadne/query_results.py` (new):** shared query-limit validation, existing-compatible scalar JSON encoding, complete-response accounting and bounded structured refusal. Its job is today's five result operations and adapters, not a generic response framework. Core imports no MCP or workflow module through this helper.
 - **`render.py` / `planner.py`:** compiler-owned output-guard construction over an already completed logical query. Output schema/type information permits variable-sized cell guards before transfer. Preserve logical SQL/provenance separately from the actual guarded execution SQL; no result guard enters aggregate inputs or window lookback.
-- **`DuckDBExecution`:** add bounded query collection alongside the existing trusted profiling/validation operations. It consumes only compiler output, returns bounded selected values plus overflow/existence facts, and owns cursor/connection cleanup. Migrate all four current Query `fetch` callers together; do not apply query budgets to unrelated audit/profile inputs.
-- **`QueryRuntime`:** coordinate limits, one remaining-seconds `DeadlineBudget`, compile/bind/live audits, complete metadata/context, response preflight and ad-hoc staging. Host-only budget/preflight plumbing is private or keyword-only; adapters share it during request-time factory construction. Reused sessions start a fresh operation budget, not a new allowance per statement.
+- **`DuckDBExecution`:** add bounded query collection alongside the existing trusted profiling/validation operations. It consumes only compiler output, returns requested selected values subject to enabled budgets plus overflow/existence facts, and owns cursor/connection cleanup. Migrate all four current Query `fetch` callers together; do not apply query budgets to unrelated audit/profile inputs.
+- **`QueryRuntime`:** coordinate enabled limits, an optional shared `DeadlineBudget`, compile/bind/live audits, complete metadata/context, response preflight and ad-hoc staging. Host-only budget/preflight plumbing is private or keyword-only; adapters share it during request-time factory construction. Reused sessions start a fresh enabled operation budget, not a new allowance per statement.
 - **Adapters:** supply the actual selected representation's preflight before staging. CLI keeps one JSON stdout success or bounded stderr refusal/nonzero exit. MCP preserves `isError` and structured refusal rather than returning a successful prefix. Native wrappers preserve bounded core errors/results without gaining record-query permissions. Optional MCP remains optional.
 - **Proposals:** any receipt-planning extension remains inside the shared ad-hoc staging owner. Establish a safe serialized receipt reservation across valid collision-suffixed paths, or an equally safe preflight-before-write mechanism. An exists-then-stage guess that can choose a longer path after preflight is insufficient; do not redesign Git proposals or promise transactional I/O/exactly-once delivery.
 
@@ -77,7 +77,7 @@ All numbered criteria refer to specification §7, not new behavioral requirement
 | 1–5 | S2 / V1: records, ties, filters, suffix, clock/DST, request and admission boundaries |
 | 6–8 | S1 / V2: post-computation row/cell/type/full-core/MCP limits; S2 adds lookahead control |
 | 9 | S1 / V2/V3: refusal stages nothing, bounded retry and collision preservation |
-| 10 | S1 / V3: shared setup/audit/collection budget and owned cancellation |
+| 10 | S1 / V3: opt-in shared setup/audit/collection budget and owned cancellation |
 | 11 | S1–S3 / existing golden, grain, admission, context/quality and adapter checks |
 | 12 | S2 / V4 schema check; S3 preserves native permission/guidance contracts |
 | 13 | S3 / exact installed CLI/Streamable HTTP and genuine Open WebUI/model evidence |

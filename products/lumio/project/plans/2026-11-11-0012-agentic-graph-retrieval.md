@@ -2,7 +2,7 @@
 
 Status: **owner-approved plan revision 1, ticketized**. Created: 2026-11-12.
 Overview editorial revision: **2**, 2026-11-12; no behavior/task-scope change.
-Execution authorized: **G1 only** (owner, 2026-11-29; see the owner amendment below); G2–G4 and V: no. Tracker publication: **authorized and performed**.
+Execution: A concluded negatively; B awaits the #117 hold release, C follows B, D follows A+C. No G2–G4 or V execution grant.
 
 Owner **“ok. ticketize”**, 2026-11-12 approved plan0012 r1 and its named epic,
 four feature issues, frozen source publication and scoped cross-reference
@@ -28,8 +28,7 @@ Published Versions, scoped Evidence and human admission remain unchanged.
   bodies below own their canonical editable tasks. **No duplicate local task
   bodies remain.** Planning Contract version 1; installed provenance `unknown`.
 - Capture: terminology and accepted architectural rationale are recorded;
-  AC1–AC22 own behavioral acceptance. Pi budget hooks, real model behavior and
-  optional installation are qualification gates, not assumed facts.
+  AC1–AC22 own behavioral acceptance. Only the named real-model journey and optional installation need their own evidence; no host-budget hook is required.
 
 ### Exact approved source readback
 
@@ -52,16 +51,16 @@ alone does not establish prerequisite delivery.
 
 Owner decisions of 2026-11-29, recorded on [#117](https://github.com/legout/ariadne/issues/117):
 
-- **G1 execution is authorized.** G2–G4 and V stay gated as written.
-- **Pi target:** the host capability checkpoint qualifies Pi **1.7.0**, and CI pins `@earendil-works/pi-coding-agent@1.7.0`. Every "Pi 1.5.2" in revision 1 and in the frozen snapshots reads 1.7.0. The checkpoint reads that release's extension and SDK documentation and re-qualifies the existing disclosure guard on it.
-- **Delivery cut:** G1 is delivered through four sequential issues: [#258](https://github.com/legout/ariadne/issues/258) qualifies bounded calls on Pi, with a stop if a required bound cannot be enforced; [#259](https://github.com/legout/ariadne/issues/259) delivers a bounded plan through the local SDK and CLI; [#260](https://github.com/legout/ariadne/issues/260) resumes a scoped plan through the authenticated Workspace tools; [#261](https://github.com/legout/ariadne/issues/261) wires the Pi command and guard. #117 stays the canonical G1 body and acceptance point and closes only when all four are accepted; #118 still waits for #117.
+- A is answered. The #117 hold remains for B pending approval; G2–G4 and V stay gated.
+- Pi 1.7.0 was the negative #258 spike; #265 closed unmerged. CI’s 1.5.0 disclosure fixture is not a client version requirement.
+- G1 stays under #117: A (#258) answered, B (#259) model-free SDK/CLI, C (#260) scoped resume after B, D (#261) reference command after A and C. Close #117 only on acceptance of all four; #118 still waits.
 - **Standalone stdio MCP server:** unchanged. Its v1 surface keeps exactly eight tools. G1's public surface is the SDK, the CLI and the authenticated Workspace tools; `mcp_server.py` is not an owned file of G1.
 
 ## Canonical task ownership
 
 | Task | Canonical body | Slice |
 | --- | --- | --- |
-| G1 | [#117](https://github.com/legout/ariadne/issues/117) | Bounded Core/Workspace/Pi planning, persistent budgets/resume; Pi 1.7.0 capability checkpoint first (amended 2026-11-29) |
+| G1 | [#117](https://github.com/legout/ariadne/issues/117) | Host-independent Core/Workspace planning and resume; product budget opt-in; optional Pi command |
 | G2 | [#118](https://github.com/legout/ariadne/issues/118) | Typed bounded Graph Context with exact supporting page Evidence |
 | G3 | [#119](https://github.com/legout/ariadne/issues/119) | Separate communities, retained unverified reports/bundles, exact readback and Global Search |
 | G4 | [#120](https://github.com/legout/ariadne/issues/120) | Optional semantic Entity-resolution candidate; adoption disabled pending V |
@@ -77,7 +76,7 @@ Issue bodies/states were re-read through `gh` during planning on 2026-11-12.
 
 | Existing issue | Consumed result / preserved boundary |
 | --- | --- |
-| [#103 / R1](https://github.com/legout/ariadne/issues/103), open | Supplies the authorized immutable view, exact version/Entity readback, 16,000-character per-call bound, and operator cache convention. G1's managed route waits for its accepted result. Graph tools and opted-in query embedding remain new follow-up work; do not expand R1. |
+| [#103 / R1](https://github.com/legout/ariadne/issues/103), open | Supplies the authorized immutable view, exact version/Entity readback, per-call text limit of 16,000 characters only when the separate Workspace retrieval budget is enabled, and operator cache convention. G1's managed route waits for its accepted result. Graph tools and opted-in query embedding remain new follow-up work; do not expand R1. |
 | [#112 / C4](https://github.com/legout/ariadne/issues/112), open | Consumer of the same stable identity contract for guides/Examples, not a producer of a new planner prerequisite. Preserve its pinned/integrated behavior. Reconcile against its accepted API if it lands during G1–G4; do not block independent local SDK work on the whole analytics migration. |
 | [#107 / R5](https://github.com/legout/ariadne/issues/107), open | Owns Zero-Index/BM25 evaluation and its existing live journey. G4 semantic adoption consumes that evidence; it does not add embeddings to R5 or repeat R5's upload/auth/S3 journey. Missing baseline evidence blocks adoption, not preparation of the local vector candidate. |
 | [#85](https://github.com/legout/ariadne/issues/85), [#108](https://github.com/legout/ariadne/issues/108), open | Keep approved scope/order and remaining live qualification. New epic links them as foundations, not replacement completion claims. |
@@ -101,14 +100,13 @@ readback, not schema/API/UI layers waiting for later wiring.
 
 | Task | Prerequisites | Produces |
 | --- | --- | --- |
-| [G1](https://github.com/legout/ariadne/issues/117) | Approved plan + execution grant; #103 accepted before managed wiring; host capability checkpoint below | Explicit/host-interpreted basic/local/path plans, request-wide budget, resumable identity, truthful unavailable global mode |
-| [G2](https://github.com/legout/ariadne/issues/118) | G1's accepted plan/authorization/budget contract | Bounded Graph Context with Evidence references and matching renderings |
+| [G1](https://github.com/legout/ariadne/issues/117) | Approved plan + execution grant; #103 accepted before managed wiring; release of the B hold | Explicit/host-interpreted basic/local/path plans, optional request-wide service budget, resumable identity, truthful unavailable global mode |
+| [G2](https://github.com/legout/ariadne/issues/118) | G1's accepted plan/authorization/optional service-budget contract | Bounded Graph Context with Evidence references and matching renderings |
 | [G3](https://github.com/legout/ariadne/issues/119) | G2; compatible optional community dependency | Separate scoped hierarchies, exact retained report sets/bundles/readback, operator preparation, global thematic retrieval |
-| [G4](https://github.com/legout/ariadne/issues/120) | G3 for assembled sequencing; G1 budget/identity | Optional Entity-vector/query-encoding candidate and fixed evaluation inputs; semantic adoption remains disabled pending V |
+| [G4](https://github.com/legout/ariadne/issues/120) | G3 for assembled sequencing; G1 request identity and optional product accounting | Optional Entity-vector/query-encoding candidate and fixed evaluation inputs; semantic adoption remains disabled pending V |
 | [V (epic)](https://github.com/legout/ariadne/issues/116) | G1–G3 boundaries accepted; G4 candidate accepted for verification, not yet adopted; R5 baseline plus named host/model/fixture authority; required CI | One assembled installed journey, semantic adoption decision, and evidence-backed handback |
 
-A local-only checkpoint is not the delivered managed feature. If #103 or the Pi
-capability is unavailable, complete only explicitly authorized independent work
+A local-only checkpoint is not the delivered managed feature. If #103 is unavailable for C or the reference command cannot be demonstrated for D, complete only explicitly authorized independent work
 and report the blocked part; never mark G1 or the whole objective complete.
 If G4's evaluation does not justify adoption, hand back the comparison with
 semantic mode disabled/unqualified; do not change the source's adoption gate.
@@ -120,11 +118,11 @@ spec0012's behavior. Keep records additive and export through `lumio_wiki`.
 
 | Interface | Inputs → outputs |
 | --- | --- |
-| `start_query` / `query-step` | exact namespace/publication + authorized view + explicit mode or validated understanding + request key → plan/request ID, effective budgets, next permitted step/outcome |
-| `graph_context` | that plan + stable seed IDs + existing bounds → Graph Context, exact member Evidence/Citations, accounted omissions |
-| report preparation / activation | operator-selected exact view/scope + job budget + key → hierarchy/manifest; host-authored report bytes → structurally validated immutable report-set ID |
+| `start_query` / `query-step` | exact namespace/publication + authorized view + explicit mode or validated understanding + request key → plan/request ID, mode and, only when enabled, effective service limits, next permitted step/outcome |
+| `graph_context` | that plan + stable seed IDs + requested scope and any enabled graph limits → Graph Context, exact member Evidence/Citations, accounted omissions |
+| report preparation / activation | operator-selected exact view/scope + explicit job authorization and any enabled product preparation budget + key → hierarchy/manifest; host-authored report bytes → structurally validated immutable report-set ID |
 | `read_report` | exact set/report/section IDs + bounds → stored generated-unverified bytes/digest, bundle references, omissions |
-| `global_context` | pinned plan/report set + question → ranked sections, deduplicated coverage, member Evidence and remaining allowance; host supplies synthesis |
+| `global_context` | pinned plan/report set + question → ranked sections, deduplicated coverage, member Evidence and, only if budgeted, remaining service allowance; host supplies synthesis |
 | `entity_candidates` | authorized question text/query vector + compatible model identity + thresholds → exact/lexical/semantic candidates, seeded ID or ambiguity/unavailable outcome |
 | `validate_query_citations` | plan + answer's report/member citation references → structural validity/errors, never a semantic truth verdict |
 
@@ -141,7 +139,7 @@ The canonical issues own VG1–VG4; the epic owns V and its final verification
 body. All checks are **planned, not executed**. Reuse unchanged proof; add a
 focused check only for an uncovered reachable scenario. Focused Python checks
 are serial; full product pytest uses exactly `-n 4`, never `-n auto`.
-Required repository CI, installed wheels, Pi guard and disclosure guard remain
+Required repository CI, installed wheels, reference-command evidence and explicit on/off disclosure checks remain
 binding at their named delivery gates. No independent review, runtime/model
 qualification, install or product test is claimed by ticketization.
 
@@ -174,16 +172,15 @@ specific scenario; it cannot redefine the expected result.
 | AC16 | G1–G4 | V existing isolated-wheel gates plus communities extra |
 | AC17 | G4 | VG4 query/model mechanics; V real-encoder comparison |
 | AC18 | G1–G4 | Applicable native CI and V no-feature/basic route |
-| AC19 | G1; G3/G4 debit it | VG1 service/Pi enforcement; V real host accounting |
+| AC19 | G1; G3/G4 debit product work only when enabled | VG1 off/on service resume; V reference-client observations |
 | AC20 | G3 | V partial-coverage “most common” refusal/narrowing |
 | AC21 | G3 | Extended existing Workspace backup/restore node |
 | AC22 | G1–G4 | V actual Pi + installed standalone CLI |
 
 ## Next execution gate
 
-Ticket publication is complete; implementation is **not authorized**, except G1 (owner amendment 2026-11-29).
-Specific prerequisites remain: #103's accepted managed view, qualified Pi 1.7.0
-budget hooks, compatible optional NetworkX installation, #107 baseline evaluation
+Ticket publication is complete; implementation is **not authorized**, except the G1 grant subject to the #117 hold.
+Specific prerequisites remain: #103's accepted managed view,  compatible optional NetworkX installation, #107 baseline evaluation
 before adoption, and authority for the final named host/model/fixture journey.
 Do not silently switch runtimes, weaken Evidence Bundles or narrow the approved
 four-feature goal when a gate fails. Report the blocked capability and needed

@@ -61,7 +61,7 @@ Resolved Extracted References are deterministic derived state and do not require
 individual Maintainer approval. Broken, escaping, ambiguous, duplicate, or
 visibility-ineligible targets are excluded and surfaced as actionable validation
 or health diagnostics. Traversal applies authorization before endpoint
-resolution and expansion, and uses bounded depth, edge, and result limits.
+resolution and expansion, and honors the requested neighborhood plus any enabled depth, edge and result ceilings.
 
 Adding a missing Markdown link, inferring a typed semantic Relationship from
 prose, or promoting an Extracted Reference into a canonical Relationship remains
@@ -134,6 +134,6 @@ retrieval adapter role.
 The cost is a stricter distinction between topology used to discover Evidence
 and semantic claims safe to present as Relationships. Lean assurance must cover
 deterministic rebuilds, stale-cache rejection, authorization-before-traversal,
-bounded expansion, actionable exceptions, and the shared citation contract at
+requested-scope expansion with budgets off and on, actionable exceptions, and the shared citation contract at
 the smallest stable seams. One journey may cover related path/alias behavior;
 checks are not duplicated per adapter without a distinct failure mode.

@@ -10,7 +10,7 @@ Status: **owner-approved implementation plan, revision 1; ticketized**. Date: 20
 
 ## Goal, sources and authority
 
-Let an authorized contributor request a data source, clarify its meaning, review the actual analytics consequences, and obtain a governed or explicitly exploratory result through Pi. Keep credentials, Git, profiles and admission bookkeeping in the owner-managed environment. Cover CSV/JSON/Parquet, XLSX, supported databases and S3 file/table modes; a document conversion is not spreadsheet query support.
+Let an authorized contributor request a data source, clarify its meaning, review the actual analytics consequences, and obtain a governed or explicitly exploratory result through the reference Pi journey, without requiring Pi for these operations. Keep credentials, Git, profiles and admission bookkeeping in the owner-managed environment. Cover CSV/JSON/Parquet, XLSX, supported databases and S3 file/table modes; a document conversion is not spreadsheet query support.
 
 Behavioral source: [shared spec0034 revision 3](../../../../project/specs/2026-11-04-0034-agent-first-shared-workspaces.md), §§4–6/10 and AC9–12/AC14/AC16–18. The owner selected all those input categories, stored XLSX values without recalculation, explicit refresh, separate source/data grants, and asked planning to proceed after selecting Entra first. Spec §10's exact bounds, project-grant realization and this decomposition are approved by “Approved. lets ticketize” (2026-11-04). No source access, provider call, fixture service, implementation, deployment, target integration or publication is authorized by the plan.
 

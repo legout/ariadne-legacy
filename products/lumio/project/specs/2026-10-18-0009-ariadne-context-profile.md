@@ -515,7 +515,7 @@ Exact Python record names may follow local conventions; their observable fields
 and immutable semantics above are the contract, not parallel definitions in Core.
 
 Reuse `page_search.search_pages` for normalization, scoring, deterministic ties,
-query limits and completeness accounting. Do not introduce another ranking
+request shape and any enabled service limits and completeness accounting. Do not introduce another ranking
 engine or mandatory LanceDB. Derive canonical passage coordinates only for
 kept visible results using native parsed body offsets and the shared fence-aware
 `evidence` section helpers; snippet compaction is not verbatim Evidence. Keep

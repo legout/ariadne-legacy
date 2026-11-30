@@ -43,7 +43,7 @@ The owner subsequently requested GitHub issues **before starting implementation*
 
 Task checklists, exact owned files, independent test oracles, focused commands, immediate reviews and completion criteria now live only in #99/#100. Earlier full plan snapshots are frozen provenance, not parallel editable task bodies. A1 and A2 use one sequential writer; service auth is reviewed before client consumption. The issues carry the one-fix/one-delta limit and preserve existing mandatory CI and valid evidence reuse.
 
-Requirement map: §10 explicit mode/preserved Entra and AC20 credential/session lifecycle → #99; AC21 Pi/disclosure and explicit-mode boundary → #99 + #100; AC15 human/API separation → #99/#100 with actual exact human admission retained by W3/#89. No new review/admission implementation is hidden in A1/A2. W1/#86 depends on #100 for applicable local-token acceptance; W2/#88 still waits for W1 and L1. W6/#98 records local-mode qualification and deferred Entra honestly; its full input milestone is not waived.
+Requirement map: §10 explicit mode/preserved Entra and AC20 credential/session lifecycle → #99; AC21 reference Pi journey, disclosure off/on, and explicit authentication-mode boundary → #99 + #100; AC15 human/API separation → #99/#100 with actual exact human admission retained by W3/#89. No new review/admission implementation is hidden in A1/A2. W1/#86 depends on #100 for applicable local-token acceptance; W2/#88 still waits for W1 and L1. W6/#98 records local-mode qualification and deferred Entra honestly; its full input milestone is not waived.
 
 ## Ownership and order
 
@@ -55,7 +55,7 @@ Requirement map: §10 explicit mode/preserved Entra and AC20 credential/session 
 
 Approved delivery order after the scoped amendment: **(W1 ∥ L1) → W2 → W3 → W4 → D0 → D1 → D2 → D3 → L2 → L3 → W5 → W6**. W1 and L1 may run concurrently in their disjoint owned surfaces; both interfaces must be accepted before W2. Remaining work retains single-writer ordering. W4 makes a full standalone document path available before analytics. Optional enrichment never becomes a prerequisite for that document path. Independent product internals may later be assigned in parallel only after consumed interfaces are accepted and write ownership is disjoint; the service and Pi client are shared write targets, so parallel execution is not assumed.
 
-W6 closes the selected first milestone only after all required input categories and product tasks are covered. Old Lumio J6 and Core A0/A3 independent-host qualifications remain separate obligations for their original route, not requirements to set up every managed contributor machine.
+W6 closes the selected first milestone only after all required input categories and product tasks are covered. Old Lumio J6 and Core A0/A3 independent-host demonstrations remain evidence obligations only for those named journeys, not requirements to set up every managed contributor machine.
 
 ## Implementation shape and approved interfaces
 
