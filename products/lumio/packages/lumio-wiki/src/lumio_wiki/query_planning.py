@@ -138,6 +138,13 @@ class QueryPlanner:
     ``view`` is a trusted host's authorization: it maps each resolved snapshot
     to the reader's visible pages, and every lookup, Entity resolution, graph
     step, ranking, count and visible-set identity runs only over that view.
+    ``view_identity`` names that authorization; every reuse of a key must match it.
+    A pinned ``location`` version must match the request's version on every reuse.
+
+    Optional trusted host hooks: ``admit(version)`` verifies a requested version
+    after the step's reservation and before any load (once per request);
+    ``retrieve(snapshot, question, limit)`` returns ``(rows, backend, fallback)``
+    for basic mode; ``bound(rows)`` returns ``(delivered, omitted)`` per call.
     """
 
     def __init__(
@@ -148,6 +155,14 @@ class QueryPlanner:
         config: Mapping[str, Any] | None = None,
         view: Callable[[KnowledgeBaseSnapshot], Sequence[CompiledPage]] | None = None,
         store: RequestStore | None = None,
+        view_identity: str | None = None,
+        admit: Callable[[str], None] | None = None,
+        retrieve: Callable[
+            [KnowledgeBaseSnapshot, str, int], tuple[list[RetrievalResult], str, str | None]
+        ]
+        | None = None,
+        bound: Callable[[list[RetrievalResult]], tuple[list[RetrievalResult], list[dict[str, Any]]]]
+        | None = None,
     ) -> None:
         if not isinstance(location, PublishedFilesystemLocation):
             raise TypeError("QueryPlanner needs a PublishedFilesystemLocation")
@@ -160,6 +175,8 @@ class QueryPlanner:
         elif state_dir is not None:
             self._store = _FileRequestStore(Path(state_dir))
         self._view = view
+        self._view_identity = view_identity
+        self._admit, self._retrieve, self._bound = admit, retrieve, bound
         section = (config or {}).get("query_plan") or {}
         self._budget_enabled = section.get("work_budget_enabled") is True
 
@@ -184,6 +201,8 @@ class QueryPlanner:
                 "key": key,
                 "input": request,
                 "kb_identity": self._kb_identity(),
+                "view_identity": self._view_identity,
+                "admission": "pending" if self._admit is not None else None,
                 "published_version": version,
                 "visible_set": None,
                 "snapshot_fingerprint": None,
@@ -323,6 +342,7 @@ class QueryPlanner:
             "ambiguous_seeds": [],
             "capabilities": [],
             "fallbacks": [],
+            "omitted": [],
         }
         evidence: list[RetrievalResult] = []
         context: list[str] = []
@@ -342,6 +362,15 @@ class QueryPlanner:
             # One reservation covers loading, seed lookup and the retrieval; each
             # graph call reserves its own.
             self._reserve(state)
+            if state.get("admission") == "pending":
+                if self._admit is None:
+                    raise ValueError(
+                        f"request key conflict: {state['key']!r} awaits verification of its "
+                        "requested Published Version; resume it"
+                    )
+                self._admit(state["published_version"])  # after reservation, before loading
+                state["admission"] = "verified"
+                self._save(state)
             snapshot = self._snapshot(state)
             plan["visible_set"] = state["visible_set"]
             outcome, reason = self._run(state, snapshot, request, plan, evidence, context)
@@ -422,7 +451,8 @@ class QueryPlanner:
             )
         limit = request.get("limit", _DEFAULT_LIMIT)
         plan["limit"] = limit
-        plan["capabilities"].append("zero-index lexical retrieval")
+        if mode != "basic" or self._retrieve is None:
+            plan["capabilities"].append("zero-index lexical retrieval")
         retrieve: dict[str, Any] = {}
         if mode != "basic":
             scope = request.get("scope", GRAPH_SCOPE_DISCOVERY)
@@ -471,15 +501,27 @@ class QueryPlanner:
                 retrieve = {"graph_seed_titles": titles, "graph_max_depth": depth}
             retrieve.update(graph_scope=scope, graph_direction=direction)
         self._check_deadline(state)  # loading or graph work may have crossed it
-        rows = snapshot.retrieve(state["input"]["question"], limit=limit, **retrieve)
+        question = state["input"]["question"]
+        if mode == "basic" and self._retrieve is not None:
+            rows, backend, fallback = self._retrieve(snapshot, question, limit)
+            plan["capabilities"].append(f"{backend} retrieval")
+            if fallback is not None:
+                plan["fallbacks"].append(fallback)
+        else:
+            rows = snapshot.retrieve(question, limit=limit, **retrieve)
         policy = state.get("budget_policy")
+        if policy is not None:
+            # Already supplied: no new charge, no repeated text.
+            rows = [row for row in rows if row.evidence.id not in state["ledger"]["evidence_ids"]]
+        if self._bound is not None:
+            # Per-call limits apply before delivery is recorded; omitted units stay unassessable.
+            rows, omitted = self._bound(rows)
+            plan["omitted"].extend(omitted)
         if policy is None:
             evidence.extend(rows)
         else:
             ledger = state["ledger"]
             for row in rows:
-                if row.evidence.id in ledger["evidence_ids"]:
-                    continue  # already supplied: no new charge, no repeated text
                 if len(ledger["evidence_ids"]) >= policy["evidence_units"]:
                     raise _BudgetExhausted(
                         f"evidence unit limit {policy['evidence_units']} reached; "
@@ -534,11 +576,25 @@ class QueryPlanner:
                 f"request key conflict: {state['key']!r} was started against another "
                 "Knowledge Base root"
             )
+        pinned = self._location.version
+        if pinned is not None and pinned != state["published_version"]:
+            raise ValueError(
+                f"request key conflict: {state['key']!r} is bound to another Published Version"
+            )
+        if state.get("view_identity") != self._view_identity:
+            raise ValueError(
+                f"request key conflict: {state['key']!r} was started under another authorized view"
+            )
 
     def _snapshot(self, state: dict[str, Any]) -> KnowledgeBaseSnapshot:
         snapshot = PublishedFilesystemLocation(
             self._location.path, version=state["published_version"]
         ).resolve()
+        # Readers never build indexes: retrieval stays in memory, never in the version tree.
+        snapshot = msgspec.structs.replace(
+            snapshot,
+            knowledge_base=msgspec.structs.replace(snapshot.knowledge_base, index_dir=None),
+        )
         if self._view is not None:
             # Authorize before any lookup: hidden pages leave the loaded view entirely.
             pages = list(self._view(snapshot))

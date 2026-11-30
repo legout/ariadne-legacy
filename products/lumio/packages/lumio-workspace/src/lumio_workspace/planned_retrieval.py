@@ -55,10 +55,13 @@ def planner(
     view: Callable[[KnowledgeBaseSnapshot], Sequence[CompiledPage]],
     *,
     budget_enabled: bool,
+    **hooks: Any,
 ) -> QueryPlanner:
+    """``hooks``: Core's trusted view_identity, admit, retrieve and bound arguments."""
     return QueryPlanner(
         location,
         store=OperationRequestStore(state, workspace_id, actor),
         view=view,
+        **hooks,
         config={"query_plan": {"work_budget_enabled": budget_enabled}},
     )
