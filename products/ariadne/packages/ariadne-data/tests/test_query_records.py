@@ -306,6 +306,7 @@ def _refusal(exc: QueryResultError) -> dict:
         "invalid_regex_refuses",
         "wrong_types_and_encodings_refuse",
         "excessive_limits_refuse",
+        "top_n_beyond_the_former_ceiling_works_when_off",
         "synthetic_session_without_admission_refuses_graph_queries",
         "missing_managed_admission_still_refuses",
         "helper_named_physical_columns_stay_values",
@@ -1007,17 +1008,44 @@ def test_query_records_contract(case, served, tmp_path):
             assert raised.value.code == code, (code, raised.value)
 
     elif case == "excessive_limits_refuse":
-        rt = make_runtime(served)
+        # ADR-0030 A:query.top_n: the ceilings apply only with the switch on
+        rt = make_runtime(served, top_n_budget_enabled=True)
         with pytest.raises(PlannerError) as raised:
             asyncio.run(rt.query_records({**_RECORDS_REQUEST, "limit": 1001}))
         assert raised.value.code == "limit_invalid"
         # ≤ the effective host row ceiling: a tightened host refuses 3
-        tightened = make_runtime(served, max_rows=2)
+        tightened = make_runtime(served, top_n_budget_enabled=True, max_rows=2)
         with pytest.raises(PlannerError) as raised:
             asyncio.run(tightened.query_records({**_RECORDS_REQUEST, "limit": 3}))
         assert raised.value.code == "limit_invalid"
         fitting = asyncio.run(tightened.query_records({**_RECORDS_REQUEST, "limit": 2}))
         assert len(fitting["rows"]) == 2
+
+    elif case == "top_n_beyond_the_former_ceiling_works_when_off":
+        expected = asyncio.run(make_runtime(served).query_records(_RECORDS_REQUEST))
+        for section in ({}, {"top_n_budget_enabled": False, "max_rows": 2}):
+            rt = make_runtime(served, **section)
+            result = asyncio.run(rt.query_records({**_RECORDS_REQUEST, "limit": 10**6}))
+            assert result["rows"] == expected["rows"] and len(result["rows"]) == 3
+            assert result["result"]["requested_limit"] == 10**6
+            assert result["result"]["has_more_matching"] is False
+        # omitted N keeps its documented default; an explicit smaller N is honoured
+        assert (
+            asyncio.run(make_runtime(served).query_records(_RECORDS_REQUEST))["result"][
+                "requested_limit"
+            ]
+            == 10
+        )
+        # numeric validation of the key stays, the switch must be boolean
+        with pytest.raises(ValueError, match="max_rows"):
+            make_runtime(served, max_rows=1001)
+        with pytest.raises(ValueError, match="top_n_budget_enabled"):
+            make_runtime(served, top_n_budget_enabled="yes")
+        # invalid N still refuses in both modes
+        for bad in (0, True, 1.5):
+            with pytest.raises(PlannerError) as raised:
+                asyncio.run(make_runtime(served).query_records({**_RECORDS_REQUEST, "limit": bad}))
+            assert raised.value.code == "limit_invalid"
 
     elif case == "synthetic_session_without_admission_refuses_graph_queries":
         # The private numeric session can answer records from its synthetic

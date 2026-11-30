@@ -465,6 +465,7 @@ def _stepped_clock(jump_after: int):
     [
         "three_groups_refuse_at_row_ceiling_two",
         "input_rows_never_limited_sum_is_60",
+        "metric_top_n_ceiling_follows_the_switch",
         "seventeen_byte_serialized_cell_refuses",
         "raw_oversized_cells_cross_as_markers_not_values",
         "unicode_serialized_bytes_differ_from_characters",
@@ -734,6 +735,20 @@ def test_query_result_limits(case, served, admitted_project, tmp_path, monkeypat
         # the oversized component stopped accounting: the LATER component was
         # never serialized merely to count the envelope
         assert not any(marker in payload for payload in dumped), dumped
+
+    elif case == "metric_top_n_ceiling_follows_the_switch":
+        # ADR-0030 A:query.top_n: 10,000 applies only with the switch on
+        from ariadne.planner import PlannerError
+
+        request = {"metrics": ["total"], "limit": 10**6}
+        off = asyncio.run(make_runtime(served).query_metrics(request, solo=True))
+        assert off["rows"] == [{"total": 60.0}]
+        on = make_runtime(served, top_n_budget_enabled=True)
+        with pytest.raises(PlannerError) as raised:
+            asyncio.run(on.query_metrics(request, solo=True))
+        assert raised.value.code == "limit_invalid"
+        fitting = asyncio.run(on.query_metrics({**request, "limit": 10_000}, solo=True))
+        assert fitting["rows"] == off["rows"]
 
     elif case == "mcp_envelope_only_overflow_refuses":
         from ariadne.serve import _mcp_result_bytes
