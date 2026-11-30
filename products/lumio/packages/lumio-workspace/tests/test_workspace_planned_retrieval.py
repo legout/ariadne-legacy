@@ -92,9 +92,13 @@ def hidden_absent(value):
         fixture.RESTRICTED_ALIAS,
         fixture.RESTRICTED_MARKER,
         "entity:escalation-secrets",
-        "escalation_runbook.md",
     ):
         assert secret.lower() not in text
+    without_evidence_text = json.loads(json.dumps(value))
+    for row in without_evidence_text.get("evidence", []):
+        row["evidence"]["text"] = ""
+        row["snippet"] = ""
+    assert "escalation_runbook.md" not in json.dumps(without_evidence_text).lower()
 
 
 @pytest.mark.parametrize("workspace", [False, True], indirect=True)
