@@ -356,7 +356,7 @@ def test_managed_s3_selection_binds_effective_target(tmp_path, monkeypatch):
         )
         assert set(source_profile["tables"]) == {"events"}
         assert source_profile["tables"]["events"]["row_count"] == len(fx.ORACLE_B_ROWS)
-        assert source_profile["tables"]["events"]["sample_limit"] == 100
+        assert "sample_limit" not in source_profile["tables"]["events"]
 
         # A second valid identity at the unchanged endpoint retains the exact
         # native approval while validation, admission, and query use B's rows.

@@ -287,6 +287,7 @@ class WorkspaceConfig:
     enrichment_budget_enabled: bool = False
     query_plan_work_budget_enabled: bool = False
     db_wait_budget_enabled: bool = False
+    profile_sample_budget_enabled: bool = False
 
     @property
     def operational_root(self) -> Path:
@@ -319,6 +320,9 @@ class WorkspaceConfig:
                 "LUMIO_WORKSPACE_QUERY_PLAN_WORK_BUDGET_ENABLED"
             ),
             db_wait_budget_enabled=_env_flag("LUMIO_WORKSPACE_DB_WAIT_BUDGET_ENABLED"),
+            profile_sample_budget_enabled=_env_flag(
+                "LUMIO_WORKSPACE_PROFILE_SAMPLE_BUDGET_ENABLED"
+            ),
         )
 
     def __post_init__(self) -> None:

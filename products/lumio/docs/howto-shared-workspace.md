@@ -40,6 +40,8 @@ Operator switch `LUMIO_WORKSPACE_ENRICHMENT_BUDGET_ENABLED` (service environment
 
 Operator switch `LUMIO_WORKSPACE_DB_WAIT_BUDGET_ENABLED` (service and `lumio-workspace` CLI environment only, never a request field; only `true` or `1`, case-insensitive, enables it): off (default) sets no product cutoff for the private SQLite lock wait, so a contending operation waits for the lock (SQLite takes a finite wait, so the off value is its largest accepted wait, about 24 days, not a checked sentinel); on reports contention after the former 5 seconds. One native writer per operation, project serialization and serialized activation hold in both modes.
 
+Operator switch `LUMIO_WORKSPACE_PROFILE_SAMPLE_BUDGET_ENABLED` (service environment only, never a request field; only `true` or `1`, case-insensitive, enables it): off (default) profiles an approved data source without a Workspace-requested sample, so Core's own full profile applies; on requests a 100-row sample per table from Core, which still applies its own independent profiling policy. Approval, grant and revision checks apply in both modes.
+
 The optional BM25 retrieval cache is owner/server configuration, never caller-selected. Set `LUMIO_WORKSPACE_RETRIEVAL_BACKEND=bm25` and run the operator-only command before serving:
 
 ```sh
