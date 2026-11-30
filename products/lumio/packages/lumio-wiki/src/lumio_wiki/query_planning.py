@@ -8,8 +8,9 @@ reports ``capability_unavailable`` instead of answering from local pages.
 Request work budget (ADR-0030): off unless trusted construction config sets
 ``query_plan.work_budget_enabled``. Off persists only request facts (pin,
 visible set, input/key, progress, outcome): no ledger, clock or quantity/time
-refusal. On reserves each knowledge operation in a persisted ledger before the
-work starts, debits failures, and keeps the original deadline across resume.
+refusal. On starts the clock at admission, reserves each knowledge operation in
+a persisted ledger before the work starts (loading included), debits failures,
+and keeps the original policy, counters and deadline across resume.
 """
 
 from __future__ import annotations
@@ -17,10 +18,14 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import tempfile
 import time
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
+
+import msgspec
 
 from lumio_wiki.knowledge_base import (
     DEFAULT_GRAPH_MAX_DEPTH,
@@ -28,6 +33,7 @@ from lumio_wiki.knowledge_base import (
     GRAPH_DIRECTIONS,
     GRAPH_SCOPE_DISCOVERY,
     GRAPH_SCOPE_VALUES,
+    KnowledgeBaseError,
 )
 from lumio_wiki.location import KnowledgeBaseSnapshot, PublishedFilesystemLocation
 from lumio_wiki.records import QueryPlanResult, RetrievalResult
@@ -49,6 +55,10 @@ _GRAPH_FIELDS = ("seeds", "scope", "direction", "depth")
 _FIELDS = frozenset({"question", "mode", "limit", *_GRAPH_FIELDS})
 
 
+def _positive_int(value: Any, minimum: int) -> bool:
+    return type(value) is int and value >= minimum
+
+
 def _validate(understanding: Any) -> dict[str, Any]:
     """Return the validated structured input or raise ``ValueError``."""
     if not isinstance(understanding, Mapping):
@@ -62,8 +72,7 @@ def _validate(understanding: Any) -> dict[str, Any]:
     mode = understanding.get("mode")
     if mode not in QUERY_MODES:
         raise ValueError(f"mode must be one of {', '.join(QUERY_MODES)}")
-    limit = understanding.get("limit")
-    if limit is not None and (type(limit) is not int or limit < 1):
+    if "limit" in understanding and not _positive_int(understanding["limit"], 1):
         raise ValueError("limit must be a positive integer")
     if mode in ("basic", "global"):
         present = [name for name in _GRAPH_FIELDS if name in understanding]
@@ -79,12 +88,12 @@ def _validate(understanding: Any) -> dict[str, Any]:
         raise ValueError(f"{mode} mode needs seeds as a non-empty list of names")
     if mode == "path" and len(seeds) != 2:
         raise ValueError("path mode needs exactly two seeds (source, target)")
-    if understanding.get("scope", GRAPH_SCOPE_DISCOVERY) not in GRAPH_SCOPE_VALUES:
-        raise ValueError(f"scope must be one of {', '.join(sorted(GRAPH_SCOPE_VALUES))}")
-    if understanding.get("direction", GRAPH_DIRECTION_OUTGOING) not in GRAPH_DIRECTIONS:
-        raise ValueError(f"direction must be one of {', '.join(sorted(GRAPH_DIRECTIONS))}")
-    depth = understanding.get("depth")
-    if depth is not None and (type(depth) is not int or depth < 0):
+    for name, allowed in (("scope", GRAPH_SCOPE_VALUES), ("direction", GRAPH_DIRECTIONS)):
+        if name in understanding and (
+            not isinstance(understanding[name], str) or understanding[name] not in allowed
+        ):
+            raise ValueError(f"{name} must be one of {', '.join(sorted(allowed))}")
+    if "depth" in understanding and not _positive_int(understanding["depth"], 0):
         raise ValueError("depth must be a non-negative integer")
     return dict(understanding)
 
@@ -99,8 +108,22 @@ class _BudgetExhausted(Exception):
     pass
 
 
+_LIMITS = {
+    "knowledge_operations": MAX_KNOWLEDGE_OPERATIONS,
+    "refinements": MAX_REFINEMENTS,
+    "evidence_units": MAX_EVIDENCE_UNITS,
+    "evidence_characters": MAX_EVIDENCE_CHARACTERS,
+    "deadline_seconds": DEADLINE_SECONDS,
+}
+
+
 class QueryPlanner:
-    """Run explicit plan steps against one pinned local Published Version."""
+    """Run explicit plan steps against one pinned local Published Version.
+
+    Each request key is serialized by an OS-level lock in ``state_dir``. The
+    budget policy in force when a request is admitted is persisted with it and
+    pinned for every later resume or refinement, whatever this planner's config.
+    """
 
     def __init__(
         self,
@@ -123,58 +146,80 @@ class QueryPlanner:
     def start(self, key: str, understanding: Mapping[str, Any]) -> QueryPlanResult:
         """Start request ``key``; repeating the same input resumes it."""
         request = _validate(understanding)
-        state = self._load(key)
-        if state is not None:
-            return self.resume(key, request)
-        snapshot = self._location.resolve()
-        state = {
-            "key": key,
-            "input": request,
-            "published_version": snapshot.published_version,
-            "visible_set": _visible_set(snapshot),
-            "progress": [],
-            "outcome": None,
-            "reason": None,
-        }
-        if self._budget_enabled:
-            self._ensure_ledger(state)
-        self._save(state)
-        return self._step(state, snapshot, request, refinement=False)
+        with self._lock(key):
+            state = self._load(key)
+            if state is not None:
+                return self._resume(state, request)
+            version = self._location.version or self._location.read_pointer()
+            if version is None:
+                raise KnowledgeBaseError(
+                    f"no published version pointer at {self._location.path}: nothing has "
+                    "been admitted at this destination yet"
+                )
+            state = {
+                "key": key,
+                "input": request,
+                "kb_identity": self._kb_identity(),
+                "published_version": version,
+                "visible_set": None,
+                "snapshot_fingerprint": None,
+                "progress": [],
+                "outcome": None,
+                "reason": None,
+            }
+            if self._budget_enabled:
+                # The request clock starts at admission (spec 0012 §5.3).
+                state["budget_policy"] = dict(_LIMITS)
+                state["ledger"] = {
+                    "knowledge_operations": 0,
+                    "refinements": 0,
+                    "evidence_ids": [],
+                    "evidence_characters": 0,
+                }
+                state["deadline"] = time.time() + DEADLINE_SECONDS
+            self._save(state)
+            return self._step(state, request, refinement=False)
 
     def resume(self, key: str, understanding: Mapping[str, Any]) -> QueryPlanResult:
-        """Re-run request ``key`` on its pinned version; changed input conflicts."""
+        """Replay a completed request or retry its unfinished step; changed input conflicts."""
         request = _validate(understanding)
-        state = self._require(key)
-        if request != state["input"]:
-            raise ValueError(f"request key conflict: {key!r} was started with different input")
-        return self._step(state, self._pinned(state), request, refinement=False)
+        with self._lock(key):
+            return self._resume(self._require(key), request)
 
     def refine(self, key: str, understanding: Mapping[str, Any]) -> QueryPlanResult:
         """Run a follow-up step that keeps the original question and version."""
         request = _validate(understanding)
-        state = self._require(key)
-        if request["question"] != state["input"]["question"]:
-            raise ValueError("request key conflict: a refinement must keep the original question")
-        return self._step(state, self._pinned(state), request, refinement=True)
+        with self._lock(key):
+            state = self._require(key)
+            self._check_identity(state)
+            if request["question"] != state["input"]["question"]:
+                raise ValueError(
+                    "request key conflict: a refinement must keep the original question"
+                )
+            return self._step(state, request, refinement=True)
 
     def read(self, key: str) -> dict[str, Any]:
         """Return the persisted request facts for ``key``."""
         return self._require(key)
+
+    def _resume(self, state: dict[str, Any], request: dict[str, Any]) -> QueryPlanResult:
+        self._check_identity(state)
+        if request != state["input"]:
+            raise ValueError(
+                f"request key conflict: {state['key']!r} was started with different input"
+            )
+        if state["outcome"] is not None:
+            # Completed outcomes are replayed as recorded, never re-executed (§9).
+            return msgspec.convert(state["result"], QueryPlanResult)
+        return self._step(state, request, refinement=False)
 
     # ------------------------------------------------------------------
     # Plan execution.
     # ------------------------------------------------------------------
 
     def _step(
-        self,
-        state: dict[str, Any],
-        snapshot: KnowledgeBaseSnapshot,
-        request: dict[str, Any],
-        *,
-        refinement: bool,
+        self, state: dict[str, Any], request: dict[str, Any], *, refinement: bool
     ) -> QueryPlanResult:
-        if _visible_set(snapshot) != state["visible_set"]:
-            raise ValueError("pinned Published Version no longer matches the request's visible set")
         mode = request["mode"]
         plan: dict[str, Any] = {
             "key": state["key"],
@@ -190,12 +235,22 @@ class QueryPlanner:
         }
         evidence: list[RetrievalResult] = []
         context: list[str] = []
+        policy = state.get("budget_policy")
         try:
-            if refinement and self._budget_enabled:
-                if state["ledger"]["refinements"] >= MAX_REFINEMENTS:
-                    raise _BudgetExhausted(f"refinement limit {MAX_REFINEMENTS} reached")
-                state["ledger"]["refinements"] += 1
-                self._save(state)
+            if policy is not None:
+                ledger = state["ledger"]
+                if refinement:
+                    if ledger["refinements"] >= policy["refinements"]:
+                        raise _BudgetExhausted(f"refinement limit {policy['refinements']} reached")
+                    ledger["refinements"] += 1
+                if mode != "global" and len(ledger["evidence_ids"]) >= policy["evidence_units"]:
+                    raise _BudgetExhausted(
+                        f"evidence unit limit {policy['evidence_units']} reached"
+                    )
+            # One reservation covers loading, seed lookup and the retrieval.
+            self._reserve(state)
+            snapshot = self._snapshot(state)
+            plan["visible_set"] = state["visible_set"]
             outcome, reason = self._run(state, snapshot, request, plan, evidence, context)
         except _BudgetExhausted as exc:
             outcome, reason = "budget_exhausted", str(exc)
@@ -216,22 +271,25 @@ class QueryPlanner:
             }
         )
         state["outcome"], state["reason"] = outcome, reason
-        if self._budget_enabled:
+        if policy is not None:
             ledger = state["ledger"]
             plan["budget"] = {
                 "consumed": dict(ledger),
                 "remaining": {
-                    "knowledge_operations": MAX_KNOWLEDGE_OPERATIONS
+                    "knowledge_operations": policy["knowledge_operations"]
                     - ledger["knowledge_operations"],
-                    "refinements": MAX_REFINEMENTS - ledger["refinements"],
-                    "evidence_units": MAX_EVIDENCE_UNITS - len(ledger["evidence_ids"]),
-                    "evidence_characters": MAX_EVIDENCE_CHARACTERS - ledger["evidence_characters"],
+                    "refinements": policy["refinements"] - ledger["refinements"],
+                    "evidence_units": policy["evidence_units"] - len(ledger["evidence_ids"]),
+                    "evidence_characters": policy["evidence_characters"]
+                    - ledger["evidence_characters"],
                 },
                 "deadline": state["deadline"],
             }
-        self._save(state)
         plan.update(outcome=outcome, reason=reason, progress=len(state["progress"]))
-        return QueryPlanResult(plan=plan, evidence=evidence, outcome=outcome, reason=reason)
+        result = QueryPlanResult(plan=plan, evidence=evidence, outcome=outcome, reason=reason)
+        state["result"] = msgspec.to_builtins(result)
+        self._save(state)
+        return result
 
     def _run(
         self,
@@ -252,12 +310,6 @@ class QueryPlanner:
         limit = request.get("limit", _DEFAULT_LIMIT)
         plan["limit"] = limit
         plan["capabilities"].append("zero-index lexical retrieval")
-        fetch = limit
-        if self._budget_enabled:
-            # Never fetch beyond the remaining Evidence allowance.
-            fetch = min(limit, MAX_EVIDENCE_UNITS - len(state["ledger"]["evidence_ids"]))
-            if fetch < 1:
-                raise _BudgetExhausted(f"evidence unit limit {MAX_EVIDENCE_UNITS} reached")
         retrieve: dict[str, Any] = {}
         if mode != "basic":
             scope = request.get("scope", GRAPH_SCOPE_DISCOVERY)
@@ -268,23 +320,25 @@ class QueryPlanner:
             plan.update(seeds=request["seeds"], scope=scope, direction=direction, depth=depth)
             titles = []
             for seed in request["seeds"]:
-                pages, kind = snapshot.lookup_by_title(seed), "title"
-                if not pages:
-                    pages, kind = snapshot.lookup_by_alias(seed), "alias"
-                if len(pages) != 1:
+                # Exact Entity ID, redirect, title, then alias; legacy pages never resolve.
+                resolution = snapshot.knowledge_base.resolve_entity(seed)
+                if resolution.entity is None:
                     plan["ambiguous_seeds"].append(
-                        {"seed": seed, "candidates": sorted(page.id for page in pages)}
+                        {"seed": seed, "candidates": sorted(e.id for e in resolution.candidates)}
                     )
                     continue
-                plan["entity_matches"].append({"seed": seed, "id": pages[0].id, "match": kind})
-                plan["resolved_entity_ids"].append(pages[0].id)
-                titles.append(pages[0].title)
+                entity = resolution.entity
+                plan["entity_matches"].append(
+                    {"seed": seed, "id": entity.id, "match": resolution.matched_by}
+                )
+                plan["resolved_entity_ids"].append(entity.id)
+                titles.append(entity.title)
             if plan["ambiguous_seeds"]:
                 return "needs_clarification", "seed does not resolve to exactly one Entity: " + (
                     ", ".join(item["seed"] for item in plan["ambiguous_seeds"])
                 )
+            self._reserve(state)  # the graph step
             if mode == "path":
-                self._reserve(state)
                 path = snapshot.shortest_path(
                     titles[0], titles[1], direction=direction, scope=scope, max_depth=depth
                 )
@@ -294,32 +348,36 @@ class QueryPlanner:
                 context.extend(path)
                 retrieve = {"graph_seed_titles": path, "graph_max_depth": 0}
             else:
+                for title in titles:
+                    reached = snapshot.related_pages(
+                        title, direction=direction, scope=scope, max_depth=depth
+                    )
+                    context.extend(t for t in reached if t not in context)
+                plan["graph_context"] = list(context)
                 retrieve = {"graph_seed_titles": titles, "graph_max_depth": depth}
             retrieve.update(graph_scope=scope, graph_direction=direction)
-        self._reserve(state)
-        rows = snapshot.retrieve(state["input"]["question"], limit=fetch, **retrieve)
-        if self._budget_enabled:
+        rows = snapshot.retrieve(state["input"]["question"], limit=limit, **retrieve)
+        policy = state.get("budget_policy")
+        if policy is None:
+            evidence.extend(rows)
+        else:
             ledger = state["ledger"]
             for row in rows:
                 if row.evidence.id in ledger["evidence_ids"]:
-                    evidence.append(row)
-                    continue
-                size = len(row.evidence.text)
-                if ledger["evidence_characters"] + size > MAX_EVIDENCE_CHARACTERS:
-                    self._save(state)
+                    continue  # already supplied: no new charge, no repeated text
+                if len(ledger["evidence_ids"]) >= policy["evidence_units"]:
                     raise _BudgetExhausted(
-                        f"evidence character limit {MAX_EVIDENCE_CHARACTERS} reached"
+                        f"evidence unit limit {policy['evidence_units']} reached; "
+                        f"{len(evidence)} units supplied, more may match"
+                    )
+                size = len(row.evidence.text)
+                if ledger["evidence_characters"] + size > policy["evidence_characters"]:
+                    raise _BudgetExhausted(
+                        f"evidence character limit {policy['evidence_characters']} reached"
                     )
                 ledger["evidence_characters"] += size
                 ledger["evidence_ids"].append(row.evidence.id)
                 evidence.append(row)
-            if fetch < limit and len(rows) == fetch:
-                raise _BudgetExhausted(
-                    f"evidence unit limit {MAX_EVIDENCE_UNITS} reached; "
-                    f"{len(evidence)} units supplied, more may match"
-                )
-        else:
-            evidence.extend(rows)
         if not evidence:
             return "unsupported", "no Evidence within the searched scope"
         # Core supplies Evidence; whether it supports an answer is the host's call.
@@ -329,43 +387,68 @@ class QueryPlanner:
     # Ledger (request budget on only).
     # ------------------------------------------------------------------
 
-    def _ensure_ledger(self, state: dict[str, Any]) -> None:
-        if "ledger" not in state:
-            state["ledger"] = {
-                "knowledge_operations": 0,
-                "refinements": 0,
-                "evidence_ids": [],
-                "evidence_characters": 0,
-            }
-            state["deadline"] = time.time() + DEADLINE_SECONDS
-
     def _reserve(self, state: dict[str, Any]) -> None:
         """Reserve one knowledge operation before its work starts (budget on)."""
-        if not self._budget_enabled:
+        policy = state.get("budget_policy")
+        if policy is None:
             return
         ledger = state["ledger"]
         if time.time() >= state["deadline"]:
-            raise _BudgetExhausted(f"deadline of {DEADLINE_SECONDS} seconds reached")
-        if ledger["knowledge_operations"] >= MAX_KNOWLEDGE_OPERATIONS:
-            raise _BudgetExhausted(f"knowledge operation limit {MAX_KNOWLEDGE_OPERATIONS} reached")
+            raise _BudgetExhausted(f"deadline of {policy['deadline_seconds']} seconds reached")
+        if ledger["knowledge_operations"] >= policy["knowledge_operations"]:
+            raise _BudgetExhausted(
+                f"knowledge operation limit {policy['knowledge_operations']} reached"
+            )
         ledger["knowledge_operations"] += 1
         self._save(state)
 
     # ------------------------------------------------------------------
-    # Request-state persistence.
+    # Request identity and persistence.
     # ------------------------------------------------------------------
 
-    def _pinned(self, state: dict[str, Any]) -> KnowledgeBaseSnapshot:
-        if self._budget_enabled:
-            self._ensure_ledger(state)
-        return PublishedFilesystemLocation(
+    def _kb_identity(self) -> str:
+        return str(self._location.path.resolve())
+
+    def _check_identity(self, state: dict[str, Any]) -> None:
+        if state["kb_identity"] != self._kb_identity():
+            raise ValueError(
+                f"request key conflict: {state['key']!r} was started against another "
+                "Knowledge Base root"
+            )
+
+    def _snapshot(self, state: dict[str, Any]) -> KnowledgeBaseSnapshot:
+        snapshot = PublishedFilesystemLocation(
             self._location.path, version=state["published_version"]
         ).resolve()
+        fingerprint, visible = snapshot.fingerprint.digest, _visible_set(snapshot)
+        if state["snapshot_fingerprint"] is None:
+            state["snapshot_fingerprint"], state["visible_set"] = fingerprint, visible
+            self._save(state)
+        elif (fingerprint, visible) != (state["snapshot_fingerprint"], state["visible_set"]):
+            raise ValueError(
+                "request key conflict: the pinned Published Version content no longer "
+                "matches the request's snapshot"
+            )
+        return snapshot
 
     def _path(self, key: str) -> Path:
         if not isinstance(key, str) or not key:
             raise ValueError("request key must be a non-empty string")
         return self._state_dir / f"{hashlib.sha256(key.encode('utf-8')).hexdigest()}.json"
+
+    @contextmanager
+    def _lock(self, key: str) -> Iterator[None]:
+        """Serialize every read-modify-write of one key across processes."""
+        import fcntl  # POSIX only; imported here so the package still imports elsewhere
+
+        path = self._path(key).with_suffix(".lock")
+        path.parent.mkdir(parents=True, exist_ok=True)
+        descriptor = os.open(path, os.O_CREAT | os.O_RDWR, 0o600)
+        try:
+            fcntl.flock(descriptor, fcntl.LOCK_EX)
+            yield
+        finally:
+            os.close(descriptor)  # closing releases the flock
 
     def _load(self, key: str) -> dict[str, Any] | None:
         try:
@@ -382,6 +465,11 @@ class QueryPlanner:
     def _save(self, state: dict[str, Any]) -> None:
         path = self._path(state["key"])
         path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = path.with_suffix(".tmp")
-        tmp.write_text(json.dumps(state, sort_keys=True), encoding="utf-8")
-        os.replace(tmp, path)
+        descriptor, tmp = tempfile.mkstemp(dir=path.parent, prefix=path.stem, suffix=".tmp")
+        try:
+            with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
+                handle.write(json.dumps(state, sort_keys=True))
+            os.replace(tmp, path)
+        except BaseException:
+            Path(tmp).unlink(missing_ok=True)
+            raise
