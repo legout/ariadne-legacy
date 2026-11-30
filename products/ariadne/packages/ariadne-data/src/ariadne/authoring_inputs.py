@@ -171,6 +171,7 @@ def effective_inspection_limits(ceilings: dict, request_limits: object) -> dict:
     effective["examples"] = 0
     if not ceilings["work_budget_enabled"]:
         effective["sample_rows"] = None  # off: no default sample cap (ADR-0030)
+        effective["response_bytes"] = None  # off: only an explicit request bounds the response
     if request_limits is None:
         return effective
     if not isinstance(request_limits, dict):
@@ -190,9 +191,14 @@ def effective_inspection_limits(ceilings: dict, request_limits: object) -> dict:
         value = request_limits[key]
         _finite_positive(value, f"inspection limits.{key}")
         if not ceilings["work_budget_enabled"]:
-            # no ceiling to narrow: only an explicit row count still means what it says
-            if key == "sample_rows":
-                effective[key] = value
+            # no ceiling to narrow: an explicit row/byte bound still means what it says
+            if key == "execution_seconds":
+                raise ValueError(
+                    "inspection limits.execution_seconds cannot be honoured: the operator "
+                    "has not enabled inspection.work_budget_enabled, so no timer runs; "
+                    "nothing was measured"
+                )
+            effective[key] = value
             continue
         if value > ceilings[key]:
             raise ValueError(

@@ -1089,51 +1089,52 @@ def test_inspect_mapping_refuses_a_request_that_raises_an_operator_ceiling(tmp_p
 
 
 def test_work_budget_off_has_no_default_sample_clock_or_byte_ceiling(tmp_path, monkeypatch):
-    """ADR-0030 A:inspection.work, switch absent (through the real loader): no
-    1,000-row sample, no deadline, no 64 KiB ceiling; an explicit smaller
-    sample still means what it says and an omitted one is simply uncapped."""
+    """ADR-0030 A:inspection.work, through the real loader and the approved
+    inspection: the SAME >1,000-row input with an omitted sample is fully
+    tested with the switch off (no 1,000 default, no timer, no 64 KiB ceiling)
+    and refused on the advancing clock with it on. Explicit smaller requests
+    keep their meaning off: a row count caps, a byte bound refuses before
+    retention, a timeout is refused (no timer exists off)."""
     import time as _time
 
-    from ariadne import authoring as authoring_module
     from ariadne.authoring_inputs import project_inspection_limits
 
-    project, api, started = approved_project(tmp_path)
-    assert project_inspection_limits(project)["work_budget_enabled"] is False
-    # beyond every former limit: 1,500 rows through the real sample statement
-    con = duckdb.connect()
-    con.execute("CREATE TABLE t AS SELECT range AS a FROM range(1500)")
-    table = {"ref": "memory", "name": "t"}
-    sql, params = authoring_module.inspection_sample_statement(table, ["a"], [], None)
-    assert len(con.execute(sql, params).fetchall()) == 1500
-    # a clock past 20 s, a 512-byte response request and a 5,000-row request all succeed
+    rows = [("ABC", str(n), f"ABC{n}", "EU", "EUR", "EUR-SYM") for n in range(1500)]
+    monkeypatch.setattr(sys.modules[__name__], "ORDERS_ROWS", rows)
     real = _time.monotonic
-    monkeypatch.setattr(execution, "_deadline_clock", lambda: real() + 10_000)
-    out = api.inspect_mapping(
-        started["proposal"],
-        started["candidate_revision"],
-        prefix_candidate(),
-        limits={"sample_rows": 5000, "response_bytes": 512, "execution_seconds": 1},
-    )
-    assert out["receipt"]["outcome"] == "complete"
-    assert out["receipt"]["sample_rows"] == 5000
-    small = api.inspect_mapping(
-        started["proposal"],
-        started["candidate_revision"],
-        prefix_candidate(),
-        limits={"sample_rows": 3},
-    )
-    assert small["receipt"]["counts"]["tested_left"] == 3  # an explicit smaller request holds
-    omitted = api.inspect_mapping(
-        started["proposal"], started["candidate_revision"], prefix_candidate()
-    )
-    assert omitted["receipt"]["sample_rows"] is None
-    # numeric validation of the keys stays while off
+    ticks = {"n": 0}
+
+    def jumped_clock():  # a live 20 s timer would be spent at the first read
+        ticks["n"] += 1
+        return real() + 10_000 * ticks["n"]
+
+    monkeypatch.setattr(execution, "_deadline_clock", jumped_clock)
+
+    project, api, started = approved_project(tmp_path / "off")
+    assert project_inspection_limits(project)["work_budget_enabled"] is False
+    args = (started["proposal"], started["candidate_revision"], prefix_candidate())
+    omitted = api.inspect_mapping(*args)["receipt"]
+    assert omitted["sample_rows"] is None
+    assert omitted["counts"]["tested_left"] == omitted["counts"]["eligible_left"] == 1500
+    assert omitted["designation"] == "full"
+    assert (
+        api.inspect_mapping(*args, limits={"sample_rows": 3})["receipt"]["counts"]["tested_left"]
+        == 3
+    )  # an explicit smaller row count holds
+    evidence = project / ".ariadne" / "evidence" / started["proposal"]
+    retained = sorted(p.name for p in evidence.iterdir())
+    with pytest.raises(ValueError, match="response"):  # explicit bound enforced before retention
+        api.inspect_mapping(*args, limits={"response_bytes": 512})
+    assert sorted(p.name for p in evidence.iterdir()) == retained
+    with pytest.raises(ValueError, match="work_budget_enabled"):  # no timer off: refused up front
+        api.inspect_mapping(*args, limits={"execution_seconds": 1})
     with pytest.raises(ValueError, match="finite"):
-        api.inspect_mapping(
-            started["proposal"],
-            started["candidate_revision"],
-            prefix_candidate(),
-            limits={"sample_rows": float("inf")},
+        api.inspect_mapping(*args, limits={"sample_rows": float("inf")})
+
+    _, api_on, started_on = approved_project(tmp_path / "on", work_budget=True)
+    with pytest.raises(ValueError, match="deadline"):
+        api_on.inspect_mapping(
+            started_on["proposal"], started_on["candidate_revision"], prefix_candidate()
         )
 
 

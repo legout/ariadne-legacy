@@ -1237,7 +1237,11 @@ def validate_proposal(project: str | Path, proposal: str, expected_revision: str
                 limits=contract_limits,
             )
             if contract_evidence.get("present"):
-                serialized = contract_inspection.contract_content_bytes(contract_evidence)
+                serialized = (
+                    contract_inspection.contract_content_bytes(contract_evidence)
+                    if contract_limits["work_budget_enabled"]
+                    else 0
+                )
                 if (
                     contract_limits["work_budget_enabled"]
                     and serialized > contract_limits["response_bytes"]
@@ -3449,11 +3453,12 @@ def inspect_mapping(
         # retained only after the complete envelope fits.
         "evidence": str(_receipt_path(project, proposal, receipt["receipt_id"])),
     }
-    size = len(json.dumps(envelope, ensure_ascii=False).encode("utf-8"))
-    if effective["work_budget_enabled"] and size > effective["response_bytes"]:
+    bound = effective["response_bytes"]  # None: off and no explicit request, nothing to measure
+    size = len(json.dumps(envelope, ensure_ascii=False).encode("utf-8")) if bound else 0
+    if bound and size > bound:
         raise ValueError(
             f"the serialized inspection response is {size} bytes, over the "
-            f"{effective['response_bytes']}-byte ceiling — lower the raw-example "
+            f"{bound}-byte ceiling — lower the raw-example "
             "count or narrow the candidate; no receipt was retained"
         )
     if pin is not None:  # the receipt is retained only while the draft is still the pinned one
