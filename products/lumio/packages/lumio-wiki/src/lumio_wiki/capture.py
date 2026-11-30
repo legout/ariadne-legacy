@@ -652,9 +652,20 @@ _DEFAULT_ROOTS = {
     "pi": ".pi/agent/sessions",
 }
 
-#: Discovery is bounded: at most this many session files are inspected per
-#: call so a huge history cannot make discovery unbounded.
+#: Former discovery ceiling. Applies only when the trusted local setting
+#: ``LUMIO_CAPTURE_DISCOVERY_BUDGET_ENABLED`` is on (ADR-0030, K6); by default
+#: discovery inspects every session file under the root.
 MAX_DISCOVERY_FILES = 5000
+
+
+def _discovery_budget_enabled() -> bool:
+    from lumio_wiki.env_loader import (
+        CAPTURE_DISCOVERY_BUDGET_ENABLED_ENV_VAR,
+        load_project_config,
+    )
+
+    value = load_project_config().get(CAPTURE_DISCOVERY_BUDGET_ENABLED_ENV_VAR, "")
+    return value.strip().lower() in {"1", "true", "yes", "on"}
 
 
 class ClientSession(msgspec.Struct, frozen=True):
@@ -798,9 +809,10 @@ def discover_sessions(
     ``root`` overrides the client's default history directory (defaults:
     Codex ``~/.codex/sessions``, Pi ``~/.pi/agent/sessions``). Returns
     sessions sorted by filename (chronological for both clients), bounded by
-    ``limit`` (0 returns nothing) and ``MAX_DISCOVERY_FILES`` inspected
-    files. Filtering is by header metadata only — message content is never
-    read here.
+    ``limit`` (0 returns nothing); ``MAX_DISCOVERY_FILES`` inspected files
+    applies only when the trusted local setting
+    ``LUMIO_CAPTURE_DISCOVERY_BUDGET_ENABLED`` is on. Filtering is by header
+    metadata only — message content is never read here.
     """
     if client not in ADAPTER_CLIENTS:
         raise CaptureError(
@@ -810,7 +822,9 @@ def discover_sessions(
     root_path = Path(root) if root is not None else Path.home() / _DEFAULT_ROOTS[client]
     files = [
         path for path in sorted(root_path.rglob("*.jsonl"), key=lambda p: str(p)) if path.is_file()
-    ][:MAX_DISCOVERY_FILES]
+    ]
+    if _discovery_budget_enabled():
+        files = files[:MAX_DISCOVERY_FILES]
     return _discovered(client, root_path, files, project, since, limit)
 
 

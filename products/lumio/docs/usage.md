@@ -200,6 +200,7 @@ lumio-wiki ingest-research <kb> <report.md> --manifest <manifest.yaml> --source-
 lumio-wiki capture session <kb> --compiled-page <page.md> --manifest <capture.yaml> --source-id <id> [--transcript <path>] [--yes]  # explicit, preview-first session capture (issue #179)
 lumio-wiki capture sessions --client codex|pi [--project PATH] [--since ISO] [--limit N]  # read-only past-session discovery
 lumio-wiki capture export --client codex|pi --session-id <id> --output <empty-dir>          # read-only transcript + manifest export
+# `capture sessions` inspects every history file by default. Trusted local setting `LUMIO_CAPTURE_DISCOVERY_BUDGET_ENABLED=true` (env or project .env, never a command argument) restores the former 5,000-file ceiling.
 lumio-wiki remove-page <kb> "<title>" [--reason <text>]       # stage an explicit Page Removal as worktree edits
 lumio-wiki merge-entity <kb> <retired-id> <survivor-id> [--reason <text>]  # reviewed Entity Merge: retarget Claims/links, record redirect
 lumio-wiki rename-page <kb> "<title>" --to "<new-title>" [--category <c>] [--alias ...]  # rename/recategorize/re-alias one page in the worktree
