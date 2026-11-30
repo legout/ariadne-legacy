@@ -1324,6 +1324,13 @@ def test_enrichment_budget_switch_gates_pages_characters_and_claims(
     assert done["isError"] is False, done
     prepared = done["structuredContent"]
     assert len(prepared["pages"]) == 21
+    expected_pages = [
+        _page(f"Bulk {n:02d}", f"entity:bulk-{n:02d}", "team", source=True)
+        + ("x" * 200_100 if n == 0 else "")
+        for n in range(21)
+    ]
+    assert [p["markdown"] for p in prepared["pages"]] == expected_pages
+    assert prepared["selected_characters"] == len(CONTROL) + sum(map(len, expected_pages))
     assert prepared["selected_characters"] > 200_000
     assert "limits" not in prepared
     # An explicit smaller request still means what it says.
@@ -1358,6 +1365,32 @@ def test_enrichment_budget_switch_gates_pages_characters_and_claims(
             2,
         ).json()["result"]
     assert candidate["isError"] is False, candidate
+    assert candidate["structuredContent"]["proposed_claims"] == 41
+    assert candidate["structuredContent"]["status"] == "pending_review"
+
+    # Off: a valid candidate Control File over 200,000 characters is accepted too.
+    big_control = CONTROL + "# " + "x" * 200_000 + "\n"
+    with TestClient(create_app(off), base_url="https://workspace.test") as client:
+        big = _call_tool(
+            client,
+            tokens["contributor_api"],
+            "prepare_contribution",
+            {
+                "retry_key": "off-control",
+                "enrichment_task_id": team["task_id"],
+                "sources": [],
+                "control": big_control,
+                "pages": [
+                    {
+                        "filename": "team-a.md",
+                        "markdown": _page("Team A", "entity:team-a", "team", source=True),
+                    }
+                ],
+            },
+            4,
+        ).json()["result"]
+    assert big["isError"] is False, big
+    assert big["structuredContent"]["status"] == "pending_review"
 
     # On: the former limits apply unchanged.
     on = replace(config, enrichment_budget_enabled=True)
@@ -1395,6 +1428,27 @@ def test_enrichment_budget_switch_gates_pages_characters_and_claims(
         ).json()["result"]
     assert refused["isError"] is True
     assert "more than 40 Claims" in refused["content"][0]["text"]
+    with TestClient(create_app(on), base_url="https://workspace.test") as client:
+        refused_control = _call_tool(
+            client,
+            tokens["contributor_api"],
+            "prepare_contribution",
+            {
+                "retry_key": "on-control",
+                "enrichment_task_id": ok["task_id"],
+                "sources": [],
+                "control": big_control,
+                "pages": [
+                    {
+                        "filename": "team-a.md",
+                        "markdown": _page("Team A", "entity:team-a", "team", source=True),
+                    }
+                ],
+            },
+            5,
+        ).json()["result"]
+    assert refused_control["isError"] is True
+    assert "exceeds the disclosed input bound" in refused_control["content"][0]["text"]
 
 
 def test_enrichment_budget_switch_reads_only_an_explicit_true(tmp_path: Path, monkeypatch) -> None:
