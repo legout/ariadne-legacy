@@ -110,7 +110,11 @@ def write_parquet(path: Path, rows: list[tuple], columns: list[str]) -> Path:
 
 
 def mapping_project(
-    tmp_path: Path, *, sample_permission: bool = False, work_budget: bool = False
+    tmp_path: Path,
+    *,
+    sample_permission: bool = False,
+    work_budget: bool = False,
+    example_cap: bool = False,
 ) -> Path:
     """A real temporary Git data project over four local parquet sources,
     committed as the human-created initial artifact revision. The HOST
@@ -158,6 +162,8 @@ def mapping_project(
         inspection["raw_examples"] = True
     if work_budget:  # ADR-0030 A:inspection.work: the operator opts the finite work limits in
         inspection["work_budget_enabled"] = True
+    if example_cap:  # ADR-0030 A:inspection.example_count: the operator opts the cap of 10 in
+        inspection["example_count_budget_enabled"] = True
     if inspection:
         registry["inspection"] = inspection
     (project / "ariadne.yaml").write_text(
@@ -223,10 +229,19 @@ def resource(source: str, table: str, schema: str | None = None) -> str:
     return table_resource(source, None, schema or source, table)
 
 
-def approved_project(tmp_path: Path, *, sample_permission: bool = False, work_budget: bool = False):
+def approved_project(
+    tmp_path: Path,
+    *,
+    sample_permission: bool = False,
+    work_budget: bool = False,
+    example_cap: bool = False,
+):
     """The started+approved proposal triple (project, api, started)."""
     project = mapping_project(
-        tmp_path, sample_permission=sample_permission, work_budget=work_budget
+        tmp_path,
+        sample_permission=sample_permission,
+        work_budget=work_budget,
+        example_cap=example_cap,
     )
     api = AuthoringProject(project)
     started = api.start_proposal()
@@ -576,7 +591,7 @@ def test_requests_may_only_lower_the_operator_ceilings(tmp_path):
     raising request by naming the ceiling, and the raw-example cap of ten is
     enforced even with permission."""
     project, api, started = approved_project(
-        tmp_path / "perm", sample_permission=True, work_budget=True
+        tmp_path / "perm", sample_permission=True, work_budget=True, example_cap=True
     )
     candidate = prefix_candidate()
     ok = api.inspect_mapping(
@@ -641,6 +656,46 @@ def test_raw_examples_need_explicit_operator_sample_permission(tmp_path):
     constructed = [example["constructed"] for example in examples]
     assert "ABC00123" in constructed  # the leading zero retained, never cast
     assert all("components" in example and "target" in example for example in examples)
+
+
+def test_example_count_cap_applies_only_when_the_operator_enables_it(tmp_path, monkeypatch):
+    """ADR-0030 A:inspection.example_count: more than ten raw examples are
+    returned when explicitly requested with the operator's raw-example
+    permission and ``example_count_budget_enabled`` is off; on, the cap of ten
+    applies; without permission there are zero examples in both modes."""
+    from ariadne.authoring_inputs import project_inspection_limits
+
+    rows = [("ABC", str(n), f"ABC{n}", "EU", "EUR", "EUR-SYM") for n in range(30)]
+    monkeypatch.setattr(sys.modules[__name__], "ORDERS_ROWS", rows)
+
+    def run(name, *, cap, permission, limits):
+        _, api, started = approved_project(
+            tmp_path / name, sample_permission=permission, example_cap=cap
+        )
+        return api.inspect_mapping(
+            started["proposal"], started["candidate_revision"], prefix_candidate(), limits=limits
+        )["receipt"]
+
+    off = run("off", cap=False, permission=True, limits={"examples": 25})
+    assert len(off["examples"]) == 25  # beyond the former cap of ten
+    small = run("off-small", cap=False, permission=True, limits={"examples": 3})
+    assert len(small["examples"]) == 3
+    assert run("off-omitted", cap=False, permission=True, limits=None).get("examples", []) == []
+    with pytest.raises(ValueError, match="EXPLICIT sample permission"):
+        run("off-nopermission", cap=False, permission=False, limits={"examples": 25})
+    assert len(run("on-ok", cap=True, permission=True, limits={"examples": 10})["examples"]) == 10
+    with pytest.raises(ValueError, match="raw-example cap of 10"):
+        run("on", cap=True, permission=True, limits={"examples": 11})
+    with pytest.raises(ValueError, match="EXPLICIT sample permission"):
+        run("on-nopermission", cap=True, permission=False, limits={"examples": 5})
+
+    project = mapping_project(tmp_path / "flag")
+    assert project_inspection_limits(project)["example_count_budget_enabled"] is False
+    (project / "ariadne.yaml").write_text(
+        (project / "ariadne.yaml").read_text() + "inspection:\n  example_count_budget_enabled: 1\n"
+    )
+    with pytest.raises(ValueError, match="example_count_budget_enabled must be true or false"):
+        project_inspection_limits(project)
 
 
 def test_structural_ceilings_of_one_candidate_refuse_up_front():
