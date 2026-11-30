@@ -41,6 +41,9 @@ DEFAULT_INSPECTION_LIMITS = {
     # rows, seconds, response bytes) apply only when the operator sets
     # ``inspection.work_budget_enabled: true`` in the trusted ariadne.yaml.
     "work_budget_enabled": False,
+    # ADR-0030 A:inspection.example_count — the cap of ten raw examples applies
+    # only with ``inspection.example_count_budget_enabled: true``.
+    "example_count_budget_enabled": False,
     # the operator's evidence AGE
     # budget — how old a retained receipt may be and still attach its
     # verified summary. Age bounds the RECEIPT's validity for attachment;
@@ -58,6 +61,7 @@ _INSPECTION_LIMIT_KEYS = frozenset(
         "raw_examples",
         "receipt_max_age_hours",
         "work_budget_enabled",
+        "example_count_budget_enabled",
     }
 )
 _REQUEST_LIMIT_KEYS = frozenset({"sample_rows", "execution_seconds", "response_bytes", "examples"})
@@ -156,6 +160,14 @@ def project_inspection_limits(project: str | Path) -> dict:
                 f"got {flag!r}"
             )
         limits["work_budget_enabled"] = flag
+    if "example_count_budget_enabled" in section:
+        flag = section["example_count_budget_enabled"]
+        if not isinstance(flag, bool):
+            raise ValueError(
+                f"{registry_path}: inspection.example_count_budget_enabled must be true "
+                f"or false, got {flag!r}"
+            )
+        limits["example_count_budget_enabled"] = flag
     if "raw_examples" in section:
         permission = section["raw_examples"]
         if not isinstance(permission, bool):
@@ -175,7 +187,8 @@ def effective_inspection_limits(ceilings: dict, request_limits: object) -> dict:
     """The effective limits of one inspection request: the operator ceilings
     possibly lowered by the request (plan §2: requests can lower limits,
     never raise them). ``examples`` additionally requires the operator's
-    explicit raw-example sample permission and is capped at ten. A raising or
+    explicit raw-example sample permission and is capped at ten only with
+    ``inspection.example_count_budget_enabled``. A raising or
     invalid request limit is an explicit refusal naming the ceiling."""
     effective = dict(ceilings)
     effective["examples"] = 0
@@ -223,7 +236,7 @@ def effective_inspection_limits(ceilings: dict, request_limits: object) -> dict:
             raise ValueError(
                 f"inspection limits.examples must be a non-negative integer, got {wanted!r}"
             )
-        if wanted > MAX_RAW_EXAMPLES:
+        if ceilings["example_count_budget_enabled"] and wanted > MAX_RAW_EXAMPLES:
             raise ValueError(
                 f"inspection limits.examples={wanted} exceeds the raw-example cap of "
                 f"{MAX_RAW_EXAMPLES} (spec 0010 §7)"
