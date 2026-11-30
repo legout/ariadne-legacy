@@ -245,6 +245,8 @@ lumio-wiki skill update [--scope user|project | --agent <name>] # explicit atomi
 
 Omitted `--limit` defaults to 20 for `cross-link` and 5 for `dream`; an explicit `--limit` is honoured with no maximum.
 
+The `dream --semantic` review batch defaults to 25 pages; an explicit `--semantic-limit` is honoured with no maximum, and the review only runs when separately requested and permitted.
+
 **Reading from S3.** Any read command (`validate`, `search`, `page`,
 `related`, `paths`, `hot`, `index`) accepts an `s3://bucket/path` URI instead
 of a local directory. S3 reads resolve one immutable Published Version through
