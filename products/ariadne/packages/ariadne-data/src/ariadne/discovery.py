@@ -443,11 +443,12 @@ class _DiscoverySession:
         if self._project is not None:
             from ariadne.contract_inspection import contract_content_bytes
 
-            ceiling = authoring_inputs.project_inspection_limits(self._project)["response_bytes"]
-            while selected and contract_content_bytes(group) > ceiling:
+            inspection = authoring_inputs.project_inspection_limits(self._project)
+            ceiling = inspection["response_bytes"] if inspection["work_budget_enabled"] else None
+            while ceiling is not None and selected and contract_content_bytes(group) > ceiling:
                 selected.pop()
                 group["complete"] = False
-            if contract_content_bytes(group) > ceiling:
+            if ceiling is not None and contract_content_bytes(group) > ceiling:
                 raise ValueError("contract response ceiling cannot carry the summary")
         return group
 
