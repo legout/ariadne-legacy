@@ -16,6 +16,7 @@ interface for the builder, not a model or an executable tool language.
 
 from __future__ import annotations
 
+import importlib
 import json
 from pathlib import Path
 
@@ -74,9 +75,9 @@ def publication(tmp_path: Path) -> Path:
 
 def _planner(publication: Path, tmp_path: Path, *, enabled: bool = False):
     config = {"query_plan": {"work_budget_enabled": True}} if enabled else None
-    return lw.QueryPlanner(  # pyright: ignore[reportAttributeAccess]
-        PublishedFilesystemLocation(publication), tmp_path / "requests", config=config
-    )
+    planner = importlib.import_module("lumio_wiki.query_planning").QueryPlanner
+    assert getattr(lw, planner.__name__) is planner
+    return planner(PublishedFilesystemLocation(publication), tmp_path / "requests", config=config)
 
 
 def _input(mode: str, **kwargs):
