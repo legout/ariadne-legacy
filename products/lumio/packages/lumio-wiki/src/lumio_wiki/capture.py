@@ -702,19 +702,33 @@ def _session_id(client: str, path: Path) -> str:
     return digest[:16]
 
 
-def _first_header(path: Path, limit: int, match: Callable[[dict], bool]) -> dict | None:
-    """Return the first of ``path``'s leading ``limit`` JSONL records that ``match``es.
+def _first_header(
+    path: Path, limit: int, marker: str, match: Callable[[dict], bool]
+) -> dict | None:
+    """Return the first header of ``path`` among its leading ``limit`` records.
 
-    Rule: decode records in order and stop at the header itself, so message
-    records after it are never decoded (discovery is metadata-only). Bad
-    lines are skipped.
+    Pre-header rule: a line is only a header candidate when it contains the
+    header's type ``marker`` as raw text; every other line is skipped
+    undecoded, so message payloads are never deserialized. Blank lines and
+    candidates that fail to decode do not count toward ``limit`` (only lines
+    starting with ``{`` do). Stop rule: return at the first matching header,
+    or ``None`` once ``limit`` records are seen or the file ends.
     """
     try:
         with path.open("r", encoding="utf-8", errors="replace") as handle:
-            for _, line in zip(range(limit), handle, strict=False):
+            seen = 0
+            for line in handle:
+                if seen >= limit:
+                    break
+                if not line.lstrip().startswith("{"):
+                    continue
+                seen += 1
+                if marker not in line:
+                    continue
                 try:
                     decoded = json.loads(line)
                 except ValueError:
+                    seen -= 1
                     continue
                 if isinstance(decoded, dict) and match(decoded):
                     return decoded
@@ -758,11 +772,13 @@ def _discovered(
 def _read_session_info(client: str, path: Path) -> ClientSession | None:
     """Read one session file's header metadata; None when unusable."""
     if client == "pi":
-        header = _first_header(path, 4, lambda r: r.get("type") == "session" and bool(r.get("id")))
+        header = _first_header(
+            path, 4, '"session"', lambda r: r.get("type") == "session" and bool(r.get("id"))
+        )
         if header is None:
             return None
     else:  # codex
-        meta = _first_header(path, 8, lambda r: r.get("type") == "session_meta")
+        meta = _first_header(path, 8, '"session_meta"', lambda r: r.get("type") == "session_meta")
         payload = meta.get("payload") if isinstance(meta, dict) else None
         if not isinstance(payload, dict) or not payload.get("id"):
             return None
