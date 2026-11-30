@@ -266,7 +266,7 @@ def test_multi_metric_context_precedes_execution(tmp_path, monkeypatch):
             raise AssertionError("combined-context overflow reached the planner/live path")
 
         old_limits = runtime._limits
-        runtime._limits = {**old_limits, "response_bytes": budget}
+        runtime._limits = {**old_limits, "output_budget_enabled": True, "response_bytes": budget}
         with monkeypatch.context() as m:
             m.setattr(query_module, "plan_query", no_live)
             m.setattr(runtime._execution, "bind", no_live)
@@ -598,7 +598,7 @@ def test_context_navigation_uses_sdk_without_legacy_or_sources(tmp_path, monkeyp
     assert floor < full  # the canonical page dominates the compact refusal forms
     tightened = floor + (full - floor) // 2
     document = yaml.safe_load(original)
-    document["query"] = {"response_bytes": tightened}
+    document["query"] = {"output_budget_enabled": True, "response_bytes": tightened}
     config.write_text(yaml.safe_dump(document, sort_keys=False))
     code = library_cli("search_context", project, "meridian")
     failure = capsys.readouterr()
@@ -634,7 +634,7 @@ def test_context_navigation_uses_sdk_without_legacy_or_sources(tmp_path, monkeyp
     # are small by construction (fixed messages, counts only — spec 0014 §5).
     assert without_pages + 1024 < 8192 < required
 
-    document["query"] = {"response_bytes": 8192}
+    document["query"] = {"output_budget_enabled": True, "response_bytes": 8192}
     config.write_text(yaml.safe_dump(document, sort_keys=False))
     search_code = cli(["search", "meridian", "--json", "--project", str(project)])
     search_failure = capsys.readouterr()
@@ -650,7 +650,7 @@ def test_context_navigation_uses_sdk_without_legacy_or_sources(tmp_path, monkeyp
         raise AssertionError("the MCP ceiling rejection must not construct QueryRuntime")
 
     monkeypatch.setattr(QueryRuntime, "open_project", _no_query_runtime)
-    document["query"] = {"mcp_response_bytes": 1}
+    document["query"] = {"output_budget_enabled": True, "mcp_response_bytes": 1}
     config.write_text(yaml.safe_dump(document, sort_keys=False))
     ceiling_result = None
     ceiling_rejection = None
@@ -658,6 +658,11 @@ def test_context_navigation_uses_sdk_without_legacy_or_sources(tmp_path, monkeyp
         ceiling_result = asyncio.run(app.call_tool("discover", {"query": "meridian"}))
     except ToolError as exc:  # the documented mcp 2.2.0 tool-error surface
         ceiling_rejection = str(exc)
+    # an INACTIVE budget never refuses: the same 1-byte ceiling with the switch off
+    document["query"] = {"output_budget_enabled": False, "mcp_response_bytes": 1}
+    config.write_text(yaml.safe_dump(document, sort_keys=False))
+    inactive_result = asyncio.run(app.call_tool("discover", {"query": "meridian"}))
+    assert inactive_result is not None
     config.write_text(original)
 
     # (1) whole-operation refusal on both surfaces (spec 0014 §5: one bounded
@@ -1309,7 +1314,7 @@ def test_reference_term_resolution_requires_real_evidence_and_confirmation(
         full = query_results.result_json_bytes(complete)
         assert floor < under < full  # a real window exists for the boundary
         document = yaml.safe_load(original)
-        document["query"] = {"response_bytes": under}
+        document["query"] = {"output_budget_enabled": True, "response_bytes": under}
         config.write_text(yaml.safe_dump(document, sort_keys=False))
         code = library_cli("resolve_term", project, "order number")
         failure = capsys.readouterr()
@@ -3940,7 +3945,11 @@ def test_integrated_detail_requires_complete_input_context(tmp_path, monkeypatch
         # partial answer and never dropped required Context
         context_bytes = query_results.result_json_bytes({"input_context": context})
         old_limits = runtime._limits
-        runtime._limits = {**old_limits, "response_bytes": context_bytes - 1}
+        runtime._limits = {
+            **old_limits,
+            "output_budget_enabled": True,
+            "response_bytes": context_bytes - 1,
+        }
         with monkeypatch.context() as m:
             m.setattr(query_module, "plan_detail", no_live)
             m.setattr(runtime._execution, "bind", no_live)

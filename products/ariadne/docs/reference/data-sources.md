@@ -123,3 +123,7 @@ Conversion alone grants neither source/data access nor business approval.
 ## Document inputs are different
 
 Documents supplied as authoring context are not query sources. Markdown and text are handled natively; the optional `ariadne-data[documents]` extra adds supported PDF, Office, and HTML converters for bounded Seed-Notes document parts. Documents are onboarded through Lumio's native intake (spec0035) — there is no separate ingest command or second Ariadne store. See the [CLI reference](cli.md#document-onboarding-and-static-validation).
+
+## Query output limits
+
+The optional `query:` section of `ariadne.yaml` tightens the host's query limits (`max_rows`, `response_bytes`, `mcp_response_bytes`, `execution_seconds`, and the cell limit). The row, cell and byte limits apply only when `query.output_budget_enabled: true` is set; the default is `false`, so results return complete and the numeric amounts are only validated. A non-boolean value is a configuration error. The execution deadline always applies, and failure diagnostics stay bounded in both modes. The setting is read from the operator's `ariadne.yaml`, never from a request or draft.

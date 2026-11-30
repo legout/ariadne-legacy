@@ -529,13 +529,16 @@ def _dispatch(args: argparse.Namespace, stdin: Any) -> int:
     raise UsageError(f"unknown command {command!r}")
 
 
-def _effective_error_budget(args: argparse.Namespace | None) -> float | None:
+def _effective_error_budget(args: argparse.Namespace | None) -> float:
+    """Failure containment is mode-independent: default when off, configured when on."""
     try:
         root = args.project if args is not None and getattr(args, "project", None) else Path.cwd()
         limits = query_results.load_host_query_limits(root)
-        return limits["response_bytes"] if limits["output_budget_enabled"] else None
     except Exception:
         return query_results.DEFAULT_QUERY_LIMITS["response_bytes"]
+    if limits["output_budget_enabled"]:
+        return limits["response_bytes"]
+    return query_results.DEFAULT_QUERY_LIMITS["response_bytes"]
 
 
 def main(argv: list[str] | None = None, stdin: Any = None) -> int:
@@ -553,9 +556,7 @@ def main(argv: list[str] | None = None, stdin: Any = None) -> int:
             error["code"] = exc.code
             if exc.candidates:
                 error["candidates"] = list(exc.candidates)
-        budget = _effective_error_budget(args)
-        if budget is not None:
-            error = query_results.bounded_error_object(error, budget)
+        error = query_results.bounded_error_object(error, _effective_error_budget(args))
         print(json.dumps({"error": error}), file=sys.stderr)
         return 1
 

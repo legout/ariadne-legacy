@@ -879,6 +879,15 @@ def test_query_result_limits(case, served, admitted_project, tmp_path, monkeypat
         assert code == 1
         assert json.loads(capsys.readouterr().err)["error"]["message"] == "small verbatim failure"
 
+        # failure containment holds with the budget OFF too (ADR-0030 decision 4)
+        (project / "ariadne.yaml").write_text("query:\n  output_budget_enabled: false\n")
+        runtime.message = "E" * 200_000
+        capsys.readouterr()
+        assert cli.main(["query", "total", "--project", str(project)]) == 1
+        captured = capsys.readouterr()
+        assert len(captured.err.encode("utf-8")) <= 65_536 + 64
+        assert json.loads(captured.err)["error"]["code"] == "result_byte_limit"
+
     elif case == "refusal_payloads_are_bounded":
         rt = make_runtime(served, response_bytes=2000, max_rows=2)
         refusals = []
@@ -938,7 +947,7 @@ def test_query_result_limits(case, served, admitted_project, tmp_path, monkeypat
             {"max_rows": 0},
             {"max_rows": -1},
             {"max_rows": 1001},
-            {"response_bytes": 64},  # cannot carry even the compact refusal
+            {"output_budget_enabled": True, "response_bytes": 64},  # cannot carry a refusal
             {"execution_seconds": float("nan")},
             {"execution_seconds": 0},
             {"execution_seconds": 21},
@@ -954,6 +963,8 @@ def test_query_result_limits(case, served, admitted_project, tmp_path, monkeypat
         assert tightened["max_rows"] == 5 and tightened["execution_seconds"] == 2.5
         assert tightened["response_bytes"] == 65536  # untouched keys keep defaults
         assert tightened["output_budget_enabled"] is False  # ADR-0030: off by default
+        # an inactive amount is validated but never refuses (spec 0014 §5)
+        assert query_results.effective_limits({"response_bytes": 64})["response_bytes"] == 64
         with pytest.raises(ValueError):
             make_runtime(served, response_bytes=64)
 

@@ -398,7 +398,8 @@ def effective_limits(section: dict | None) -> dict:
                 "only tighten the query limits (spec 0014 §4)"
             )
         limits["execution_seconds"] = float(seconds)
-    assert_refusal_representable(limits)
+    if limits["output_budget_enabled"]:
+        assert_refusal_representable(limits)
     return limits
 
 
