@@ -445,7 +445,9 @@ def _predicate_ast(
     return _COMPARISONS[predicate.op](this=column, expression=_direct_literal(raw, context))
 
 
-def _parse_order_limit(request: dict) -> tuple[list[tuple[str, bool]], int | None]:
+def _parse_order_limit(
+    request: dict, limit_ceiling: int | None = MAX_LIMIT
+) -> tuple[list[tuple[str, bool]], int | None]:
     """Declared result ordering (output columns, asc/desc) and a bounded
     limit — both applied after grouping/window evaluation."""
     raw_order = request.get("order")
@@ -478,11 +480,13 @@ def _parse_order_limit(request: dict) -> tuple[list[tuple[str, bool]], int | Non
     if (
         isinstance(raw_limit, bool)
         or not isinstance(raw_limit, int)
-        or not 1 <= raw_limit <= MAX_LIMIT
+        or raw_limit < 1
+        or (limit_ceiling is not None and raw_limit > limit_ceiling)
     ):
+        bound = f"1..{limit_ceiling}" if limit_ceiling is not None else ">= 1"
         raise PlannerError(
             "limit_invalid",
-            f"'limit' must be an integer in 1..{MAX_LIMIT}, got {raw_limit!r}",
+            f"'limit' must be an integer in {bound}, got {raw_limit!r}",
         )
     return order, raw_limit
 
@@ -1587,6 +1591,8 @@ def plan_query(
     graph: SemanticGraph,
     request: dict,
     connection: Any = None,
+    *,
+    limit_ceiling: int | None = MAX_LIMIT,
 ) -> QueryPlan:
     """Compile a validated graph plus a named-metric/dimension request into one
     guarded SELECT plus bounded plan metadata. With ``connection`` (the
@@ -1732,7 +1738,7 @@ def plan_query(
 
     parameters = _parse_parameters(request.get("parameters"))
     predicates, segment_names = _parse_predicates(request)
-    order, limit = _parse_order_limit(request)
+    order, limit = _parse_order_limit(request, limit_ceiling)
     output_columns = set(shown) | set(dimension_names)
     if time_request is not None:
         output_columns.add(time_request.dimension)
@@ -2623,7 +2629,7 @@ def normalize_record_request(
     catalog: list,
     request: object,
     *,
-    row_ceiling: int = MAX_RECORD_LIMIT,
+    row_ceiling: int | None = MAX_RECORD_LIMIT,
 ) -> dict:
     """The PURE static Record-request normalization/validation — the native
     ownership seam shared by :func:`plan_records` and the integrated
@@ -2751,12 +2757,15 @@ def normalize_record_request(
     if (
         isinstance(raw_limit, bool)
         or not isinstance(raw_limit, int)
-        or not 1 <= raw_limit <= min(MAX_RECORD_LIMIT, row_ceiling)
+        or raw_limit < 1
+        or (row_ceiling is not None and raw_limit > min(MAX_RECORD_LIMIT, row_ceiling))
     ):
+        at_most = (
+            f" of at most {min(MAX_RECORD_LIMIT, row_ceiling)}" if row_ceiling is not None else ""
+        )
         raise PlannerError(
             "limit_invalid",
-            f"'limit' must be a positive integer of at most "
-            f"{min(MAX_RECORD_LIMIT, row_ceiling)} (booleans are not integers)",
+            f"'limit' must be a positive integer{at_most} (booleans are not integers)",
         )
     for field, op, value in non_temporal:
         # Q1-F3 (owner-approved IN-list unit, spec0032 §7/§10.5 stage 1,
@@ -2819,7 +2828,7 @@ def plan_records(
     request: dict,
     connection: Any = None,
     *,
-    row_ceiling: int = MAX_RECORD_LIMIT,
+    row_ceiling: int | None = MAX_RECORD_LIMIT,
 ) -> RecordPlan:
     """Compile ONE bounded single-dataset record selection (spec 0014 §3,
     issue #57/S2): strict known fields/request keys, AND-combined typed

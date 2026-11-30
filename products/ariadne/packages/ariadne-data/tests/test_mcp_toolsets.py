@@ -352,6 +352,17 @@ def test_record_query_discovery(tmp_path):
                                 }
                             },
                         )
+                        out["over"] = await session.call_tool(
+                            "query_records",
+                            {
+                                "request": {
+                                    "dataset": "events.events",
+                                    "fields": ["id"],
+                                    "order": [{"field": "id"}],
+                                    "limit": 1001,
+                                }
+                            },
+                        )
         return out
 
     out = asyncio.run(run())
@@ -378,7 +389,6 @@ def test_record_query_discovery(tmp_path):
     assert request_schema["properties"]["limit"] == {
         "type": "integer",
         "minimum": 1,
-        "maximum": 1000,
         "default": 10,
         "description": request_schema["properties"]["limit"]["description"],
     }
@@ -406,6 +416,10 @@ def test_record_query_discovery(tmp_path):
         "has_more_matching": True,
     }
     assert payload["provenance"]["route"] == "managed-pinned-admission"
+    # default mode: no requested-N ceiling, so limit 1001 is valid on the small table
+    over = out["over"]
+    assert not over.is_error
+    assert json.loads(_text(over))["result"]["complete"] is True
 
 
 # ------------------------------------- the fixed-toolset console-script entries

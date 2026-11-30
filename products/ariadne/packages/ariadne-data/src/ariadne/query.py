@@ -99,6 +99,7 @@ from ariadne.grain import check_grain_preserving
 # surface, and no call reaches execution without admission, planning, binding,
 # and the per-request live audits.
 from ariadne.planner import (  # pyright: ignore[reportMissingImports] — drift
+    MAX_LIMIT,
     TIMESTAMP_MARKER,
     TIMESTAMP_REFUSAL_CODE,
     PlannerError,
@@ -658,7 +659,7 @@ class _QueryRuntimeSession(_DiscoverySession):
                             owners.add(node.owner)
             if len(owners) > 1:
                 raise PlannerError("not_admitted", reason)
-        plan = plan_query(graph, request)
+        plan = plan_query(graph, request, limit_ceiling=self._metric_ceiling())
         if len(plan.branches) != 1 or plan.branches[0].joins:
             raise PlannerError("not_admitted", reason)
 
@@ -819,9 +820,9 @@ class _QueryRuntimeSession(_DiscoverySession):
         and no live RE2 probing happens here."""
         from ariadne.planner import normalize_record_request
 
-        return normalize_record_request(
-            self.catalog, request, row_ceiling=self._limits["max_rows"]
-        )["entry"]["resource"]
+        return normalize_record_request(self.catalog, request, row_ceiling=self._record_ceiling())[
+            "entry"
+        ]["resource"]
 
     def _adhoc_static_resources(self, params: dict) -> tuple[list[str], list[str]]:
         """Q1/#84 (§10.5 stage 3, review F1/F2): EVERY physical
@@ -1028,13 +1029,16 @@ class _QueryRuntimeSession(_DiscoverySession):
         if self._graph is None:  # graphless solo: the width decision follows the preflight
             self._require_one_dataset(graph, request)
         # compile-only (no live audit): a refusal stays the live planner's
-        self._refuse_skipped(_compiled(lambda: plan_query(graph, request).sql))
+        ceiling = self._metric_ceiling()
+        self._refuse_skipped(
+            _compiled(lambda: plan_query(graph, request, limit_ceiling=ceiling).sql)
+        )
         # the shared budget covers the planner's
         # live relationship/grain audits, the EXPLAIN bind and the bounded
         # collection — one allowance for the whole operation.
         budget = self._claim_operation_budget()
         with self._phase(budget):
-            plan = plan_query(graph, request, self.con)
+            plan = plan_query(graph, request, self.con, limit_ceiling=self._metric_ceiling())
             # real executed-check proof, before result SQL
             self._attest_bound_checks(plan, graph)
             assert_single_statement(plan.sql)
@@ -1220,9 +1224,7 @@ class _QueryRuntimeSession(_DiscoverySession):
             )
         budget = self._claim_operation_budget()
         with self._phase(budget):
-            plan = plan_records(
-                self.catalog, request, self.con, row_ceiling=self._limits["max_rows"]
-            )
+            plan = plan_records(self.catalog, request, self.con, row_ceiling=self._record_ceiling())
             # Choke point shared with the EXPLAIN bind: the planner's
             # compiled output only, exactly one statement before any duckdb call.
             assert_single_statement(plan.executed_sql)
@@ -1304,6 +1306,13 @@ class _QueryRuntimeSession(_DiscoverySession):
         if budget.expired():  # the last check before return
             raise query_results.deadline_refusal(budget.seconds)
         return result
+
+    def _metric_ceiling(self) -> int | None:
+        """The requested-top-N ceiling only when the operator enabled it."""
+        return MAX_LIMIT if self._limits["top_n_budget_enabled"] else None
+
+    def _record_ceiling(self) -> int | None:
+        return self._limits["max_rows"] if self._limits["top_n_budget_enabled"] else None
 
     def _guards_text(self) -> str:
         """Name only the enabled limit groups (spec 0014 §6), per switch."""
