@@ -32,8 +32,11 @@ operator-controlled environment (never chat or tracked files):
 export LUMIO_WORKSPACE_AUTH_MODE='local-token'
 export LUMIO_WORKSPACE_URL='https://WORKSPACE_HOST'
 export LUMIO_WORKSPACE_API_TOKEN='USER_API_TOKEN'
+export LUMIO_WORKSPACE_DISCLOSURE_GUARD='enforce'  # optional opt-in; OFF by default
 export LUMIO_WORKSPACE_ALLOWED_MODELS='APPROVED_PROVIDER/APPROVED_MODEL'
 ```
+
+The model allowlist is enforced only when `LUMIO_WORKSPACE_DISCLOSURE_GUARD=enforce` is set; by default the guard is OFF and the model recipient is not checked (read permission is not recipient approval).
 
 After reloading Pi, run `/workspace` (connection guidance and model
 disclosure status) and `/mcp` (inspect `lumio-workspace`). Reads use

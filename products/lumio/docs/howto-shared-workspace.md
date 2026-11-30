@@ -207,6 +207,7 @@ Load `products/lumio/clients/pi-workspace` as a trusted Pi extension package. In
 export LUMIO_WORKSPACE_AUTH_MODE='local-token'
 export LUMIO_WORKSPACE_URL='https://WORKSPACE_HOST'
 export LUMIO_WORKSPACE_API_TOKEN='USER_API_TOKEN'
+export LUMIO_WORKSPACE_DISCLOSURE_GUARD='enforce'  # optional opt-in; OFF by default
 export LUMIO_WORKSPACE_ALLOWED_MODELS='APPROVED_PROVIDER/APPROVED_MODEL'
 ```
 
@@ -220,6 +221,7 @@ export LUMIO_WORKSPACE_URL='https://WORKSPACE_HOST'
 export LUMIO_WORKSPACE_PI_CLIENT_ID='PUBLIC_PI_APPLICATION_ID'
 export LUMIO_WORKSPACE_SCOPE='api://WEB_API_APPLICATION_ID/Knowledge.Read'
 export LUMIO_WORKSPACE_AUTH_METADATA_URL='https://login.microsoftonline.com/TENANT_ID/v2.0/.well-known/openid-configuration'
+export LUMIO_WORKSPACE_DISCLOSURE_GUARD='enforce'  # optional opt-in; OFF by default
 export LUMIO_WORKSPACE_ALLOWED_MODELS='APPROVED_PROVIDER/APPROVED_MODEL'
 # Optional; must match the registered loopback callback:
 export LUMIO_WORKSPACE_CALLBACK_PORT='8765'
@@ -227,7 +229,7 @@ export LUMIO_WORKSPACE_CALLBACK_PORT='8765'
 
 Reload Pi and run `/workspace` to inspect configuration and model disclosure status, then `/mcp` to inspect `lumio-workspace`. Entra mode also uses `/mcp` for OAuth sign-in. The read tools are `workspace_status`, `read_knowledge`, `search_knowledge`, and `retrieve_knowledge`; contribution uses `read_source_material`, `prepare_contribution`, and actor-scoped `get_task`. No MCP tool grants browser approval.
 
-The extension checks the exact provider/model before every workspace MCP call and rechecks after model changes; an empty or nonmatching allowlist blocks reads before content can be returned. After a successful workspace result, it also aborts any provider request that would carry retained workspace history to a nonallowed model, including after a model switch or session resume. Clean conversations without workspace results remain usable. This is trusted-client disclosure policy, not remote attestation.
+The disclosure guard is **OFF by default**: without `LUMIO_WORKSPACE_DISCLOSURE_GUARD=enforce` (exact value, set by the Pi admin in the Pi environment, not W server config) `/workspace` shows "Disclosure guard OFF — workspace content/history may go to the selected model (not checked)", and an allowlist alone does not turn it on. Read permission is not recipient approval. With the guard ON, the extension checks the exact provider/model before every workspace MCP call and rechecks after model changes; an empty or nonmatching `LUMIO_WORKSPACE_ALLOWED_MODELS` blocks reads before content can be returned. After a successful workspace result, it also aborts any provider request that would carry retained workspace history to a nonallowed model, including after a model switch or session resume. Clean conversations without workspace results remain usable. This is trusted-client disclosure policy, not remote attestation.
 
 ## 7. Contribute documents and recover after restart
 

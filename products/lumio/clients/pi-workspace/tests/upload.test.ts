@@ -136,6 +136,7 @@ test("/workspace-upload sends a file over 25 MiB and shows the server's source_t
       LUMIO_WORKSPACE_AUTH_MODE: "local-token",
       LUMIO_WORKSPACE_API_TOKEN: "synthetic-not-a-credential",
       LUMIO_WORKSPACE_ALLOWED_MODELS: "test/model",
+      LUMIO_WORKSPACE_DISCLOSURE_GUARD: "enforce",
     });
     let handler: ((args: string, ctx: unknown) => Promise<void>) | undefined;
     const pi = {

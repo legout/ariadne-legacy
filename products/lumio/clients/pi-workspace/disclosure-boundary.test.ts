@@ -216,7 +216,9 @@ function appendWorkspaceHistory(manager: any) {
 
 test("forbidden model cannot send retained workspace history after switch or resume", async () => {
   const previousAllowlist = process.env.LUMIO_WORKSPACE_ALLOWED_MODELS;
+  const previousGuard = process.env.LUMIO_WORKSPACE_DISCLOSURE_GUARD;
   process.env.LUMIO_WORKSPACE_ALLOWED_MODELS = "fixture/allowed";
+  process.env.LUMIO_WORKSPACE_DISCLOSURE_GUARD = "enforce";
   const cwd = await mkdtemp("/tmp/lumio-pi-disclosure-");
   const calls: string[] = [];
   let session: any;
@@ -374,6 +376,72 @@ test("forbidden model cannot send retained workspace history after switch or res
     resumedBranch?.dispose();
     if (previousAllowlist === undefined) delete process.env.LUMIO_WORKSPACE_ALLOWED_MODELS;
     else process.env.LUMIO_WORKSPACE_ALLOWED_MODELS = previousAllowlist;
+    if (previousGuard === undefined) delete process.env.LUMIO_WORKSPACE_DISCLOSURE_GUARD;
+    else process.env.LUMIO_WORKSPACE_DISCLOSURE_GUARD = previousGuard;
+  }
+});
+
+const OFF_STATUS =
+  "Disclosure guard OFF — workspace content/history may go to the selected model (not checked)";
+
+// Drives the real extension with a minimal Pi stub to read status and tool_call decisions.
+function stubbedExtension(env: Record<string, string | undefined>, modelId: string) {
+  const names = [
+    "LUMIO_WORKSPACE_ALLOWED_MODELS",
+    "LUMIO_WORKSPACE_DISCLOSURE_GUARD",
+  ];
+  const previous = names.map((name) => [name, process.env[name]] as const);
+  for (const name of names) delete process.env[name];
+  Object.assign(process.env, env);
+  const handlers = new Map<string, (...args: any[]) => any>();
+  workspaceExtension({
+    registerMcpServer() {},
+    registerCommand() {},
+    appendEntry() {},
+    on: (name: string, handler: any) => handlers.set(name, handler),
+  } as never);
+  for (const [name, value] of previous) {
+    if (value === undefined) delete process.env[name];
+    else process.env[name] = value;
+  }
+  const statuses: string[] = [];
+  const ctx = {
+    model: { provider: "fixture", id: modelId },
+    ui: { setStatus: (_key: string, text: string) => statuses.push(text) },
+    sessionManager: { getBranch: () => [] },
+  };
+  handlers.get("session_start")!({}, ctx);
+  const toolCall = handlers.get("tool_call")!({
+    toolName: "mcp__lumio-workspace__read_knowledge",
+  });
+  return { statuses, toolCall };
+}
+
+test("disclosure guard is OFF without the exact enforce value and denies nothing", () => {
+  for (const env of [
+    {},
+    { LUMIO_WORKSPACE_ALLOWED_MODELS: "fixture/allowed" },
+    { LUMIO_WORKSPACE_ALLOWED_MODELS: "fixture/allowed", LUMIO_WORKSPACE_DISCLOSURE_GUARD: "true" },
+    { LUMIO_WORKSPACE_DISCLOSURE_GUARD: "ENFORCE" },
+  ]) {
+    const { statuses, toolCall } = stubbedExtension(env, "forbidden");
+    expect(statuses).toEqual([OFF_STATUS]);
+    expect(toolCall).toBeUndefined();
+  }
+});
+
+test("disclosure guard ON shows allowed or blocked and denies empty or non-matching allowlists", () => {
+  const guard = { LUMIO_WORKSPACE_DISCLOSURE_GUARD: "enforce" };
+  const allowed = stubbedExtension(
+    { ...guard, LUMIO_WORKSPACE_ALLOWED_MODELS: "fixture/allowed" },
+    "allowed",
+  );
+  expect(allowed.statuses).toEqual(["workspace model allowed: fixture/allowed"]);
+  expect(allowed.toolCall).toBeUndefined();
+  for (const list of ["fixture/allowed", undefined]) {
+    const blocked = stubbedExtension({ ...guard, LUMIO_WORKSPACE_ALLOWED_MODELS: list }, "forbidden");
+    expect(blocked.statuses).toEqual(["workspace reads blocked for model: fixture/forbidden"]);
+    expect(blocked.toolCall.block).toBe(true);
   }
 });
 
@@ -383,6 +451,7 @@ test("local API token authenticates real MCP reads without entering model or ses
     "LUMIO_WORKSPACE_URL",
     "LUMIO_WORKSPACE_API_TOKEN",
     "LUMIO_WORKSPACE_ALLOWED_MODELS",
+    "LUMIO_WORKSPACE_DISCLOSURE_GUARD",
     "LUMIO_WORKSPACE_PI_CLIENT_ID",
     "LUMIO_WORKSPACE_SCOPE",
     "LUMIO_WORKSPACE_AUTH_METADATA_URL",
@@ -471,6 +540,7 @@ test("local API token authenticates real MCP reads without entering model or ses
     process.env.LUMIO_WORKSPACE_URL = `http://127.0.0.1:${server.port}`;
     process.env.LUMIO_WORKSPACE_API_TOKEN = API_TOKEN;
     process.env.LUMIO_WORKSPACE_ALLOWED_MODELS = "fixture/allowed";
+    process.env.LUMIO_WORKSPACE_DISCLOSURE_GUARD = "enforce";
 
     const manager = agent.SessionManager.create(cwd, `${cwd}/sessions`);
     session = await createSession(
