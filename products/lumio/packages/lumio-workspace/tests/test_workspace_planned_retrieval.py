@@ -449,3 +449,65 @@ def test_snapshot_failure_returns_a_generic_diagnostic(workspace):
         assert call(client, token, "resume", "broken", understanding={**query, "question": "x"})[
             "isError"
         ]
+
+
+def test_per_call_limit_applies_to_the_step_that_executes(workspace, monkeypatch):
+    config, token, _, _, _, _ = workspace
+    real = lw.KnowledgeBase.retrieve
+    calls = []
+
+    def fail(*args, **kwargs):
+        raise RuntimeError("synthetic retrieval failure")
+
+    query = {"question": "quiesce", "mode": "basic", "limit": 1}
+    wide = {**query, "limit": 21}
+    with TestClient(create_app(config), base_url="https://workspace.test") as client:
+        ok(client, token, "start", "interrupted", understanding=query)
+        done = ok(client, token, "start", "done", understanding=wide)
+        assert done["evidence"]
+        monkeypatch.setattr(lw.KnowledgeBase, "retrieve", fail)
+        assert call(client, token, "refine", "interrupted", understanding=wide)["isError"]
+
+    def counted(*args, **kwargs):
+        calls.append(1)
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(lw.KnowledgeBase, "retrieve", counted)
+    bounded = replace(config, retrieval_budget_enabled=True)
+    with TestClient(create_app(bounded), base_url="https://workspace.test") as client:
+        refused = call(client, token, "resume", "interrupted", understanding=query)
+        assert refused["isError"] and "between 1 and 20" in _text(refused)
+        assert calls == []
+        replay = ok(client, token, "resume", "done", understanding=wide)
+        assert [row["evidence"]["id"] for row in replay["evidence"]] == [
+            row["evidence"]["id"] for row in done["evidence"]
+        ]
+        assert all(row["evidence"]["text"] == "" for row in replay["evidence"])
+        assert calls == []
+
+
+def test_repeated_evidence_does_not_consume_the_per_call_text_cap(workspace, monkeypatch):
+    import msgspec
+
+    replace_struct = msgspec.structs.replace
+    config, token, _, _, _, _ = workspace
+    real = lw.KnowledgeBase.retrieve
+    sizes = (10_000, 8_000)
+
+    def sized(*args, **kwargs):
+        rows = real(*args, **kwargs)
+        return [
+            replace_struct(row, evidence=replace_struct(row.evidence, text="x" * size))
+            for row, size in zip(rows, sizes, strict=False)
+        ]
+
+    monkeypatch.setattr(lw.KnowledgeBase, "retrieve", sized)
+    bounded = replace(config, retrieval_budget_enabled=True)
+    query = {"question": "quiesce", "mode": "basic", "limit": 1}
+    with TestClient(create_app(bounded), base_url="https://workspace.test") as client:
+        first = ok(client, token, "start", "repeat", understanding=query)
+        assert [len(row["evidence"]["text"]) for row in first["evidence"]] == [10_000]
+        refined = ok(client, token, "refine", "repeat", understanding={**query, "limit": 2})
+        assert refined["reason"] != "no-progress"
+        assert [len(row["evidence"]["text"]) for row in refined["evidence"]] == [8_000]
+        assert refined["plan"]["omitted"] == []

@@ -899,9 +899,6 @@ def create_app(config: WorkspaceConfig, *, token_verifier: TokenVerifier | None 
             raise WorkspaceError("workspace access is not available")
         if action != "start" and published_version is not None:
             raise WorkspaceError("published_version is accepted only when a request starts")
-        limit = (understanding or {}).get("limit") if isinstance(understanding, dict) else None
-        if type(limit) is int:
-            _check_limit(limit)
         explicit = published_version is not None
         # The admission check runs inside Core after the step's reservation (AC19).
         location = read_location(published_version, verify=False)
@@ -923,6 +920,8 @@ def create_app(config: WorkspaceConfig, *, token_verifier: TokenVerifier | None 
             retrieve=retrieve if config.retrieval_backend == "bm25" else None,
             bound=_split_by_text_budget if config.retrieval_budget_enabled else None,
             budget_enabled=config.query_plan_work_budget_enabled,
+            # Under the key lock, against the step that executes; replay is not refused.
+            check=lambda step: _check_limit(step["limit"]) if "limit" in step else None,
         )
         try:
             if action == "assess":

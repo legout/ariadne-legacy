@@ -144,7 +144,9 @@ class QueryPlanner:
     Optional trusted host hooks: ``admit(version)`` verifies a requested version
     after the step's reservation and before any load (once per request);
     ``retrieve(snapshot, question, limit)`` returns ``(rows, backend, fallback)``
-    for basic mode; ``bound(rows)`` returns ``(delivered, omitted)`` per call.
+    for basic mode; ``bound(rows)`` returns ``(delivered, omitted)`` per call;
+    ``check(input)`` refuses a step's input before that step does any work (a
+    replay of completed steps executes nothing and is not checked).
     """
 
     def __init__(
@@ -163,6 +165,7 @@ class QueryPlanner:
         | None = None,
         bound: Callable[[list[RetrievalResult]], tuple[list[RetrievalResult], list[dict[str, Any]]]]
         | None = None,
+        check: Callable[[dict[str, Any]], None] | None = None,
     ) -> None:
         if not isinstance(location, PublishedFilesystemLocation):
             raise TypeError("QueryPlanner needs a PublishedFilesystemLocation")
@@ -177,6 +180,7 @@ class QueryPlanner:
         self._view = view
         self._view_identity = view_identity
         self._admit, self._retrieve, self._bound = admit, retrieve, bound
+        self._check = check
         section = (config or {}).get("query_plan") or {}
         self._budget_enabled = section.get("work_budget_enabled") is True
 
@@ -191,6 +195,8 @@ class QueryPlanner:
             state = self._load(key)
             if state is not None:
                 return self._resume(state, request)
+            if self._check is not None:
+                self._check(request)
             version = self._location.version or self._location.read_pointer()
             if version is None:
                 raise KnowledgeBaseError(
@@ -252,6 +258,8 @@ class QueryPlanner:
                     "with different input; resume it first"
                 )
             if pending is None:
+                if self._check is not None:
+                    self._check(request)  # refused before it becomes the pending step
                 state["pending"] = {"step": "refinement", "input": request}
                 self._save(state)
             return self._step(state)
@@ -329,6 +337,8 @@ class QueryPlanner:
 
     def _step(self, state: dict[str, Any]) -> QueryPlanResult:
         pending = state["pending"]
+        if self._check is not None:
+            self._check(pending["input"])  # the input this step executes, before any work
         request, refinement = pending["input"], pending["step"] == "refinement"
         mode = request["mode"]
         plan: dict[str, Any] = {
@@ -510,9 +520,11 @@ class QueryPlanner:
         else:
             rows = snapshot.retrieve(question, limit=limit, **retrieve)
         policy = state.get("budget_policy")
+        # Already supplied: no new charge, no repeated text, no share of the per-call cap.
+        delivered = {item for step in state["progress"] for item in step["evidence_ids"]}
         if policy is not None:
-            # Already supplied: no new charge, no repeated text.
-            rows = [row for row in rows if row.evidence.id not in state["ledger"]["evidence_ids"]]
+            delivered.update(state["ledger"]["evidence_ids"])
+        rows = [row for row in rows if row.evidence.id not in delivered]
         if self._bound is not None:
             # Per-call limits apply before delivery is recorded; omitted units stay unassessable.
             rows, omitted = self._bound(rows)
