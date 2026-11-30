@@ -460,6 +460,22 @@ class WorkspaceState:
             finally:
                 fcntl.flock(handle, fcntl.LOCK_UN)
 
+    @contextmanager
+    def retry_key_lock(
+        self, workspace_id: str, actor: Actor, action: str, retry_key: str
+    ) -> Iterator[None]:
+        """Block until this actor's retry key is free; serializes read-modify-write."""
+        identity = "\x1f".join((workspace_id, actor.tenant_id, actor.object_id, action, retry_key))
+        name = hashlib.sha256(identity.encode()).hexdigest()
+        lock_path = self.path.parent / "retry-key-locks" / f"{name}.lock"
+        lock_path.parent.mkdir(parents=True, exist_ok=True)
+        with lock_path.open("a+b") as handle:
+            fcntl.flock(handle, fcntl.LOCK_EX)
+            try:
+                yield
+            finally:
+                fcntl.flock(handle, fcntl.LOCK_UN)
+
     def finish_operation(
         self,
         workspace_id: str,

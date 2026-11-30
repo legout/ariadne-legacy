@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import html
+import logging
 import os
 import secrets
 import time
@@ -13,6 +14,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, quote, urlsplit
 
+import msgspec
 from lumio_wiki.git_authoring import GitAuthoringError
 from lumio_wiki.knowledge_base import KnowledgeBaseError
 from lumio_wiki.location import PublishedFilesystemLocation, open_knowledge_base
@@ -39,6 +41,7 @@ from starlette.datastructures import Headers, MutableHeaders
 from starlette.requests import Request
 from starlette.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
 
+from . import planned_retrieval
 from .auth import (
     AuthenticationError,
     EntraBrowserAuth,
@@ -64,6 +67,7 @@ class WorkspaceError(ToolError):
 # every ordinary workspace read, search, and Evidence path, before any lookup,
 # match, rank, count, or snippet.
 _SHARED_AUDIENCE = frozenset({"public", "internal"})
+_LOG = logging.getLogger(__name__)
 
 #: Maximum returned Evidence-text characters per retrieve_knowledge call.
 MAX_EVIDENCE_TEXT_CHARS = 16000
@@ -281,6 +285,7 @@ class WorkspaceConfig:
     retrieval_backend: str = "zero-index"
     retrieval_budget_enabled: bool = False
     enrichment_budget_enabled: bool = False
+    query_plan_work_budget_enabled: bool = False
     db_wait_budget_enabled: bool = False
 
     @property
@@ -310,6 +315,9 @@ class WorkspaceConfig:
             retrieval_backend=os.environ.get("LUMIO_WORKSPACE_RETRIEVAL_BACKEND") or "zero-index",
             retrieval_budget_enabled=_env_flag("LUMIO_WORKSPACE_RETRIEVAL_BUDGET_ENABLED"),
             enrichment_budget_enabled=_env_flag("LUMIO_WORKSPACE_ENRICHMENT_BUDGET_ENABLED"),
+            query_plan_work_budget_enabled=_env_flag(
+                "LUMIO_WORKSPACE_QUERY_PLAN_WORK_BUDGET_ENABLED"
+            ),
             db_wait_budget_enabled=_env_flag("LUMIO_WORKSPACE_DB_WAIT_BUDGET_ENABLED"),
         )
 
@@ -515,6 +523,30 @@ def _retrieve_evidence(
     return results, {"backend": backend, "fallback": detail}
 
 
+def _split_by_text_budget(results: list[Any]) -> tuple[list[Any], list[dict[str, Any]]]:
+    """Keep results within the per-call text cap; disclose each indivisible omission."""
+    kept: list[Any] = []
+    omitted: list[dict[str, Any]] = []
+    returned = 0
+    for result in results:
+        evidence = result.evidence
+        if returned + len(evidence.text) > MAX_EVIDENCE_TEXT_CHARS:
+            omitted.append(
+                {
+                    "page_title": evidence.page_title,
+                    "page_path": evidence.page_path,
+                    "section_title": evidence.section_title,
+                    "line_start": evidence.line_start,
+                    "line_end": evidence.line_end,
+                    "reason": "evidence text exceeds the remaining per-call character budget",
+                }
+            )
+            continue
+        returned += len(evidence.text)
+        kept.append(result)
+    return kept, omitted
+
+
 def _bounded_evidence_response(
     resolved: Any,
     authorized: list[CompiledPage],
@@ -537,23 +569,10 @@ def _bounded_evidence_response(
     entity_ids = {page.path: (page.id or None) for page in authorized}
     pages_by_path = {page.path: page for page in authorized}
     included: list[dict[str, Any]] = []
-    omitted: list[dict[str, Any]] = []
-    returned = 0
-    for result in results:
+    kept, omitted = _split_by_text_budget(results) if budgeted else (results, [])
+    returned = sum(len(result.evidence.text) for result in kept)
+    for result in kept:
         evidence = result.evidence
-        if budgeted and returned + len(evidence.text) > MAX_EVIDENCE_TEXT_CHARS:
-            omitted.append(
-                {
-                    "page_title": evidence.page_title,
-                    "page_path": evidence.page_path,
-                    "section_title": evidence.section_title,
-                    "line_start": evidence.line_start,
-                    "line_end": evidence.line_end,
-                    "reason": "evidence text exceeds the remaining per-call character budget",
-                }
-            )
-            continue
-        returned += len(evidence.text)
         included.append(
             {
                 "entity_id": entity_ids.get(evidence.page_path),
@@ -724,7 +743,9 @@ def create_app(config: WorkspaceConfig, *, token_verifier: TokenVerifier | None 
             raise WorkspaceError("published knowledge is unavailable")
         return actor, resolved, _authorized_pages(resolved)
 
-    def read_location(requested_version: str | None) -> PublishedFilesystemLocation:
+    def read_location(
+        requested_version: str | None, *, verify: bool = True
+    ) -> PublishedFilesystemLocation:
         """Resolve one version of the configured publication for an ordinary read.
 
         Historical reads stay on admitted history at the configured destination
@@ -745,7 +766,8 @@ def create_app(config: WorkspaceConfig, *, token_verifier: TokenVerifier | None 
             raise WorkspaceError(
                 "requested Published Version is not available at this workspace"
             ) from exc
-        verify_admitted_version(requested_version)
+        if verify:
+            verify_admitted_version(requested_version)
         return PublishedFilesystemLocation(config.published_path, version=requested_version)
 
     def verify_admitted_version(version: str) -> None:
@@ -852,6 +874,71 @@ def create_app(config: WorkspaceConfig, *, token_verifier: TokenVerifier | None 
         return _bounded_evidence_response(
             resolved, authorized, results, retrieval, budgeted=config.retrieval_budget_enabled
         )
+
+    @server.tool()
+    def plan_knowledge(
+        action: str,
+        key: str,
+        understanding: dict[str, Any] | None = None,
+        published_version: str | None = None,
+        supporting: list[str] | None = None,
+    ) -> dict[str, Any]:
+        """Run, resume, refine or assess one bounded Query Plan over the visible view.
+
+        ``action`` is start, resume, refine or assess; ``key`` names this actor's
+        request. ``understanding`` is the structured query (question, mode, and
+        seeds/scope/direction/depth/limit for graph modes). Start may pin an admitted
+        ``published_version``; resume keeps the original version and visibility.
+        Assess names the delivered Evidence IDs in ``supporting``. Standalone only.
+        """
+        if _analytics_configured(config):
+            raise WorkspaceError(
+                "standalone planned retrieval is not available in an integrated workspace; "
+                "integrated knowledge remains on its pinned governed release"
+            )
+        actor = _actor()
+        if not state.permits(config.workspace_id, actor):
+            raise WorkspaceError("workspace access is not available")
+        if action != "start" and published_version is not None:
+            raise WorkspaceError("published_version is accepted only when a request starts")
+        explicit = published_version is not None
+        # The admission check runs inside Core after the step's reservation (AC19).
+        location = read_location(published_version, verify=False)
+
+        def retrieve(snapshot: Any, question: str, limit: int) -> tuple[list[Any], str, Any]:
+            rows, used = _retrieve_evidence(
+                config, normalize_search_query(question), limit, snapshot, list(snapshot.pages)
+            )
+            return rows, used["backend"], used["fallback"]
+
+        plans = planned_retrieval.planner(
+            state,
+            config.workspace_id,
+            actor,
+            location,
+            _authorized_pages,
+            view_identity="shared-audience:" + ",".join(sorted(_SHARED_AUDIENCE)),
+            admit=verify_admitted_version if explicit or action != "start" else None,
+            retrieve=retrieve if config.retrieval_backend == "bm25" else None,
+            bound=_split_by_text_budget if config.retrieval_budget_enabled else None,
+            budget_enabled=config.query_plan_work_budget_enabled,
+            # Under the key lock, against the step that executes; replay is not refused.
+            check=lambda step: _check_limit(step["limit"]) if "limit" in step else None,
+        )
+        try:
+            if action == "assess":
+                result = plans.assess(key, supporting=supporting)  # type: ignore[arg-type]
+            elif action in ("start", "resume", "refine"):
+                result = getattr(plans, action)(key, understanding)
+            else:
+                raise ValueError("action must be one of start, resume, refine, assess")
+        except (KnowledgeBaseError, OSError) as exc:
+            # Storage detail can name a restricted file; it stays in the server log.
+            _LOG.warning("plan_knowledge publication unavailable: %s", exc)
+            raise WorkspaceError("publication unavailable") from exc
+        except ValueError as exc:
+            raise WorkspaceError(str(exc)) from exc
+        return msgspec.to_builtins(result)
 
     def analytics_service(*, required: bool = True) -> Any:
         if not _analytics_configured(config):

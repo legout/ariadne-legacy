@@ -20,10 +20,10 @@ import json
 import os
 import tempfile
 import time
-from collections.abc import Iterator, Mapping
-from contextlib import contextmanager
+from collections.abc import Callable, Iterator, Mapping, Sequence
+from contextlib import AbstractContextManager, contextmanager
 from pathlib import Path
-from typing import Any
+from typing import Any, Protocol
 
 import msgspec
 
@@ -36,9 +36,9 @@ from lumio_wiki.knowledge_base import (
     KnowledgeBaseError,
 )
 from lumio_wiki.location import KnowledgeBaseSnapshot, PublishedFilesystemLocation
-from lumio_wiki.records import QueryPlanResult, RetrievalResult
+from lumio_wiki.records import CompiledPage, QueryPlanResult, RetrievalResult
 
-__all__ = ["QUERY_MODES", "QueryPlanner"]
+__all__ = ["QUERY_MODES", "QueryPlanner", "RequestStore"]
 
 QUERY_MODES = ("basic", "local", "path", "global")
 
@@ -99,7 +99,7 @@ def _validate(understanding: Any) -> dict[str, Any]:
 
 
 def _visible_set(snapshot: KnowledgeBaseSnapshot) -> str:
-    # A local publication has no reader filter: every loaded page is visible.
+    # The snapshot already carries only the authorized view (all pages locally).
     paths = "\n".join(sorted(page.path for page in snapshot.pages))
     return "sha256:" + hashlib.sha256(paths.encode("utf-8")).hexdigest()
 
@@ -117,25 +117,70 @@ _LIMITS = {
 }
 
 
+class RequestStore(Protocol):
+    """Persistence for request facts: one JSON-able record per request key."""
+
+    def lock(self, key: str) -> AbstractContextManager[None]: ...
+
+    def load(self, key: str) -> dict[str, Any] | None: ...
+
+    def save(self, key: str, state: dict[str, Any]) -> None: ...
+
+
 class QueryPlanner:
     """Run explicit plan steps against one pinned local Published Version.
 
-    Each request key is serialized by an OS-level lock in ``state_dir``. The
-    budget policy in force when a request is admitted is persisted with it and
-    pinned for every later resume or refinement, whatever this planner's config.
+    Each request key is serialized by an OS-level lock in ``state_dir``, or by
+    the trusted host's ``store``. The budget policy in force when a request is
+    admitted is persisted with it and pinned for every later resume or
+    refinement, whatever this planner's config.
+
+    ``view`` is a trusted host's authorization: it maps each resolved snapshot
+    to the reader's visible pages, and every lookup, Entity resolution, graph
+    step, ranking, count and visible-set identity runs only over that view.
+    ``view_identity`` names that authorization; every reuse of a key must match it.
+    A pinned ``location`` version must match the request's version on every reuse.
+
+    Optional trusted host hooks: ``admit(version)`` verifies a requested version
+    after the step's reservation and before any load (once per request);
+    ``retrieve(snapshot, question, limit)`` returns ``(rows, backend, fallback)``
+    for basic mode; ``bound(rows)`` returns ``(delivered, omitted)`` per call;
+    ``check(input)`` refuses a step's input before that step does any work (a
+    replay of completed steps executes nothing and is not checked).
     """
 
     def __init__(
         self,
         location: PublishedFilesystemLocation,
-        state_dir: str | Path,
+        state_dir: str | Path | None = None,
         *,
         config: Mapping[str, Any] | None = None,
+        view: Callable[[KnowledgeBaseSnapshot], Sequence[CompiledPage]] | None = None,
+        store: RequestStore | None = None,
+        view_identity: str | None = None,
+        admit: Callable[[str], None] | None = None,
+        retrieve: Callable[
+            [KnowledgeBaseSnapshot, str, int], tuple[list[RetrievalResult], str, str | None]
+        ]
+        | None = None,
+        bound: Callable[[list[RetrievalResult]], tuple[list[RetrievalResult], list[dict[str, Any]]]]
+        | None = None,
+        check: Callable[[dict[str, Any]], None] | None = None,
     ) -> None:
         if not isinstance(location, PublishedFilesystemLocation):
             raise TypeError("QueryPlanner needs a PublishedFilesystemLocation")
+        if (state_dir is None) == (store is None):
+            raise TypeError("QueryPlanner needs exactly one of state_dir or store")
         self._location = location
-        self._state_dir = Path(state_dir)
+        self._store: RequestStore
+        if store is not None:
+            self._store = store
+        elif state_dir is not None:
+            self._store = _FileRequestStore(Path(state_dir))
+        self._view = view
+        self._view_identity = view_identity
+        self._admit, self._retrieve, self._bound = admit, retrieve, bound
+        self._check = check
         section = (config or {}).get("query_plan") or {}
         self._budget_enabled = section.get("work_budget_enabled") is True
 
@@ -150,6 +195,8 @@ class QueryPlanner:
             state = self._load(key)
             if state is not None:
                 return self._resume(state, request)
+            if self._check is not None:
+                self._check(request)
             version = self._location.version or self._location.read_pointer()
             if version is None:
                 raise KnowledgeBaseError(
@@ -160,6 +207,8 @@ class QueryPlanner:
                 "key": key,
                 "input": request,
                 "kb_identity": self._kb_identity(),
+                "view_identity": self._view_identity,
+                "admission": "pending" if self._admit is not None else None,
                 "published_version": version,
                 "visible_set": None,
                 "snapshot_fingerprint": None,
@@ -209,6 +258,8 @@ class QueryPlanner:
                     "with different input; resume it first"
                 )
             if pending is None:
+                if self._check is not None:
+                    self._check(request)  # refused before it becomes the pending step
                 state["pending"] = {"step": "refinement", "input": request}
                 self._save(state)
             return self._step(state)
@@ -286,6 +337,8 @@ class QueryPlanner:
 
     def _step(self, state: dict[str, Any]) -> QueryPlanResult:
         pending = state["pending"]
+        if self._check is not None:
+            self._check(pending["input"])  # the input this step executes, before any work
         request, refinement = pending["input"], pending["step"] == "refinement"
         mode = request["mode"]
         plan: dict[str, Any] = {
@@ -299,6 +352,7 @@ class QueryPlanner:
             "ambiguous_seeds": [],
             "capabilities": [],
             "fallbacks": [],
+            "omitted": [],
         }
         evidence: list[RetrievalResult] = []
         context: list[str] = []
@@ -318,6 +372,15 @@ class QueryPlanner:
             # One reservation covers loading, seed lookup and the retrieval; each
             # graph call reserves its own.
             self._reserve(state)
+            if state.get("admission") == "pending":
+                if self._admit is None:
+                    raise ValueError(
+                        f"request key conflict: {state['key']!r} awaits verification of its "
+                        "requested Published Version; resume it"
+                    )
+                self._admit(state["published_version"])  # after reservation, before loading
+                state["admission"] = "verified"
+                self._save(state)
             snapshot = self._snapshot(state)
             plan["visible_set"] = state["visible_set"]
             outcome, reason = self._run(state, snapshot, request, plan, evidence, context)
@@ -398,7 +461,8 @@ class QueryPlanner:
             )
         limit = request.get("limit", _DEFAULT_LIMIT)
         plan["limit"] = limit
-        plan["capabilities"].append("zero-index lexical retrieval")
+        if mode != "basic" or self._retrieve is None:
+            plan["capabilities"].append("zero-index lexical retrieval")
         retrieve: dict[str, Any] = {}
         if mode != "basic":
             scope = request.get("scope", GRAPH_SCOPE_DISCOVERY)
@@ -447,15 +511,29 @@ class QueryPlanner:
                 retrieve = {"graph_seed_titles": titles, "graph_max_depth": depth}
             retrieve.update(graph_scope=scope, graph_direction=direction)
         self._check_deadline(state)  # loading or graph work may have crossed it
-        rows = snapshot.retrieve(state["input"]["question"], limit=limit, **retrieve)
+        question = state["input"]["question"]
+        if mode == "basic" and self._retrieve is not None:
+            rows, backend, fallback = self._retrieve(snapshot, question, limit)
+            plan["capabilities"].append(f"{backend} retrieval")
+            if fallback is not None:
+                plan["fallbacks"].append(fallback)
+        else:
+            rows = snapshot.retrieve(question, limit=limit, **retrieve)
         policy = state.get("budget_policy")
+        # Already supplied: no new charge, no repeated text, no share of the per-call cap.
+        delivered = {item for step in state["progress"] for item in step["evidence_ids"]}
+        if policy is not None:
+            delivered.update(state["ledger"]["evidence_ids"])
+        rows = [row for row in rows if row.evidence.id not in delivered]
+        if self._bound is not None:
+            # Per-call limits apply before delivery is recorded; omitted units stay unassessable.
+            rows, omitted = self._bound(rows)
+            plan["omitted"].extend(omitted)
         if policy is None:
             evidence.extend(rows)
         else:
             ledger = state["ledger"]
             for row in rows:
-                if row.evidence.id in ledger["evidence_ids"]:
-                    continue  # already supplied: no new charge, no repeated text
                 if len(ledger["evidence_ids"]) >= policy["evidence_units"]:
                     raise _BudgetExhausted(
                         f"evidence unit limit {policy['evidence_units']} reached; "
@@ -510,11 +588,36 @@ class QueryPlanner:
                 f"request key conflict: {state['key']!r} was started against another "
                 "Knowledge Base root"
             )
+        pinned = self._location.version
+        if pinned is not None and pinned != state["published_version"]:
+            raise ValueError(
+                f"request key conflict: {state['key']!r} is bound to another Published Version"
+            )
+        if state.get("view_identity") != self._view_identity:
+            raise ValueError(
+                f"request key conflict: {state['key']!r} was started under another authorized view"
+            )
 
     def _snapshot(self, state: dict[str, Any]) -> KnowledgeBaseSnapshot:
         snapshot = PublishedFilesystemLocation(
             self._location.path, version=state["published_version"]
         ).resolve()
+        # Readers never build indexes: retrieval stays in memory, never in the version tree.
+        snapshot = msgspec.structs.replace(
+            snapshot,
+            knowledge_base=msgspec.structs.replace(snapshot.knowledge_base, index_dir=None),
+        )
+        if self._view is not None:
+            # Authorize before any lookup: hidden pages leave the loaded view entirely.
+            pages = list(self._view(snapshot))
+            paths = {page.path for page in pages}
+            kb = snapshot.knowledge_base
+            kb = msgspec.structs.replace(
+                kb,
+                pages=pages,
+                canonical_pages={p: b for p, b in kb.canonical_pages.items() if p in paths},
+            )
+            snapshot = msgspec.structs.replace(snapshot, knowledge_base=kb)
         fingerprint, visible = snapshot.fingerprint.digest, _visible_set(snapshot)
         if state["snapshot_fingerprint"] is None:
             state["snapshot_fingerprint"], state["visible_set"] = fingerprint, visible
@@ -526,13 +629,40 @@ class QueryPlanner:
             )
         return snapshot
 
+    def _lock(self, key: str) -> AbstractContextManager[None]:
+        _check_key(key)
+        return self._store.lock(key)
+
+    def _load(self, key: str) -> dict[str, Any] | None:
+        _check_key(key)
+        return self._store.load(key)
+
+    def _require(self, key: str) -> dict[str, Any]:
+        state = self._load(key)
+        if state is None:
+            raise ValueError(f"unknown request key: {key!r}")
+        return state
+
+    def _save(self, state: dict[str, Any]) -> None:
+        self._store.save(state["key"], state)
+
+
+def _check_key(key: str) -> None:
+    if not isinstance(key, str) or not key:
+        raise ValueError("request key must be a non-empty string")
+
+
+class _FileRequestStore:
+    """The local default: one JSON file and one OS-level lock per key in ``state_dir``."""
+
+    def __init__(self, state_dir: Path) -> None:
+        self._state_dir = state_dir
+
     def _path(self, key: str) -> Path:
-        if not isinstance(key, str) or not key:
-            raise ValueError("request key must be a non-empty string")
         return self._state_dir / f"{hashlib.sha256(key.encode('utf-8')).hexdigest()}.json"
 
     @contextmanager
-    def _lock(self, key: str) -> Iterator[None]:
+    def lock(self, key: str) -> Iterator[None]:
         """Serialize every read-modify-write of one key across processes."""
         import fcntl  # POSIX only; imported here so the package still imports elsewhere
 
@@ -545,20 +675,14 @@ class QueryPlanner:
         finally:
             os.close(descriptor)  # closing releases the flock
 
-    def _load(self, key: str) -> dict[str, Any] | None:
+    def load(self, key: str) -> dict[str, Any] | None:
         try:
             return json.loads(self._path(key).read_text(encoding="utf-8"))
         except FileNotFoundError:
             return None
 
-    def _require(self, key: str) -> dict[str, Any]:
-        state = self._load(key)
-        if state is None:
-            raise ValueError(f"unknown request key: {key!r}")
-        return state
-
-    def _save(self, state: dict[str, Any]) -> None:
-        path = self._path(state["key"])
+    def save(self, key: str, state: dict[str, Any]) -> None:
+        path = self._path(key)
         path.parent.mkdir(parents=True, exist_ok=True)
         descriptor, tmp = tempfile.mkstemp(dir=path.parent, prefix=path.stem, suffix=".tmp")
         try:
