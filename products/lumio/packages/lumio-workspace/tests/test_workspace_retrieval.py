@@ -286,6 +286,7 @@ def _published_fixture(
         auth_mode="local-token",
         private_root=tmp_path / "operations",
         retrieval_backend=backend,
+        retrieval_budget_enabled=True,
     )
     return config, v1, v2, residue
 
@@ -598,3 +599,57 @@ def test_scoped_evidence_preserves_version_and_hides_restricted(
             client, token, "read_knowledge", {"title": "Restart Runbook"}, 21
         )
         assert still_reads["found"] is True
+
+
+def test_retrieval_budget_switch_gates_count_and_text_caps(tmp_path: Path, monkeypatch) -> None:
+    on, _, _, _ = _published_fixture(tmp_path, monkeypatch, "zero-index")
+    config = replace(on, retrieval_budget_enabled=False)
+    token = _reader_token(config)
+
+    # Off (default): a count above 20 and Evidence text above 16,000 characters succeed.
+    with TestClient(create_app(config), base_url="https://workspace.test") as client:
+        for tool in ("search_knowledge", "retrieve_knowledge"):
+            assert _tool_result(client, token, tool, {"query": "quiesce", "limit": 21}, 50)
+        # An explicit smaller request still means what it says; zero stays invalid.
+        one = _tool_result(
+            client, token, "retrieve_knowledge", {"query": "quiesce", "limit": 1}, 51
+        )
+        assert len(one["results"]) == 1
+        assert _call_tool(client, token, "search_knowledge", {"query": "x", "limit": 0}, 52).json()[
+            "result"
+        ]["isError"]
+        appendix = _tool_result(
+            client, token, "retrieve_knowledge", {"query": "appendix", "limit": 21}, 53
+        )
+        assert appendix["omitted"] == []
+        texts = [r["evidence"]["text"] for r in appendix["results"]]
+        assert APPENDIX_FULL_TEXT in texts
+        assert appendix["text_characters"] == sum(map(len, texts)) > 16000
+
+    # On: both former caps apply unchanged, with truthful omission.
+    with TestClient(create_app(on), base_url="https://workspace.test") as client:
+        for tool in ("search_knowledge", "retrieve_knowledge"):
+            refused = _call_tool(client, token, tool, {"query": "quiesce", "limit": 21}, 54)
+            assert refused.json()["result"]["isError"] is True
+            assert "between 1 and 20" in refused.json()["result"]["content"][0]["text"]
+        appendix = _tool_result(client, token, "retrieve_knowledge", {"query": "appendix"}, 55)
+        assert [r["evidence"]["text"] for r in appendix["results"]] == [APPENDIX_SHORT_TEXT]
+        assert len(appendix["omitted"]) == 1
+
+
+def test_retrieval_budget_switch_reads_only_an_explicit_true(monkeypatch) -> None:
+    from lumio_workspace.app import _env_flag
+
+    name = "LUMIO_WORKSPACE_RETRIEVAL_BUDGET_ENABLED"
+    monkeypatch.delenv(name, raising=False)
+    assert _env_flag(name) is False
+    for value, expected in (
+        ("true", True),
+        ("TRUE", True),
+        ("1", True),
+        ("false", False),
+        ("yes", False),
+        ("", False),
+    ):
+        monkeypatch.setenv(name, value)
+        assert _env_flag(name) is expected
