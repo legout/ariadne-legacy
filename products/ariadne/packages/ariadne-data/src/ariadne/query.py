@@ -84,7 +84,9 @@ from ariadne.discovery import MISSING_CATALOG, _DiscoverySession
 from ariadne.execution import (  # pyright: ignore[reportMissingImports] — drift
     DeadlineBudget,
     DuckDBExecution,
+    NoDeadline,
     assert_single_statement,
+    query_deadline,
 )
 
 # The grain guard lives in ariadne.grain (shared with the validate audit — mvp-5
@@ -156,7 +158,7 @@ class _QueryRuntimeSession(_DiscoverySession):
         project_root: str | Path | None = None,
         query_limits: dict | None = None,
         response_measure=None,
-        deadline_budget: DeadlineBudget | None = None,
+        deadline_budget: DeadlineBudget | NoDeadline | None = None,
         skipped_sources: dict[str, str] | None = None,
     ):
         """The public ``QueryRuntime.open_project`` factory supplies the
@@ -212,9 +214,7 @@ class _QueryRuntimeSession(_DiscoverySession):
         self._request_budget = deadline_budget
         self._execution = DuckDBExecution(
             source_registry,
-            budget=deadline_budget
-            if deadline_budget is not None
-            else DeadlineBudget(self._limits["execution_seconds"]),
+            budget=deadline_budget if deadline_budget is not None else query_deadline(self._limits),
         )
         # The connection/catalog aliases preserve the historical runtime surface
         # (consumers close via con; list_datasets reads the catalog).
@@ -334,7 +334,7 @@ class _QueryRuntimeSession(_DiscoverySession):
             }
         return cache
 
-    def _claim_operation_budget(self) -> DeadlineBudget:
+    def _claim_operation_budget(self) -> DeadlineBudget | NoDeadline:
         """One remaining-seconds budget per operation (spec 0014 §6, fix pass
         1 finding 1): a runtime constructed INSIDE a request (CLI invocation /
         lazy MCP factory) draws its FIRST operation from the very budget that
@@ -344,7 +344,7 @@ class _QueryRuntimeSession(_DiscoverySession):
         if self._request_budget is not None:
             budget, self._request_budget = self._request_budget, None
             return budget
-        return DeadlineBudget(self._limits["execution_seconds"])
+        return query_deadline(self._limits)
 
     def _discard_request_budget(self) -> None:
         """Request-budget hygiene. Invariant: a
@@ -373,7 +373,7 @@ class _QueryRuntimeSession(_DiscoverySession):
             raise ValueError(self._skipped[min(names)])
 
     @contextmanager
-    def _phase(self, budget: DeadlineBudget):
+    def _phase(self, budget: DeadlineBudget | NoDeadline):
         """One guarded operation phase: the shared budget arms
         the owned connection's interrupt for bind, live audits and bounded
         collection, and a budget spent at the phase boundary — including an
@@ -390,7 +390,7 @@ class _QueryRuntimeSession(_DiscoverySession):
                 raise query_results.deadline_refusal(budget.seconds) from exc
             raise
 
-    def _collect(self, sql: str, budget: DeadlineBudget):
+    def _collect(self, sql: str, budget: DeadlineBudget | NoDeadline):
         """Bounded collection of one compiled statement under the operation's
         budget: all-or-nothing on the overflow facts — a row
         or cell overflow is the structured refusal, with observed lower
@@ -1501,7 +1501,7 @@ class QueryRuntime:
         cls,
         project: str | Path,
         *,
-        deadline_budget: DeadlineBudget | None = None,
+        deadline_budget: DeadlineBudget | NoDeadline | None = None,
         discovery: _DiscoverySession | None = None,
         admission_record: dict | None = None,
     ) -> _QueryRuntimeSession:

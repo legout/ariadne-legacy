@@ -1370,6 +1370,7 @@ def test_published_pages_form_a_discovery_graph_through_markdown_links(tmp_path,
     related = snapshot.related_pages("event_count", scope="discovery", direction="both")
     assert "All events count" in related
     assert any("sanctioned SQL" in title for title in related)
+
     # the edges themselves, read through Lumio's extracted references
     def targets(title):
         return {r.target_title for r in snapshot.extracted_references(title)}

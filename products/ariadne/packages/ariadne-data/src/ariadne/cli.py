@@ -27,7 +27,7 @@ from ariadne import (
     query_results,  # pyright: ignore[reportAttributeAccessIssue] — drift: analyzer binds the venv copy
 )
 from ariadne.discovery import DiscoveryRuntime
-from ariadne.execution import DeadlineBudget  # pyright: ignore[reportMissingImports] — drift
+from ariadne.execution import query_deadline  # pyright: ignore[reportMissingImports] — drift
 from ariadne.planner import PlannerError
 from ariadne.query import QueryRuntime  # pyright: ignore[reportMissingImports] — drift
 from ariadne.query_results import QueryResultError  # pyright: ignore[reportMissingImports] — drift
@@ -375,7 +375,7 @@ def _query(args: argparse.Namespace) -> dict:
     discovery._refuse_unsupported("get_metric")
     runtime = QueryRuntime.open_project(
         args.project,
-        deadline_budget=DeadlineBudget(limits["execution_seconds"]),
+        deadline_budget=query_deadline(limits),
         discovery=discovery if discovery._managed is not None else None,
     )
     try:
@@ -494,7 +494,7 @@ def _dispatch(args: argparse.Namespace, stdin: Any) -> int:
         discovery._refuse_unsupported("query_detail")
         runtime = QueryRuntime.open_project(
             args.project,
-            deadline_budget=DeadlineBudget(limits["execution_seconds"]),
+            deadline_budget=query_deadline(limits),
             discovery=discovery if discovery._managed is not None else None,
         )
         try:
@@ -508,7 +508,7 @@ def _dispatch(args: argparse.Namespace, stdin: Any) -> int:
         limits = query_results.load_host_query_limits(args.project)
         runtime = QueryRuntime.open_project(
             args.project,
-            deadline_budget=DeadlineBudget(limits["execution_seconds"]),
+            deadline_budget=query_deadline(limits),
             discovery=discovery if discovery._managed is not None else None,
         )
         try:

@@ -741,8 +741,17 @@ def test_a_budget_spent_after_the_fetch_refuses(served, capsys, monkeypatch):
     from ariadne import preview, query_results
 
     now = [0.0]
-    real = preview.DeadlineBudget
-    monkeypatch.setattr(preview, "DeadlineBudget", lambda s: real(s, clock=lambda: now[0]))
+    from ariadne.execution import DeadlineBudget
+
+    registry = served / "ariadne.yaml"
+    doc = yaml.safe_load(registry.read_text(encoding="utf-8"))
+    doc["query"] = {"deadline_budget_enabled": True}  # the clock is opt-in (ADR-0030)
+    registry.write_text(yaml.safe_dump(doc, sort_keys=False), encoding="utf-8")
+    monkeypatch.setattr(
+        preview,
+        "query_deadline",
+        lambda limits: DeadlineBudget(limits["execution_seconds"], clock=lambda: now[0]),
+    )
     finalize = query_results.finalize_response
 
     def slow_finalize(*a, **k):

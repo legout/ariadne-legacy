@@ -10,7 +10,7 @@ from pathlib import Path
 
 from ariadne import query_results
 from ariadne.discovery import DiscoveryRuntime
-from ariadne.execution import DeadlineBudget
+from ariadne.execution import query_deadline
 from ariadne.query import DeferredQueryRuntime, QueryRuntime
 from ariadne.serve import build_app
 
@@ -19,11 +19,11 @@ def build(project: Path, toolset: str = "combined"):
     project = Path(project).resolve()
 
     def runtime():
-        seconds = query_results.load_host_query_limits(project)["execution_seconds"]
+        limits = query_results.load_host_query_limits(project)
         discovery = DiscoveryRuntime.open_project(project)
         return QueryRuntime.open_project(
             project,
-            deadline_budget=DeadlineBudget(seconds),
+            deadline_budget=query_deadline(limits),
             discovery=discovery if discovery._managed is not None else None,
         )
 

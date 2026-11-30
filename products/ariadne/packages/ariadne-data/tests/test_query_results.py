@@ -388,6 +388,15 @@ def admitted_project(tmp_path_factory):
     return make
 
 
+def _enable_deadline(project):
+    """Opt a project in to the SQL clock (ADR-0030 A:query.deadline) through its
+    real ariadne.yaml; the clock-driven refusal scenarios below need it on."""
+    registry = project / "ariadne.yaml"
+    document = yaml.safe_load(registry.read_text(encoding="utf-8")) or {}
+    document["query"] = {"deadline_budget_enabled": True}
+    registry.write_text(yaml.safe_dump(document, sort_keys=False), encoding="utf-8")
+
+
 def make_runtime(served, **limits):
     """The host-owned ceilings ride the project's operator config (tightening
     only); no-limits calls reset the section to the defaults."""
@@ -398,7 +407,7 @@ def make_runtime(served, **limits):
     document = yaml.safe_load(registry.read_text(encoding="utf-8"))
     # ADR-0030 A:query.output: the caps these tests exercise apply only with
     # the operator switch on; pass output_budget_enabled=False to test off.
-    document["query"] = {"output_budget_enabled": True, **limits}
+    document["query"] = {"output_budget_enabled": True, "deadline_budget_enabled": True, **limits}
     registry.write_text(yaml.safe_dump(document, sort_keys=False), encoding="utf-8")
     return ProjectRuntime.open_project(project)
 
@@ -1097,6 +1106,8 @@ def test_query_result_limits(case, served, admitted_project, tmp_path, monkeypat
         "non_result_request_discards_the_request_budget",
         "interrupted_collection_refuses",
         "fresh_budget_no_inherited_cancellation",
+        "switch_off_runs_beyond_the_former_ceiling_with_no_clock",
+        "switch_on_applies_the_former_ceiling",
     ],
 )
 def test_query_deadline_contract(case, served, admitted_project, tmp_path, monkeypatch, capsys):
@@ -1131,6 +1142,7 @@ def test_query_deadline_contract(case, served, admitted_project, tmp_path, monke
         from ariadne.query import QueryRuntime as ProjectRuntime
 
         project = admitted_project(tmp_path / "proj")
+        _enable_deadline(project)
         rt = ProjectRuntime.open_project(project)
         for jump_after in (2, 4, 6):  # deterministic expiry at varying phase points
             monkeypatch.setattr(execution, "_deadline_clock", _stepped_clock(jump_after))
@@ -1165,6 +1177,7 @@ def test_query_deadline_contract(case, served, admitted_project, tmp_path, monke
         from ariadne import cli
 
         project = admitted_project(tmp_path / "proj")
+        _enable_deadline(project)
         monkeypatch.setattr(execution, "_deadline_clock", _stepped_clock(3))
         code = cli.main(
             ["query", "event_count", "--project", str(project)],
@@ -1244,6 +1257,31 @@ def test_query_deadline_contract(case, served, admitted_project, tmp_path, monke
                 finally:
                     rt._execution.con = con
         assert spy.interrupted
+
+    elif case == "switch_off_runs_beyond_the_former_ceiling_with_no_clock":
+        # a clock far past the former 20 s ceiling at every reading; with the
+        # switch off (through the real loader) nothing is timed or refused, and
+        # no watchdog thread is ever started
+        monkeypatch.setattr(execution, "_deadline_clock", _jumped_clock())
+        started = []
+        real_timer = threading.Timer
+        monkeypatch.setattr(
+            threading, "Timer", lambda *a, **k: started.append(a) or real_timer(*a, **k)
+        )
+        rt = make_runtime(served, deadline_budget_enabled=False, execution_seconds=1)
+        result = asyncio.run(rt.get_metric("total"))
+        assert result["rows"] == [{"total": 60.0}] and result["result"]["complete"] is True
+        assert started == []
+        # numeric validation of the key stays when the clock is inactive
+        with pytest.raises(ValueError, match="execution_seconds"):
+            query_results.effective_limits({"execution_seconds": 21})
+        with pytest.raises(ValueError, match="deadline_budget_enabled"):
+            query_results.effective_limits({"deadline_budget_enabled": "yes"})
+
+    elif case == "switch_on_applies_the_former_ceiling":
+        monkeypatch.setattr(execution, "_deadline_clock", _jumped_clock())
+        with pytest.raises(ValueError, match="deadline"):
+            make_runtime(served, execution_seconds=1)
 
     elif case == "fresh_budget_no_inherited_cancellation":
         rt = make_runtime(served)

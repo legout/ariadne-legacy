@@ -21,6 +21,10 @@ mcp_response_bytes  Complete MCP tool-result envelope        131,072
 execution_seconds  Shared execution deadline                20 s
 ===========  ============================================  =====================
 
+The row/cell/byte ceilings apply only with ``query.output_budget_enabled:
+true`` and the deadline only with ``query.deadline_budget_enabled: true``
+(ADR-0030; both default off; the numeric keys are validated either way).
+
 An optional ``query:`` section in the host project's ``ariadne.yaml`` may only
 TIGHTEN them (integers for rows/bytes, finite positive seconds; booleans,
 zero, negatives, NaN/inf, unknown keys and attempted increases are rejected),
@@ -46,6 +50,9 @@ DEFAULT_QUERY_LIMITS: dict[str, float | int | bool] = {
     # ADR-0030 A:query.output — the on/off switch is a plain boolean, never a
     # numeric sentinel; the four byte/row ceilings below apply only when True.
     "output_budget_enabled": False,
+    # ADR-0030 A:query.deadline — same plain boolean; execution_seconds below
+    # is the active clock only when True (still validated when False).
+    "deadline_budget_enabled": False,
     "max_rows": 1000,
     "response_bytes": 65536,
     "cell_bytes": 16384,
@@ -364,6 +371,12 @@ def effective_limits(section: dict | None) -> dict:
     if not isinstance(flag, bool):
         raise ValueError(f"query.output_budget_enabled must be true or false, got {flag!r}")
     limits["output_budget_enabled"] = flag
+    deadline_flag = section.get("deadline_budget_enabled", False)
+    if not isinstance(deadline_flag, bool):
+        raise ValueError(
+            f"query.deadline_budget_enabled must be true or false, got {deadline_flag!r}"
+        )
+    limits["deadline_budget_enabled"] = deadline_flag
     for key in _INT_LIMIT_KEYS:
         if key not in section:
             continue

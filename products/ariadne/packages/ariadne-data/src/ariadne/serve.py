@@ -86,7 +86,11 @@ from ariadne import (
 )
 from ariadne.authoring import AuthoringProject
 from ariadne.discovery import DiscoveryRuntime, _DiscoverySession
-from ariadne.execution import DeadlineBudget  # pyright: ignore[reportMissingImports] — drift
+from ariadne.execution import (  # pyright: ignore[reportMissingImports] — drift
+    DeadlineBudget,
+    NoDeadline,
+    query_deadline,
+)
 
 # The grain guidance constant lives in ariadne.grain; it stays importable from
 # this module for backward compatibility (tests import it from here).
@@ -126,8 +130,9 @@ _QUERY_RECORDS_REQUEST_SCHEMA: dict = {
     "description": (
         "One bounded record request (spec 0014 §3): a requested top-N selection "
         "of records from one known catalog dataset — never SQL, never a metric. "
-        "Overflow policy: the deadline always, and the row/cell/byte guards "
-        "when the host enables query.output_budget_enabled, refuse "
+        "Overflow policy: the deadline (query.deadline_budget_enabled) and the "
+        "row/cell/byte guards (query.output_budget_enabled), each only when the host "
+        "enables it, refuse "
         "all-or-nothing (spec 0014 §§4–5); narrow the request or selected "
         "fields to fit."
     ),
@@ -778,10 +783,11 @@ def build_app(facade: FacadeSource, *, project: str | Path = ".", toolset: str =
                     NULLS LAST, remaining selected columns appended as the
                     disclosed deterministic tie order), optional limit (default 10,
                     positive integer, at most 1,000 and the host row ceiling).
-                    Overflow policy: the deadline always, and the row/cell/byte
-                    guards when the host enables query.output_budget_enabled,
-                    refuse the whole answer all-or-nothing rather than returning
-                    a partial prefix; narrow the request to fit.
+                    Overflow policy: the deadline (query.deadline_budget_enabled) and
+                    the row/cell/byte guards (query.output_budget_enabled), each
+                    only when the host enables it, refuse the whole answer
+                    all-or-nothing rather than returning a partial prefix; narrow the
+                    request to fit.
             """
             try:
                 runtime = _runtime()
@@ -1364,7 +1370,7 @@ def main(argv: list[str] | None = None) -> int:
         print(f"error: --project {args.project}: {exc}", file=sys.stderr)
         return 1
 
-    def _new_runtime(budget: DeadlineBudget | None = None) -> _QueryRuntimeSession:
+    def _new_runtime(budget: DeadlineBudget | NoDeadline | None = None) -> _QueryRuntimeSession:
         discovery = (
             cast(DeferredQueryRuntime, facade).discovery
             if isinstance(facade, DeferredQueryRuntime)
@@ -1397,8 +1403,7 @@ def main(argv: list[str] | None = None) -> int:
         return DiscoveryRuntime.open_project(project)
 
     def _deferred_runtime() -> _QueryRuntimeSession:
-        seconds = query_results.load_host_query_limits(project)["execution_seconds"]
-        return _new_runtime(DeadlineBudget(seconds))
+        return _new_runtime(query_deadline(query_results.load_host_query_limits(project)))
 
     facade: FacadeSource
     if args.toolset == "authoring":
