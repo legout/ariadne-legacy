@@ -2,6 +2,7 @@ import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-a
 import { randomUUID } from "node:crypto";
 import { stat } from "node:fs/promises";
 import { basename, resolve } from "node:path";
+import { planKnowledge, parseQuery } from "./query.ts";
 import { uploadExactBytes } from "./upload.ts";
 
 const SERVER = "lumio-workspace";
@@ -210,6 +211,40 @@ export default function (pi: ExtensionAPI) {
     },
   });
 
+  pi.registerCommand("workspace-query", {
+    description:
+      "Planned retrieval: /workspace-query <question> [--mode basic|local|path] [--key K] " +
+      "[--resume] [--refine JSON] [--assess ID,ID]",
+    handler: async (args, ctx) => {
+      applyModelPolicy(ctx);
+      if (missing || !url) {
+        ctx.ui.notify("Configure the Lumio workspace before querying; check /workspace.", "warning");
+        return;
+      }
+      if (authMode !== "local-token") {
+        ctx.ui.notify("/workspace-query currently requires explicit local-token mode.", "warning");
+        return;
+      }
+      if (!modelAllowed) {
+        ctx.ui.notify(`Workspace query blocked before any request for model ${modelName(ctx)}.`, "warning");
+        return;
+      }
+      try {
+        const request = parseQuery(args);
+        const result = await planKnowledge(url, process.env.LUMIO_WORKSPACE_API_TOKEN ?? "", request.arguments);
+        // The result is workspace content; mark it so the disclosure guard covers retained history.
+        pi.appendEntry(DISCLOSURE_ENTRY);
+        pi.sendUserMessage(
+          `plan_knowledge ${request.arguments.action} key=${request.arguments.key}` +
+            (request.generatedKey ? " (generated; pass --key to resume, refine or assess)" : "") +
+            ` returned:\n${JSON.stringify(result, null, 2)}`,
+        );
+      } catch (error) {
+        ctx.ui.notify(error instanceof Error ? error.message : String(error), "warning");
+      }
+    },
+  });
+
   pi.registerCommand("workspace", {
     description: "Show Lumio workspace connection guidance and model disclosure status",
     handler: async (_args, ctx) => {
@@ -234,6 +269,7 @@ export default function (pi: ExtensionAPI) {
         authMode === "local-token"
           ? "Use /mcp to inspect the token-authenticated connection. " +
             "Use /workspace-upload <source-id> <path> [retry=<key>] for exact bytes. " +
+            "Use /workspace-query <question> [--key K] for planned retrieval. " +
             "Browser sign-in is separate."
           : "Use /mcp to inspect the connection and sign in with the pre-registered public client. " +
             "No client secret is configured in Pi.";

@@ -66,6 +66,11 @@ this first (`operations-notes.md`, `supplier-brief.pdf`,
    repeating the same invocation, and a lost key or changed bytes cannot be
    recovered.
 
+   To ask a planned question, use `/workspace-query <question> [--key K]`
+   (then `--resume`, `--refine <json>` or `--assess <id,id>` with the same
+   `--key`). The result is shown as returned; it was only exercised against
+   a synthetic loopback server, which says nothing about a live service.
+
 2. **Inspect the retained conversion** with `read_source_material`: it
    returns the actual processor (LiteParse for PDF, AnyDoc for DOCX) and any
    `incomplete` truncation signal. Never describe truncated output as
