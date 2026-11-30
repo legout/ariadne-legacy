@@ -81,6 +81,11 @@ _PROFILING_LIMIT_KEYS = frozenset(
     {"execution_seconds", "sample_rows", "response_bytes", "work_budget_enabled"}
 )
 
+# ADR-0030 A:authoring.validation_round — the three bounded validation/repair
+# rounds per proposal apply only when the trusted operator sets
+# ``authoring.validation_round_budget_enabled: true`` in ariadne.yaml.
+DEFAULT_AUTHORING_LIMITS = {"validation_round_budget_enabled": False}
+
 
 def _finite_positive(value: object, where: str) -> None:
     """One numeric limit must be a FINITE positive number (K3 fix pass,
@@ -298,6 +303,45 @@ def project_profiling_limits(project: str | Path) -> dict:
                 f"got {flag!r}"
             )
         limits["work_budget_enabled"] = flag
+    return limits
+
+
+def project_authoring_limits(project: str | Path) -> dict:
+    """The operator's authoring switches (ADR-0030 A:authoring.validation_round):
+    the optional ``authoring.validation_round_budget_enabled`` boolean (default
+    false) of the HOST ``ariadne.yaml``. A candidate's committed file is inert,
+    no request can set it, and an invalid section is an explicit error."""
+    registry_path = Path(project) / "ariadne.yaml"
+    limits = dict(DEFAULT_AUTHORING_LIMITS)
+    if not registry_path.is_file():
+        return limits
+    try:
+        doc = yaml.safe_load(registry_path.read_text(encoding="utf-8")) or {}
+    except yaml.YAMLError as exc:
+        raise ValueError(f"{registry_path}: not valid YAML: {exc}") from None
+    if not isinstance(doc, dict):
+        raise ValueError(f"{registry_path}: top level is not a mapping")
+    section = doc.get("authoring")
+    if section is None:
+        return limits
+    if not isinstance(section, dict):
+        raise ValueError(
+            f"{registry_path}: 'authoring' must be a mapping with the optional keys "
+            f"{sorted(limits)}"
+        )
+    unknown = sorted(set(section) - set(limits))
+    if unknown:
+        raise ValueError(
+            f"{registry_path}: 'authoring' carries unsupported key(s) {unknown}; "
+            f"allowed: {sorted(limits)}"
+        )
+    flag = section.get("validation_round_budget_enabled", False)
+    if not isinstance(flag, bool):
+        raise ValueError(
+            f"{registry_path}: authoring.validation_round_budget_enabled must be true or "
+            f"false, got {flag!r}"
+        )
+    limits["validation_round_budget_enabled"] = flag
     return limits
 
 

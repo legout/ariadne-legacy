@@ -327,8 +327,8 @@ staged artifacts: there is no staged route or automatic artifact import.
    chat memory.
 7. **validate, look at the diff, then STOP for the human.** `ariadne validate`
    finalizes the generated artifacts and validates the EXACT final revision
-   against the granted source identities (bounded repair rounds, never reset by
-   another commit); `ariadne draft status` shows the generation and whether the
+   against the granted source identities (three bounded repair rounds only when the operator enables
+   `authoring.validation_round_budget_enabled`; never reset by another commit); `ariadne draft status` shows the generation and whether the
    draft is stale; `ariadne diff` summarizes the draft against the served
    state. When the served revision moved past the draft's base, the draft is
    stale: tell the human to run `ariadne draft rebase` — never merge or reset
