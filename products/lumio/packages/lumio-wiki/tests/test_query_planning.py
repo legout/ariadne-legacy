@@ -330,3 +330,190 @@ def test_existing_retrieve_and_stdio_tool_surface_unchanged(publication):
         "health",
         "status",
     ]
+
+
+# --- #313 review fix pass: one focused test per accepted finding. ---
+
+
+def _fail_retrieve_once(monkeypatch):
+    original = lw.KnowledgeBase.retrieve
+    calls = []
+
+    def failing_once(kb, *args, **kwargs):
+        calls.append(1)
+        if len(calls) == 1:
+            raise RuntimeError("adapter failed")
+        return original(kb, *args, **kwargs)
+
+    monkeypatch.setattr(lw.KnowledgeBase, "retrieve", failing_once)
+
+
+def test_resume_against_other_root_or_content_conflicts(tmp_path, monkeypatch):
+    first, other = tmp_path / "first", tmp_path / "other"
+    _publish(first, "v1", {"runbook.md": _page("Runbook", "runbook", "beacon first KB")})
+    _publish(other, "v1", {"runbook.md": _page("Runbook", "runbook", "beacon other KB")})
+    request = _input("basic")
+    _planner(first, tmp_path).start("kb", request)
+    with pytest.raises(ValueError, match="(?i)conflict"):
+        _planner(other, tmp_path).resume("kb", request)
+    # Same root and version label, different content: an unfinished request conflicts.
+    _fail_retrieve_once(monkeypatch)
+    with pytest.raises(RuntimeError):
+        _planner(first, tmp_path).start("swap", request)
+    import shutil
+
+    shutil.rmtree(first)
+    _publish(first, "v1", {"runbook.md": _page("Runbook", "runbook", "beacon swapped")})
+    with pytest.raises(ValueError, match="(?i)conflict"):
+        _planner(first, tmp_path).resume("swap", request)
+
+
+def test_same_key_requests_are_serialized_across_writers(publication, tmp_path, monkeypatch):
+    import threading
+
+    entered, release = threading.Event(), threading.Event()
+    original = PublishedFilesystemLocation.resolve
+
+    def slow_first(location):
+        if not entered.is_set():
+            entered.set()
+            release.wait(5)
+        return original(location)
+
+    monkeypatch.setattr(PublishedFilesystemLocation, "resolve", slow_first)
+    errors = []
+
+    def run(question):
+        try:
+            _planner(publication, tmp_path).start("race", {"question": question, "mode": "basic"})
+        except ValueError as exc:
+            errors.append(str(exc))
+
+    first = threading.Thread(target=run, args=("beacon",))
+    first.start()
+    assert entered.wait(5)
+    second = threading.Thread(target=run, args=("different",))
+    second.start()
+    second.join(1)
+    release.set()
+    first.join(5)
+    second.join(5)
+    assert len(errors) == 1
+    assert "conflict" in errors[0]
+
+
+def test_enabled_budget_reserves_before_loading_and_resume_checks_deadline_first(
+    publication, tmp_path, monkeypatch
+):
+    qp = importlib.import_module("lumio_wiki.query_planning")
+    calls = []
+
+    def failing_resolve(location):
+        calls.append(1)
+        raise lw.KnowledgeBaseError("load failed")
+
+    monkeypatch.setattr(PublishedFilesystemLocation, "resolve", failing_resolve)
+    request = _input("basic")
+    with pytest.raises(lw.KnowledgeBaseError):
+        _planner(publication, tmp_path, enabled=True).start("early", request)
+    facts = _planner(publication, tmp_path, enabled=True).read("early")
+    assert facts["ledger"]["knowledge_operations"] == 1
+    deadline = facts["deadline"]
+    monkeypatch.setattr(qp.time, "time", lambda: deadline + 1)
+    result = _planner(publication, tmp_path, enabled=True).resume("early", request)
+    assert result.outcome == "budget_exhausted"
+    assert "deadline" in result.reason
+    assert calls == [1]
+
+
+def test_enabled_budget_policy_is_pinned_to_the_request(publication, tmp_path):
+    request = _input("basic")
+    _planner(publication, tmp_path, enabled=True).start("pinned", request)
+    result = _planner(publication, tmp_path).refine("pinned", request)
+    facts = _planner(publication, tmp_path).read("pinned")
+    assert facts["ledger"]["refinements"] == 1
+    assert "budget" in result.plan
+
+
+def test_enabled_evidence_accounting_is_cumulative_per_distinct_unit(tmp_path):
+    big = tmp_path / "big"
+    _publish(big, "v1", {"big.md": _page("Big", "big", "beacon " + "x" * 25_000)})
+    planner = _planner(big, tmp_path, enabled=True)
+    request = _input("basic")
+    steps = [planner.start("big", request), planner.refine("big", request)]
+    supplied = sum(len(row.evidence.text) for step in steps for row in step.evidence)
+    assert supplied <= 48_000
+    assert planner.read("big")["ledger"]["evidence_characters"] == supplied
+    many = tmp_path / "many"
+    _publish(
+        many,
+        "v1",
+        {f"p{i:02}.md": _page(f"Page {i:02}", f"p{i:02}", "beacon evidence") for i in range(33)},
+    )
+    planner = _planner(many, tmp_path, enabled=True)
+    planner.start("fits", {**request, "limit": 31})
+    result = planner.refine("fits", {**request, "limit": 32})
+    assert result.outcome != "budget_exhausted"
+    assert len(planner.read("fits")["ledger"]["evidence_ids"]) == 32
+
+
+def test_resume_replays_completed_outcome_and_local_context_counts_as_progress(tmp_path):
+    root = tmp_path / "ctx"
+    _publish(
+        root,
+        "v1",
+        {
+            "alpha.md": _page("Alpha", "alpha", "lighthouse. See [Beta](beta.md)."),
+            "beta.md": _page("Beta", "beta", "harbour"),
+        },
+    )
+    planner = _planner(root, tmp_path)
+    basic = {"question": "lighthouse", "mode": "basic"}
+    planner.start("replay", basic)
+    stalled = planner.refine("replay", basic)
+    assert stalled.reason == "no-progress"
+    replayed = planner.resume("replay", basic)
+    assert (replayed.outcome, replayed.reason) == ("unsupported", "no-progress")
+    assert len(planner.read("replay")["progress"]) == 2
+    local = {"question": "lighthouse", "mode": "local", "seeds": ["Alpha"], "depth": 0}
+    planner.start("context", local)
+    deeper = planner.refine("context", {**local, "depth": 1})
+    assert deeper.reason != "no-progress"
+
+
+def test_stable_entity_id_seed_resolves_and_legacy_title_does_not(tmp_path):
+    root = tmp_path / "ids"
+    legacy = (
+        '---\ntitle: "Legacy"\ntags: []\nsummary: "Test page"\nlifecycle: approved\n'
+        'visibility: public\nsources:\n  - id: "fixture"\n    title: "Fixture"\n---\n\n'
+        "# Legacy\n\nbeacon Legacy.\n"
+    )
+    _publish(
+        root,
+        "v1",
+        {"alpha.md": _page("Alpha", "alpha", "beacon Alpha."), "legacy.md": legacy},
+    )
+    planner = _planner(root, tmp_path)
+    by_id = planner.start("id", _input("local", seeds=["entity:alpha"], depth=0))
+    assert by_id.outcome != "needs_clarification"
+    assert by_id.plan["resolved_entity_ids"] == ["entity:alpha"]
+    by_title = planner.start("legacy", _input("local", seeds=["Legacy"], depth=0))
+    assert by_title.plan["resolved_entity_ids"] == []
+    assert not by_title.evidence
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        {"question": "beacon", "mode": "basic", "limit": None},
+        {"question": "beacon", "mode": "local", "seeds": ["Alpha"], "scope": []},
+        {"question": "beacon", "mode": "local", "seeds": ["Alpha"], "direction": 1},
+        {"question": "beacon", "mode": "local", "seeds": ["Alpha"], "depth": None},
+    ],
+)
+def test_malformed_present_fields_rejected_before_state(publication, tmp_path, capsys, bad):
+    state = tmp_path / "requests"
+    args = ["query-plan", str(publication), "--state-dir", str(state), "--key", "bad"]
+    assert main([*args, "--input", json.dumps(bad)]) == 2
+    assert capsys.readouterr().err.startswith("error:")
+    assert not list(state.glob("*.json"))
