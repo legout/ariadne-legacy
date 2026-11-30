@@ -384,7 +384,11 @@ def test_profile_refuses_a_merged_profile_free_source_inheriting_a_served_profil
     monkeypatch.setattr(
         authoring_inputs,
         "project_profiling_limits",
-        lambda project: {"execution_seconds": 5, "response_bytes": 10_000},
+        lambda project: {
+            "execution_seconds": 5,
+            "response_bytes": 10_000,
+            "work_budget_enabled": True,
+        },
     )
 
     def never_open(**kwargs):

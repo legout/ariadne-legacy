@@ -73,8 +73,13 @@ DEFAULT_PROFILING_LIMITS = {
     "execution_seconds": 20.0,  # one total budget: setup + sampling + statistics + FK
     "sample_rows": 1000,  # ceiling for an EXPLICIT requested per-table sample only
     "response_bytes": 64 * 1024,  # the complete serialized profile payload
+    # ADR-0030 A:profiling.work — the three finite ceilings above apply only when the
+    # operator sets ``profiling.work_budget_enabled: true`` in the trusted ariadne.yaml.
+    "work_budget_enabled": False,
 }
-_PROFILING_LIMIT_KEYS = frozenset({"execution_seconds", "sample_rows", "response_bytes"})
+_PROFILING_LIMIT_KEYS = frozenset(
+    {"execution_seconds", "sample_rows", "response_bytes", "work_budget_enabled"}
+)
 
 
 def _finite_positive(value: object, where: str) -> None:
@@ -239,7 +244,8 @@ def project_profiling_limits(project: str | Path) -> dict:
     """The effective operator-owned profiling ceilings of one project
     (spec0035 §8 "Source-boundary disposition: authoring profiling limits,
     2026-11-11"): the built-in defaults tightened or RAISED by the
-    HUMAN-MANAGED host config's optional ``profiling:`` section — unlike the
+    HUMAN-MANAGED host config's optional ``profiling:`` section (the ceilings
+    apply only with ``profiling.work_budget_enabled: true``) — unlike the
     tighten-only ``inspection:`` rules above, the operator may raise or lower
     each finite positive ceiling (rows/bytes strict positive integers,
     booleans invalid; seconds a finite positive number). Read from the HOST
@@ -284,7 +290,31 @@ def project_profiling_limits(project: str | Path) -> dict:
             continue
         _finite_positive_int(section[key], f"{registry_path}: profiling.{key}")
         limits[key] = section[key]
+    if "work_budget_enabled" in section:
+        flag = section["work_budget_enabled"]
+        if not isinstance(flag, bool):
+            raise ValueError(
+                f"{registry_path}: profiling.work_budget_enabled must be true or false, "
+                f"got {flag!r}"
+            )
+        limits["work_budget_enabled"] = flag
     return limits
+
+
+def profiling_deadline(limits: dict):
+    """The profiling clock: a real budget only when ``profiling.work_budget_enabled``."""
+    from ariadne import execution
+
+    return (
+        execution.DeadlineBudget(limits["execution_seconds"])
+        if limits["work_budget_enabled"]
+        else execution.NoDeadline()
+    )
+
+
+def profiling_payload_bytes(limits: dict) -> int | None:
+    """The complete-profile byte ceiling, or None (unbounded) while the switch is off."""
+    return limits["response_bytes"] if limits["work_budget_enabled"] else None
 
 
 def _input_root(project: str | Path) -> Path:

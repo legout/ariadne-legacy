@@ -281,8 +281,9 @@ def approve_sources(project: Path, view: dict, record: dict, kind: dict, stdin, 
         ):
             raise ApprovalRefused("the source identity changed during the prompt — nothing changed")
         # live checks inside the transaction: any failure raises before the grant
-        # the host-owned profiling deadline bounds setup and catalog reads: an unreachable
-        # remote cannot hold the project lock (spec 0040 §3.4.2.4)
+        # failure containment under the project lock (owner decision, PR 327): the finite
+        # host setup deadline applies here even when profiling.work_budget_enabled is off, so
+        # an unreachable remote cannot hold the lock (spec 0040 §3.4.2.4)
         limits = authoring_inputs.project_profiling_limits(project)
         owned = execution.DuckDBExecution(
             authoring_sources.identity_registry(new, bindings),

@@ -749,7 +749,7 @@ def profile_served(project: str | Path) -> dict:
     """``ariadne profile``: profile the APPROVED served sources of a managed project —
     the identities bound by the served release, plus source grants (spec 0040 §3.1.2).
     Refuses when nothing is granted. Locked connection, host profiling ceilings."""
-    from ariadne import authoring_inputs, authoring_sources, execution, proposals
+    from ariadne import authoring_inputs, authoring_sources, proposals
 
     project = Path(project).resolve()
     proposals.refuse_unsupported_project(project)
@@ -780,7 +780,7 @@ def profile_served(project: str | Path) -> dict:
     limits = authoring_inputs.project_profiling_limits(project)
     return profile(
         registry=registry,
-        budget=execution.DeadlineBudget(limits["execution_seconds"]),
-        payload_bytes=limits["response_bytes"],
+        budget=authoring_inputs.profiling_deadline(limits),
+        payload_bytes=authoring_inputs.profiling_payload_bytes(limits),
         locked=True,
     )
