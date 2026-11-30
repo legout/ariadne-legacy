@@ -67,8 +67,6 @@ MCP_JSON = {
         "ariadne": {
             "command": "ariadne",
             "args": ["serve", "--project", "."],
-            "lifecycle": "lazy",
-            "requestTimeoutMs": 120000,
         }
     }
 }

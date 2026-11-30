@@ -80,6 +80,14 @@ def test_scaffold_creates_native_kb_and_expected_inputs(tmp_path):
     ):
         assert (target / rel).is_file(), rel
     assert not (target / ".mcp.json").exists()  # default omits MCP config
+    # opt-in MCP config: the project-bound server only, no client timeout or launch policy
+    mcp_target = tmp_path / "mcp"
+    mcp_target.mkdir()
+    git(mcp_target, "init", "-q")
+    init._scaffold(mcp_target, "urn:uuid:test", tmp_path / "profile.json", with_mcp=True)
+    assert json.loads((mcp_target / ".mcp.json").read_text(encoding="utf-8")) == {
+        "mcpServers": {"ariadne": {"command": "ariadne", "args": ["serve", "--project", "."]}}
+    }
     assert (target / "data").is_dir()
     assert not (target / "context_layer").exists()  # the retired layout is gone
     # the profile stays machine-local: outside the repository, never tracked
