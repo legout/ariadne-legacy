@@ -529,10 +529,11 @@ def _dispatch(args: argparse.Namespace, stdin: Any) -> int:
     raise UsageError(f"unknown command {command!r}")
 
 
-def _effective_error_budget(args: argparse.Namespace | None) -> float:
+def _effective_error_budget(args: argparse.Namespace | None) -> float | None:
     try:
         root = args.project if args is not None and getattr(args, "project", None) else Path.cwd()
-        return query_results.load_host_query_limits(root)["response_bytes"]
+        limits = query_results.load_host_query_limits(root)
+        return limits["response_bytes"] if limits["output_budget_enabled"] else None
     except Exception:
         return query_results.DEFAULT_QUERY_LIMITS["response_bytes"]
 
@@ -552,7 +553,9 @@ def main(argv: list[str] | None = None, stdin: Any = None) -> int:
             error["code"] = exc.code
             if exc.candidates:
                 error["candidates"] = list(exc.candidates)
-        error = query_results.bounded_error_object(error, _effective_error_budget(args))
+        budget = _effective_error_budget(args)
+        if budget is not None:
+            error = query_results.bounded_error_object(error, budget)
         print(json.dumps({"error": error}), file=sys.stderr)
         return 1
 

@@ -42,7 +42,10 @@ from typing import Any
 
 import yaml  # pyright: ignore[reportMissingImports] — analysis env may lack site-packages
 
-DEFAULT_QUERY_LIMITS: dict[str, float | int] = {
+DEFAULT_QUERY_LIMITS: dict[str, float | int | bool] = {
+    # ADR-0030 A:query.output — the on/off switch is a plain boolean, never a
+    # numeric sentinel; the four byte/row ceilings below apply only when True.
+    "output_budget_enabled": False,
     "max_rows": 1000,
     "response_bytes": 65536,
     "cell_bytes": 16384,
@@ -357,6 +360,10 @@ def effective_limits(section: dict | None) -> dict:
     if unknown:
         allowed = sorted(QUERY_LIMIT_KEYS)
         raise ValueError(f"query limits carry unsupported key(s) {unknown}; allowed: {allowed}")
+    flag = section.get("output_budget_enabled", False)
+    if not isinstance(flag, bool):
+        raise ValueError(f"query.output_budget_enabled must be true or false, got {flag!r}")
+    limits["output_budget_enabled"] = flag
     for key in _INT_LIMIT_KEYS:
         if key not in section:
             continue
@@ -505,6 +512,8 @@ def account_rows(limits: dict, envelope: dict, rows: list[dict]) -> None:
     complete unrestricted JSON. The final exact whole-envelope check
     (:func:`finalize_response`) runs only after these parts already fit, so
     it is bounded work on an already-fitting answer."""
+    if not limits["output_budget_enabled"]:
+        return
     budget = limits["response_bytes"]
     total = 2  # the outer braces
     for key, value in envelope.items():
@@ -531,6 +540,8 @@ def finalize_response(limits: dict, result: dict, *, response_measure=None) -> N
     transport representation when the adapter supplied a measure (spec 0014
     §4 guard 5) — the MCP measure counts the SDK's escaped text, not just the
     inner dict."""
+    if not limits["output_budget_enabled"]:
+        return
     size = result_json_bytes(result)
     if size > limits["response_bytes"]:
         raise byte_limit_refusal(

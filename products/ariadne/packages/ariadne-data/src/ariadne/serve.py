@@ -371,11 +371,11 @@ def _mcp_error_envelope_bytes(tool_name: str, exc: BaseException) -> int:
     return _wire_bytes(call_result)
 
 
-def _bounded_tool_error(tool_name: str, exc: BaseException, mcp_budget: float):
+def _bounded_tool_error(tool_name: str, exc: BaseException, mcp_budget: float | None):
     """Fix pass 1, finding 2c: a FITTING generic error keeps
     the SDK's verbatim error path (return None to re-raise); an oversized
     error representation is replaced by the bounded explicit refusal."""
-    if _mcp_error_envelope_bytes(tool_name, exc) <= mcp_budget:
+    if mcp_budget is None or _mcp_error_envelope_bytes(tool_name, exc) <= mcp_budget:
         return None
     return _refusal(query_results.oversized_error_refusal())
 
@@ -393,7 +393,10 @@ def _typed_navigation_result(tool, result, project):
     helper, which assumes ``structured_output=False``. Oversized required
     content refuses whole; the returned isError ``CallToolResult`` passes
     through ``convert_result`` untouched."""
-    budget = query_results.load_host_query_limits(project)["mcp_response_bytes"]
+    limits = query_results.load_host_query_limits(project)
+    if not limits["output_budget_enabled"]:
+        return result
+    budget = limits["mcp_response_bytes"]
     size = _wire_bytes(tool.fn_metadata.convert_result(result))
     if size > budget:
         return _refusal(
@@ -506,14 +509,15 @@ def build_app(facade: FacadeSource, *, project: str | Path = ".", toolset: str =
                         )
             return runtime
 
-        def _tool_mcp_budget() -> float:
+        def _tool_mcp_budget() -> float | None:
             """The effective MCP envelope ceiling for bounding GENERIC tool
             errors: the live runtime's host limits
             when reachable — even mid-construction failure — else the built-in."""
             try:
-                return _runtime()._limits["mcp_response_bytes"]
+                limits = _runtime()._limits
             except Exception:
                 return query_results.DEFAULT_QUERY_LIMITS["mcp_response_bytes"]
+            return limits["mcp_response_bytes"] if limits["output_budget_enabled"] else None
 
         # --- the five query/ad-hoc tools (unchanged) ---
 

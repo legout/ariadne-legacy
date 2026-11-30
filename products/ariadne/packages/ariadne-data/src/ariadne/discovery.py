@@ -639,6 +639,8 @@ class _DiscoverySession:
         if self._project is None:
             return
         limits = query_results.load_host_query_limits(self._project)
+        if not limits["output_budget_enabled"]:
+            return
         size = query_results.result_json_bytes(result)
         if size > limits["response_bytes"]:
             raise query_results.byte_limit_refusal(
