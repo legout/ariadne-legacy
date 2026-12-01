@@ -22,15 +22,27 @@ Acceptance criteria covered:
 
 from __future__ import annotations
 
+import json
 import re
 from pathlib import Path
 
+import msgspec
+from lumio_wiki import fingerprint_sources
+from lumio_wiki.cli import main
 from lumio_wiki.knowledge_base import (
     GRAPH_DIRECTION_BOTH,
     GRAPH_DIRECTION_OUTGOING,
     GRAPH_SCOPE_CANONICAL,
     GRAPH_SCOPE_DISCOVERY,
     KnowledgeBase,
+    _FilesystemKbSource,
+    canonical_content,
+)
+from lumio_wiki.location import (
+    MANIFEST_OBJECT,
+    PublishedFilesystemLocation,
+    published_pointer_path,
+    published_version_path,
 )
 from lumio_wiki.records import (
     CLAIM_STATUS_ACCEPTED,
@@ -42,6 +54,7 @@ from lumio_wiki.records import (
     RetrievalTrace,
     Source,
 )
+from lumio_wiki.s3_location import S3Pointer, build_published_manifest
 
 COMMON = "Lumio common term"
 
@@ -324,7 +337,7 @@ def _expansion_stage(results: list[RetrievalResult]):
     return next(s for r in results for s in r.trace.stages if s.name == "graph-expansion")
 
 
-def test_trace_distinguishes_claim_and_extracted_origins():
+def test_trace_distinguishes_claim_and_extracted_origins(tmp_path, capsys):
     kb = _graph_kb()
     discovery = kb.retrieve(
         COMMON,
@@ -347,6 +360,72 @@ def test_trace_distinguishes_claim_and_extracted_origins():
     # Canonical scope follows only the accepted claim edge A -> B; the
     # extracted-reference-only neighbor C stays ineligible.
     assert _titles(canonical) == {"A", "B"}
+
+    root = tmp_path / "published"
+    version = published_version_path(root, "v1")
+    version.mkdir(parents=True)
+    (version / "lumio.yaml").write_text(
+        'version: 2\nmode: categorized\ncategories:\n  - name: concepts\n'
+        'ontology:\n  entity_types:\n    concept: {}\n  predicates:\n'
+        '    operated-by:\n      subject_types: [concept]\n      object_types: [concept]\n'
+        '    capacity:\n      subject_types: [concept]\n      literal_kind: string\n',
+        encoding="utf-8",
+    )
+    pages = version / "concepts"
+    pages.mkdir()
+    alpha = (
+        '---\nid: "entity:a"\ntitle: "A"\nentity_types: [concept]\ntags: [test]\n'
+        'summary: "A summary"\nlifecycle: approved\nvisibility: public\n'
+        'sources:\n  - id: fixture\n    title: Fixture\nclaims:\n'
+        '  - id: claim:a-operated-by-b\n    predicate: operated-by\n'
+        '    object: "entity:b"\n    status: accepted\n    evidence:\n'
+        '      - lines: [4, 4]\n'
+        '  - id: claim:a-capacity\n    predicate: capacity\n'
+        '    value: "large"\n    value_type: string\n    status: accepted\n    evidence:\n'
+        '      - lines: [4, 4]\n'
+        '---\n# A\n\nSee [B](beta.md).\nTeam B operates A.\n'
+    )
+    (pages / "alpha.md").write_text(alpha, encoding="utf-8")
+    (pages / "beta.md").write_text(
+        '---\nid: "entity:b"\ntitle: "B"\nentity_types: [concept]\ntags: [test]\n'
+        'summary: "B summary"\nlifecycle: approved\nvisibility: public\n'
+        'sources:\n  - id: fixture\n    title: Fixture\n---\n# B\n', encoding="utf-8"
+    )
+    content = canonical_content(_FilesystemKbSource(version))
+    manifest = build_published_manifest("v1", fingerprint_sources(version).digest, content)
+    (version / MANIFEST_OBJECT).write_bytes(msgspec.json.encode(manifest))
+    published_pointer_path(root).write_bytes(msgspec.json.encode(S3Pointer(version="v1")))
+    snapshot = PublishedFilesystemLocation(root, version="v1").resolve()
+    assert snapshot.validation_report.is_valid, str(snapshot.validation_report)
+    assert snapshot.lookup_by_title("A")[0].body_start_line == 26
+
+    args = [
+        "paths", str(root), "A", "B", "--published-version", "v1",
+        "--scope", "discovery", "--graph-context",
+    ]
+    assert main([*args, "--json"]) == 0
+    payload = json.loads(capsys.readouterr().out)
+    graph = json.dumps(payload["graph_context"], sort_keys=True)
+    for fact in ("entity:a", "entity:b", "operated-by", "claim:a-operated-by-b", "large"):
+        assert fact in graph
+    assert "claim" in graph.lower()
+    assert "extract" in graph.lower() or "markdown-link" in graph.lower()
+    assert "omitted" in payload["graph_context"]
+    evidence = payload["evidence"]
+    assert len(evidence) == 1
+    assert evidence[0]["evidence"]["text"] == "Team B operates A."
+    assert evidence[0]["citation"]["page_title"] == "A"
+    assert evidence[0]["citation"]["relative_path"] == "concepts/alpha.md"
+    assert evidence[0]["citation"]["line_start"] == 29
+    assert evidence[0]["citation"]["line_end"] == 29
+
+    assert main(args) == 0
+    rendered = capsys.readouterr().out
+    for fact in ("A", "B", "operated-by", "large", "Team B operates A.",
+                 "concepts/alpha.md", "29", "v1"):
+        assert fact in rendered
+    assert "claim" in rendered.lower() and "navigation" in rendered.lower()
+    assert "omit" in rendered.lower()
 
 
 def test_trace_discloses_lifecycle_filter_and_excludes_disputed_claims():
