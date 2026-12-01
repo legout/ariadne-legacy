@@ -314,6 +314,10 @@ class QueryPlanner:
             if pending is None:
                 if self._check is not None:
                     self._check(request)  # refused before it becomes the pending step
+                if self._unbound_budget_refusal(state):
+                    last = state["progress"][-1]
+                    if last["step"] == "refinement" and last["input"] == request:
+                        return msgspec.convert(state["result"], QueryPlanResult)
                 state["pending"] = {"step": "refinement", "input": request}
                 self._save(state)
             return self._step(state)
@@ -685,10 +689,18 @@ class QueryPlanner:
         if state["outcome"] != "sufficient" and state.get("pending") is not None:
             # Retry the unfinished step with its own input under the remaining allowance.
             return self._step(state)
-        # Completed steps are replayed as recorded, never re-executed (§9); the record
-        # holds Evidence identities and coverage only, so replay supplies no new text.
-        self._check_projection_binding(state)
+        # Recheck binding before returning protected metadata, even on a replay (§9).
+        if not self._unbound_budget_refusal(state):
+            self._check_projection_binding(state)
         return msgspec.convert(state["result"], QueryPlanResult)
+
+    @staticmethod
+    def _unbound_budget_refusal(state: dict[str, Any]) -> bool:
+        return (
+            state["outcome"] == "budget_exhausted"
+            and state["input"]["mode"] == "global"
+            and "published_version" not in state["result"]["plan"]
+        )
 
     # ------------------------------------------------------------------
     # Plan execution.
@@ -717,6 +729,7 @@ class QueryPlanner:
         context: list[str] = []
         policy = state.get("budget_policy")
         snapshot = None
+        unbound_refusal = False
         try:
             if policy is not None:
                 ledger = state["ledger"]
@@ -749,9 +762,7 @@ class QueryPlanner:
             plan["visible_set"] = state["visible_set"]
             outcome, reason = self._run(state, snapshot, request, plan, evidence, context)
         except _BudgetExhausted as exc:
-            if mode == "global" and snapshot is None:
-                # A spent follow-up may still return metadata from the old binding.
-                self._check_projection_binding(state)
+            unbound_refusal = mode == "global" and snapshot is None
             outcome, reason = "budget_exhausted", str(exc)
         seen = {
             item for step in state["progress"] for item in step["evidence_ids"] + step["context"]
@@ -781,9 +792,14 @@ class QueryPlanner:
             }
         )
         state["outcome"], state["reason"], state["pending"] = outcome, reason, None
-        if policy is not None:
-            plan["budget"] = self._budget_facts(state)
-        plan.update(outcome=outcome, reason=reason, progress=len(state["progress"]))
+        if unbound_refusal:
+            # No reservation means no binding check; return only caller input and the stop.
+            plan = {key: plan[key] for key in ("key", "question", "mode")}
+        else:
+            if policy is not None:
+                plan["budget"] = self._budget_facts(state)
+            plan["progress"] = len(state["progress"])
+        plan.update(outcome=outcome, reason=reason)
         result = QueryPlanResult(plan=plan, evidence=evidence, outcome=outcome, reason=reason)
         record = msgspec.structs.replace(
             result,

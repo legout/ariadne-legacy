@@ -535,9 +535,56 @@ def test_global_plan_keeps_authorized_pin_and_budgets_exact_reads(
         refined = ok(client, token, "refine", "historical-a", understanding=query)
         assert refined["plan"]["global_context"]["report_set_id"] == a
 
+        def spent_refinement(key, request, reason):
+            reads = []
+            read_bytes = Path.read_bytes
+
+            def observe_read(path):
+                if path.is_relative_to(config.published_path) or path.is_relative_to(store):
+                    reads.append(path)
+                return read_bytes(path)
+
+            with monkeypatch.context() as patch:
+                patch.setattr(Path, "read_bytes", observe_read)
+                for action, understanding in (
+                    ("refine", request),
+                    ("refine", request),
+                    ("resume", query),
+                    ("start", query),
+                ):
+                    response = call(client, token, action, key, understanding=understanding)
+                    assert not reads, f"{action} read publication or report files: {reads}"
+                    assert not response["isError"], response
+                    result = response["structuredContent"]
+                    assert result == {
+                        "plan": {
+                            "key": key,
+                            "question": query["question"],
+                            "mode": "global",
+                            "outcome": "budget_exhausted",
+                            "reason": reason,
+                        },
+                        "evidence": [],
+                        "outcome": "budget_exhausted",
+                        "reason": reason,
+                    }
+                assert call(client, second, "refine", key, understanding=request)["isError"]
+
+        # coverage-b has used 16 operations; historical-a still has admitted A pinned.
+        spent_refinement(
+            "coverage-b", {**query, "limit": 5}, "knowledge operation limit 16 reached"
+        )
+        ok(client, token, "refine", "global-refine", understanding=query)  # second refinement
+        spent_refinement("global-refine", query, "refinement limit 2 reached")
+        deadline_reason = "deadline of 90 seconds reached"
+        with monkeypatch.context() as patch:
+            patch.setattr(planning, "time", SimpleNamespace(time=lambda: float("inf")))
+            spent_refinement("historical-a", query, deadline_reason)
+
         # Recovery left exact version and report bytes in place, but not proof of admission.
-        receipts = config.published_path / ".lumio-publication" / "receipts"
-        (receipts / f"{v2}.json").unlink()
+        receipt = config.published_path / ".lumio-publication" / "receipts" / f"{v2}.json"
+        receipt_bytes = receipt.read_bytes()
+        receipt.unlink()
         assert read(request_key="unverifiable-a", read_key="historical")["isError"]
         refused = {
             action: call(client, token, action, "unverifiable-a", understanding=query)["isError"]
@@ -549,13 +596,18 @@ def test_global_plan_keeps_authorized_pin_and_budgets_exact_reads(
             spent = read(request_key="unverifiable-a", read_key="spent")
             assert not spent["isError"], spent
             refusal = spent["structuredContent"]
-            assert refusal == {
-                "delivery": "budget_exhausted",
-                "reason": "deadline of 90 seconds reached",
-            }
+            assert refusal == {"delivery": "budget_exhausted", "reason": deadline_reason}
             retry = read(request_key="unverifiable-a", read_key="spent")
             assert not retry["isError"] and retry["structuredContent"] == refusal
-            assert call(client, token, "refine", "unverifiable-a", understanding=query)["isError"]
+            spent_refinement("unverifiable-a", query, deadline_reason)
+
+        receipt.write_bytes(receipt_bytes)
+        preview = lw.preview_delete_report_set(store=store, report_set_id=a)
+        lw.delete_report_set(
+            store=store, report_set_id=a, expected_preview=preview["preview_digest"]
+        )
+        assert read(request_key="global-a", read_key="r")["isError"]
+        spent_refinement("historical-a", query, deadline_reason)
 
 
 @pytest.mark.parametrize("workspace", [False, True], indirect=True)
