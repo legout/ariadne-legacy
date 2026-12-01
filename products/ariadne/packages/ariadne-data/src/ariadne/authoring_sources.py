@@ -819,7 +819,9 @@ def inputs(
     HOST-owned profiling ceilings, enforced only with
     ``profiling.work_budget_enabled: true``: one total finite time budget
     across setup/sampling/statistics/FK and a complete-profile payload
-    ceiling, with a request sample_rows never above the host ceiling.
+    ceiling, with a request sample_rows never above the host ceiling. The 16-document
+    per-call ceiling applies only with ``authoring.document_response_budget_enabled:
+    true``; the stable 20,000-char parts, roots and digest hold in both modes.
     Digests are stable across calls (same bytes, same digest)."""
     project = Path(project).resolve()
     record = proposals._load_record(project, proposal)
@@ -830,7 +832,10 @@ def inputs(
             f"expected {expected_revision[:12]}"
         )
     documents = list(documents)
-    if len(documents) > authoring_inputs.MAX_DOCUMENTS_PER_CALL:
+    if (
+        len(documents) > authoring_inputs.MAX_DOCUMENTS_PER_CALL
+        and authoring_inputs.project_authoring_limits(project)["document_response_budget_enabled"]
+    ):
         raise ValueError(
             f"{len(documents)} documents exceeds the per-call bound of "
             f"{authoring_inputs.MAX_DOCUMENTS_PER_CALL} — fetch document evidence "

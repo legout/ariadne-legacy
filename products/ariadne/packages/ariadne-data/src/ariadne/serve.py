@@ -988,8 +988,10 @@ def build_app(facade: FacadeSource, *, project: str | Path = ".", toolset: str =
             parts.
 
             Args:
-                documents: operator-placed input-area references; at most 16 per call,
-                    each inside the operator-configured roots.
+                documents: operator-placed input-area references; at most 16 per call only when the
+                    operator sets authoring.document_response_budget_enabled: true;
+                    each inside the operator-configured roots; 20,000 characters
+                    per document part either way.
                 part: which bounded part of each document's converted text.
                 sample_rows: optional positive per-table profile row bound.
             """
