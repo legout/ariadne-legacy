@@ -183,7 +183,7 @@ specific scenario; it cannot redefine the expected result.
 
 ## Next execution gate
 
-G1 and G2 are accepted. The owner approved G3's complete interface contract in spec0012 §7.6 on 2026-12-01 and authorized #119 execution with synthetic inputs and optional NetworkX qualification. The owner subsequently selected deterministic collision resolution and administrator-specified optional preparation budgets; §7.6 records those rules and their trusted configuration. #120/G4, epic V, real-provider/credential use, deployment and release remain separately gated. Refresh the #119 issue's owned files and evidence before dispatch.
+G1 and G2 are accepted. The owner approved G3's complete interface contract in spec0012 §7.6 on 2026-12-01 and authorized #119 execution with synthetic inputs and optional NetworkX qualification. The owner subsequently selected deterministic collision resolution and administrator-specified optional preparation budgets; §7.6 records those rules and their trusted configuration. The owner also approved capturing the verified publication namespace on filesystem/S3 Snapshots and reporting authorized ID-less pages as unclustered page references, without fabricating Entity IDs. #120/G4, epic V, real-provider/credential use, deployment and release remain separately gated. Refresh the #119 issue's owned files and evidence before dispatch.
 Specific prerequisites remain: #103's accepted managed view,  compatible optional NetworkX installation, #107 baseline evaluation
 before adoption, and authority for the final named host/model/fixture journey.
 Do not silently switch runtimes, weaken Evidence Bundles or narrow the approved
