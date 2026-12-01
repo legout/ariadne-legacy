@@ -783,15 +783,27 @@ def test_resolver_response_parts_stay_under_the_64kib_ceiling(tmp_path):
         for index in range(1, 6)
     }
     api, proposal = _candidate_with_pages(tmp_path / "medium", medium)
-    _set_discovery_switch(api, True)
-    part_one = api.resolve_term(proposal, "shared term")
-    assert len(part_one["matches"]) < 5  # the byte ceiling, not the count limit, bound this part
-    assert len(json.dumps(part_one).encode("utf-8")) < RESOLVE_TERM_MAX_BYTES
-    assert part_one["total_matches"] == 5 and part_one["truncated"] is True
-    part_two = api.resolve_term(proposal, "shared term", part=2)
-    assert len(json.dumps(part_two).encode("utf-8")) < RESOLVE_TERM_MAX_BYTES
-    assert part_two["complete"] is True
-    ids = [m["representation"] for m in part_one["matches"] + part_two["matches"]]
+
+    def pages():
+        out = []
+        for part in (1, 2):
+            page = api.resolve_term(proposal, "shared term", part=part)
+            meta = {k: v for k, v in page.items() if k != "matches"}
+            out.append(([m["representation"] for m in page["matches"]], meta, page))
+        return out
+
+    baseline = pages()  # switch absent
+    _set_discovery_switch(api, False)
+    assert [p[:2] for p in pages()] == [p[:2] for p in baseline]
+    _set_discovery_switch(api, True)  # the byte limit applies within the same logical page
+    enabled = pages()
+    assert [p[:2] for p in enabled] == [p[:2] for p in baseline]  # same IDs and continuation
+    assert baseline[0][1]["total_matches"] == 5 and baseline[0][1]["complete"] is True
+    assert baseline[1][0] == [] and baseline[1][1]["exhausted"] is True
+    for _ids, _meta, page in enabled:
+        assert len(json.dumps(page).encode("utf-8")) < RESOLVE_TERM_MAX_BYTES
+    assert any(m.get("elided") for m in enabled[0][2]["matches"])  # only elision differs
+    ids = baseline[0][0]
     assert ids == sorted(ids) and len(ids) == 5  # stable order, nothing dropped
 
 

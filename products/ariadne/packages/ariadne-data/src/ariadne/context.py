@@ -2403,41 +2403,33 @@ def _disclosed_entry(entry: dict, budget: int) -> dict:
     return bounded
 
 
-def _resolve_response_parts(
-    matches: list[dict], *, limit: int, max_bytes: int | None
-) -> list[list[dict]]:
-    """Deterministic response parts: at most ``limit`` matches per part (stable
-    part identity, always) AND, only with ``max_bytes`` (the enabled
-    ``discovery.result_budget_enabled`` ceiling, plan §2's 64 KiB), at most that
-    many serialized bytes per part. A part stops before exceeding the byte
-    budget; an entry too large for a whole part enters as its bounded
-    disclosure. ``max_bytes=None`` measures and elides nothing."""
-    budget = None if max_bytes is None else max_bytes - _RESOLVE_ENVELOPE_RESERVE
-    parts: list[list[dict]] = []
-    current: list[dict] = []
-    used = 0
-    for entry in matches:
-        if budget is None:
-            current.append(entry)
-            if len(current) >= limit:
-                parts.append(current)
-                current = []
-            continue
-        size = _entry_bytes(entry)
-        if size > budget:  # cannot fit a whole part alone: disclose it bounded
-            entry = _disclosed_entry(entry, budget)
-            size = _entry_bytes(entry)
-        if current and used + size + 1 > budget:  # +1: the list comma
-            parts.append(current)
-            current, used = [], 0
-        current.append(entry)
-        used += size + 1
-        if len(current) >= limit:
-            parts.append(current)
-            current, used = [], 0
-    if current or not parts:
-        parts.append(current)
-    return parts
+def _resolve_response_page(
+    matches: list[dict], *, limit: int, part: int, max_bytes: int | None
+) -> list[dict]:
+    """The logical page ``part`` (``limit`` matches per part, stable order: the
+    part identity, the same in both modes). Only with ``max_bytes`` (the enabled
+    ``discovery.result_budget_enabled`` ceiling, plan §2's 64 KiB) is the page's
+    serialized size bounded: the largest matches enter as their bounded
+    disclosure until it fits; a page that still cannot fit is refused
+    explicitly — matches never move to another part. ``None`` measures and
+    elides nothing."""
+    page = matches[(part - 1) * limit : part * limit]
+    if max_bytes is None:
+        return page
+    budget = max_bytes - _RESOLVE_ENVELOPE_RESERVE
+    sizes = [_entry_bytes(entry) + 1 for entry in page]  # +1: the list comma
+    for index in sorted(range(len(page)), key=lambda i: -sizes[i]):
+        if sum(sizes) <= budget:
+            break
+        page[index] = _disclosed_entry(page[index], budget)
+        sizes[index] = _entry_bytes(page[index]) + 1
+    if sum(sizes) > budget:
+        raise ValueError(
+            f"resolve_term part {part} cannot fit {max_bytes} bytes even with oversized "
+            "matches elided; the operator switch discovery.result_budget_enabled is on "
+            "— turn it off in ariadne.yaml or narrow the term"
+        )
+    return page
 
 
 def resolve_term(
@@ -2585,14 +2577,18 @@ def resolve_term_entries(
             page_matches = [enrich(match) for match in page_matches]
         matches.extend(page_matches)
     total = len(matches)
-    response_parts = _resolve_response_parts(
-        matches,
-        limit=limit,
-        max_bytes=RESOLVE_TERM_MAX_BYTES if result_budget_enabled else None,
-    )
-    parts = len(response_parts)
+    parts = max(1, -(-total // limit))
     exhausted = part > parts
-    returned = [] if exhausted else response_parts[part - 1]
+    returned = (
+        []
+        if exhausted
+        else _resolve_response_page(
+            matches,
+            limit=limit,
+            part=part,
+            max_bytes=RESOLVE_TERM_MAX_BYTES if result_budget_enabled else None,
+        )
+    )
     return {
         "request": query,
         "matches": returned,
