@@ -69,7 +69,12 @@ this first (`operations-notes.md`, `supplier-brief.pdf`,
    To ask a planned question, use `/workspace-query <question> [--key K]`
    (then `--resume`, `--refine <json>` or `--assess <id,id>` with the same
    `--key`). Local starts add `--seed TITLE` (repeatable); path starts add
-   `--from TITLE --to TITLE`; repeat the same arguments with `--resume`. The
+   `--from TITLE --to TITLE`; repeat the same arguments with `--resume`. Add
+   `--graph-context` to a local or path query to see accepted Claims and exact
+   Compiled Page passages. The path and navigation links are not Evidence. To
+   reread a delivered anchor, use `/workspace-query --key K --read-passage E --read-key R`.
+   Repeating the same read key returns metadata, not passage text; choose a
+   new read key for a deliberate reread on the original Published Version. The
    command's key is printed before the request. With Entra sign-in the
    command refuses; ask the agent to call the registered `plan_knowledge`
    tool instead. The result is shown as returned; it was only exercised against

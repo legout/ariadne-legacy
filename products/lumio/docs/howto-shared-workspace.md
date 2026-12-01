@@ -255,6 +255,18 @@ After an interrupted upload, repeat `/workspace-upload` with the same key and ex
 
 Use `/workspace-query <question> [--mode basic|local|path] [--seed TITLE]... [--from TITLE --to TITLE] [--key K]` for planned retrieval through `plan_knowledge` (local needs seeds, path exactly two; repeat the same arguments with `--resume`; the key is printed before the request; with Entra sign-in ask the agent to call the registered `plan_knowledge` tool); follow up with `--resume`, `--refine <json>` or `--assess <id,id>` and the same `--key` (a generated key is printed). Results are shown as the service returns them, with no client-side count, clamp or deadline, and the disclosure guard blocks the command before any request only when set to `enforce` with a non-allowlisted model. The client was exercised only against a synthetic loopback server (request sequence and key reuse); that is not evidence about a live service.
 
+For an exact passage linked to a local/path result, add `--graph-context`
+(`understanding.projection="graph_context"` in `plan_knowledge`). Accepted
+Claim anchors come first within the Evidence limit. Claims, paths and
+navigation-only links do not replace the cited Compiled Page passages.
+Use `/workspace-query --key K --read-passage E --read-key R`, or call
+`plan_knowledge` with `action="read_passage"`, `key`, `evidence_id`, and `read_key`.
+Only Claim anchors delivered to that request can be reread, on its original
+Published Version and authorized view. The same read key returns metadata
+only; use a new key for a deliberate reread while the plan is open or assessed
+sufficient. A fresh reread uses the original limits and, if enabled, debits
+one operation and the full delivered text again, not a second distinct unit.
+
 The service reuses the existing native processors: PDF uses LiteParse and retains only converter-supplied page numbers; DOCX uses AnyDoc and produces heading-based sections without invented page coordinates. Conversion retains the native 200,000-character, 200-section, 20-second, and archive bounds. Missing document extras, invalid input, conversion failure, and empty results are errors. `read_source_material` returns the actual processor and any `incomplete` truncation signal; the browser review shows the same conversion facts. Do not describe truncated output or coordinates the processor did not supply as complete or lossless.
 
 For `prepare_contribution`, explicitly choose and retain a separate stable preparation `retry_key` and the exact request, including its recovered `upload_id` values, source intents, pages, and any continuation task. Preparation returns the actual **`task_id`**; retain it for actor-scoped `get_task` status. If preparation was interrupted before that ID was learned, repeat the same preparation with the same key and exact request to recover the identified task, then call `get_task` once the task exists. If the actual `task_id` is already known, inspect it with `get_task` before any further preparation. A prepared receipt alone is not activation.

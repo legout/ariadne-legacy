@@ -31,6 +31,8 @@ from __future__ import annotations
 
 from typing import Any, Literal
 
+import msgspec
+
 from lumio_wiki.knowledge_base import (
     DEFAULT_GRAPH_MAX_DEPTH,
     DEFAULT_GRAPH_MAX_RESULTS,
@@ -64,6 +66,7 @@ __all__ = [
 
 GraphScope = Literal["canonical", "discovery"]
 GraphDirection = Literal["outgoing", "incoming", "both"]
+Projection = Literal["graph_context"]
 
 
 def _import_server() -> Any:
@@ -341,10 +344,118 @@ def status_rows(snapshot: KnowledgeBaseSnapshot) -> dict[str, Any]:
 # ---------------------------------------------------------------------------
 
 
-def build_server(location: KnowledgeBaseLocation) -> Any:
-    """Build the stdio MCP server bound to ONE Knowledge Base Location."""
+def _tool_error(message: str) -> Exception:
+    """A bounded, credential-free MCP tool error (``isError``), never a traceback."""
+    from mcp.server.mcpserver.exceptions import ToolError
+
+    return ToolError(message)
+
+
+def _typed_snapshot(
+    location: KnowledgeBaseLocation,
+    startup: tuple[str, str] | None,
+    projection: str | None,
+    published_version: str | None,
+) -> KnowledgeBaseSnapshot | None:
+    """The one fresh Snapshot for a typed call, or ``None`` for the untyped v1 form.
+
+    The typed form needs the operator's startup pin (version and content fingerprint)
+    and the caller's matching version: an equality check, never a selector.
+    """
+    if projection is None and published_version is None:
+        return None
+    if projection != "graph_context" or published_version is None:
+        raise _tool_error(
+            "the typed projection needs projection='graph_context' and published_version together"
+        )
+    if startup is None:
+        raise _tool_error(
+            "typed Graph Context needs a server started with --published-version on a "
+            "published or S3 location"
+        )
+    if published_version != startup[0]:
+        raise _tool_error("published_version does not match this server's pinned version")
+    try:
+        snapshot = _fresh_typed_snapshot(location)
+    except (KnowledgeBaseError, OSError) as exc:
+        raise _tool_error("the pinned Published Version is unavailable or invalid") from exc
+    if (snapshot.published_version, snapshot.fingerprint.digest) != startup:
+        raise _tool_error(
+            "the pinned Published Version no longer matches the content validated at startup"
+        )
+    return snapshot
+
+
+def _fresh_typed_snapshot(location: KnowledgeBaseLocation) -> KnowledgeBaseSnapshot:
+    if isinstance(location, S3Location):
+        # Typed calls must revalidate stored bytes, even when the version label is unchanged.
+        location = S3Location(
+            location.store, location.prefix, version=location.version, max_cached_versions=0
+        )
+    snapshot = open_knowledge_base(location)
+    _reject_invalid_snapshot(snapshot)
+    return snapshot
+
+
+def _startup_pin(
+    location: KnowledgeBaseLocation, snapshot: KnowledgeBaseSnapshot | None
+) -> tuple[str, str] | None:
+    """The operator's explicit pin: a pinned published/S3 location and its fingerprint."""
+    if location.kind == FILESYSTEM_LOCATION_KIND or getattr(location, "version", None) is None:
+        return None
+    if snapshot is None:
+        snapshot = _fresh_typed_snapshot(location)
+    if snapshot.published_version is None:
+        return None
+    return snapshot.published_version, snapshot.fingerprint.digest
+
+
+def typed_related_rows(snapshot: KnowledgeBaseSnapshot, title: str, **options: Any) -> dict:
+    """``related`` plus the typed ``graph_context`` and ``evidence`` from one Snapshot."""
+    from lumio_wiki.graph_context import project, resolve_seed
+
+    result, titles = project(
+        snapshot,
+        [resolve_seed(snapshot.knowledge_base, title)],
+        mode="local",
+        **options,
+    )
+    return {
+        "results": titles,
+        "scope": options["scope"],
+        "direction": options["direction"],
+        **msgspec.to_builtins(result),
+    }
+
+
+def typed_path_rows(
+    snapshot: KnowledgeBaseSnapshot, source: str, target: str, **options: Any
+) -> dict:
+    """``paths`` plus the typed ``graph_context`` and ``evidence`` from one Snapshot."""
+    from lumio_wiki.graph_context import project, resolve_seed
+
+    kb = snapshot.knowledge_base
+    result, path = project(
+        snapshot, [resolve_seed(kb, source), resolve_seed(kb, target)], mode="path", **options
+    )
+    rows: dict[str, Any] = {"found": path is not None}
+    if path is not None:
+        rows["path"] = path
+    rows.update(scope=options["scope"], direction=options["direction"])
+    return {**rows, **msgspec.to_builtins(result)}
+
+
+def build_server(
+    location: KnowledgeBaseLocation, *, startup: KnowledgeBaseSnapshot | None = None
+) -> Any:
+    """Build the stdio MCP server bound to ONE Knowledge Base Location.
+
+    A pinned published or S3 location retains its validated startup version and
+    fingerprint for the typed ``related``/``paths`` projection.
+    """
     server_factory = _import_server()
     server = server_factory("lumio-wiki")
+    pin = _startup_pin(location, startup)
 
     @server.tool()
     def search(query: str, limit: int = 20) -> dict[str, Any]:
@@ -365,8 +476,26 @@ def build_server(location: KnowledgeBaseLocation) -> Any:
         direction: GraphDirection = "outgoing",
         max_edges: int | None = None,
         max_results: int = DEFAULT_GRAPH_MAX_RESULTS,
+        projection: Projection | None = None,
+        published_version: str | None = None,
     ) -> dict[str, Any]:
-        """List pages related to a title; sorted rows with scope/direction."""
+        """List pages related to a title; sorted rows with scope/direction.
+
+        ``projection="graph_context"`` with the server's pinned ``published_version``
+        adds the typed Graph Context and exact anchor Evidence.
+        """
+        typed = _typed_snapshot(location, pin, projection, published_version)
+        if typed is not None:
+            return typed_related_rows(
+                typed,
+                title,
+                scope=scope,
+                direction=direction,
+                max_depth=depth,
+                max_edges=max_edges,
+                max_results=max_results,
+                relationship_type=relationship_type,
+            )
         return related_rows(
             open_knowledge_base(location),
             title,
@@ -386,8 +515,25 @@ def build_server(location: KnowledgeBaseLocation) -> Any:
         direction: GraphDirection = "outgoing",
         max_depth: int = DEFAULT_GRAPH_MAX_DEPTH,
         max_edges: int | None = None,
+        projection: Projection | None = None,
+        published_version: str | None = None,
     ) -> dict[str, Any]:
-        """Find the shortest directed path between two titles."""
+        """Find the shortest directed path between two titles.
+
+        ``projection="graph_context"`` with the server's pinned ``published_version``
+        adds the typed Graph Context and exact anchor Evidence.
+        """
+        typed = _typed_snapshot(location, pin, projection, published_version)
+        if typed is not None:
+            return typed_path_rows(
+                typed,
+                source,
+                target,
+                scope=scope,
+                direction=direction,
+                max_depth=max_depth,
+                max_edges=max_edges,
+            )
         return path_rows(
             open_knowledge_base(location),
             source,
@@ -466,6 +612,10 @@ def run_server(argument: str, published_version: str | None = None) -> int:
         location = FilesystemLocation(argument)
         snapshot = open_knowledge_base(location)
     _reject_invalid_snapshot(snapshot)
-    server = build_server(location)
+    server = (
+        build_server(location, startup=snapshot)
+        if published_version is not None
+        else build_server(location)
+    )
     server.run()  # stdio is the SDK default transport
     return 0

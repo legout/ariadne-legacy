@@ -196,6 +196,62 @@ def test_s3_binding_answers_search_and_serves_a_fresh_snapshot():
     )
     assert _call_tool(server, "search", {"query": "LanceDB"}) == {"results": []}
 
+    # Typed Graph Context needs the operator's pin and the caller's matching version.
+    import anyio
+    from mcp.server.mcpserver.exceptions import ToolError
+
+    def refused(target: Any, name: str, arguments: dict[str, Any]) -> str:
+        # In process the SDK raises its ToolError; over stdio it becomes ``isError``.
+        with pytest.raises(ToolError) as error:
+            anyio.run(lambda: target.call_tool(name, arguments))
+        assert "Traceback" not in str(error.value)
+        return str(error.value)
+
+    typed = {"source": "Lumio Overview", "target": "Acme Corp"}
+    projection = {"projection": "graph_context", "published_version": "v2"}
+    assert refused(server, "paths", {**typed, **projection})  # unpinned server
+    pinned = build_server(S3Location(store, "kb", version="v2"))
+    obstore.put(store, f"kb/{CURRENT_POINTER_OBJECT}", msgspec.json.encode(S3Pointer(version="v1")))
+    assert _call_tool(server, "search", {"query": "LanceDB"})["results"]
+    # The categorized "uses" Claim anchors section "Lumio Overview": hand-counted, the
+    # heading is file line 26 and the section runs to the body's last line, 28.
+    payload = _call_tool(pinned, "paths", {**typed, **projection})
+    assert (payload["found"], payload["path"]) == (True, ["Lumio Overview", "Acme Corp"])
+    assert "claim:lumio-overview-uses-acme" in json.dumps(payload["graph_context"])
+    (row,) = payload["evidence"]
+    assert row["evidence"]["id"] == "concepts/overview.md#L26-28"
+    assert row["evidence"]["text"] == (
+        "# Lumio Overview\n\nLumio is a deployable chat platform for trusted knowledge and data."
+    )
+    related = _call_tool(pinned, "related", {"title": "Lumio Overview", **projection})
+    assert related["results"] == ["Acme Corp"] and "graph_context" in related
+    # Untyped forms keep the exact v1 shapes on the pinned server.
+    assert _call_tool(pinned, "paths", typed) == {
+        "found": True,
+        "path": ["Lumio Overview", "Acme Corp"],
+        "scope": "canonical",
+        "direction": "outgoing",
+    }
+    for bad in (
+        {**typed, **projection, "published_version": "v1"},
+        {**typed, "projection": "graph_context"},
+        {**typed, "published_version": "v2"},
+        {**typed, "projection": "other", "published_version": "v2"},
+    ):
+        assert "claim:lumio-overview-uses-acme" not in refused(pinned, "paths", bad)
+    # An unresolved typed seed is a negative v1 shape with a disclosed omission.
+    miss = _call_tool(pinned, "paths", {**typed, **projection, "target": "Nobody"})
+    assert (miss["found"], "path" in miss, miss["evidence"]) == (False, False, [])
+    assert {"reason": "unresolved_seed"} in miss["graph_context"]["omitted"]
+    # An unchanged manifest cannot hide a missing passage behind the S3 location cache.
+    obstore.delete(store, "kb/v2/concepts/overview.md")
+    assert "unavailable or invalid" in refused(pinned, "paths", {**typed, **projection})
+    # Same label, internally valid replacement: the startup fingerprint no longer matches.
+    obsolete = [obj["path"] for batch in obstore.list(store, prefix="kb/v2") for obj in batch]
+    obstore.delete(store, obsolete)
+    _publish_version(store, "kb", "v2", VALID)
+    assert "content validated at startup" in refused(pinned, "paths", {**typed, **projection})
+
 
 def test_s3_startup_uri_path_binds_and_serves(tmp_path, monkeypatch):
     """The real ``mcp s3://...`` startup path end-to-end (MV1 coverage).
@@ -242,6 +298,7 @@ def test_s3_startup_uri_path_binds_and_serves(tmp_path, monkeypatch):
             served["ran"] = True
 
     # Stub the server runner so the test never opens a stdio session.
+    build_server = mcp_server.build_server
     monkeypatch.setattr(mcp_server, "build_server", lambda location: _StubServer(location))
 
     rc = cli.main(["mcp", "s3://bucket/kb"])
@@ -256,6 +313,31 @@ def test_s3_startup_uri_path_binds_and_serves(tmp_path, monkeypatch):
     # The bound Location serves the expected data from a fresh Snapshot.
     snapshot = open_knowledge_base(location)
     assert snapshot.search_pages("LanceDB")[0].page.title == "Architecture"
+
+    import anyio
+    from mcp.server.mcpserver.exceptions import ToolError
+
+    def replaced_during_startup(location, **kwargs):
+        # The operator's snapshot was already validated. Replacing it under the same
+        # label before tools register must not silently become the startup binding.
+        obsolete = [obj["path"] for batch in obstore.list(store, prefix="kb/v1") for obj in batch]
+        obstore.delete(store, obsolete)
+        _publish_version(store, "kb", "v1", CATEGORIZED)
+        bound = build_server(location, **kwargs)
+
+        def run():
+            args = {
+                "title": "Lumio Overview",
+                "projection": "graph_context",
+                "published_version": "v1",
+            }
+            with pytest.raises(ToolError, match="content validated at startup"):
+                anyio.run(lambda: bound.call_tool("related", args))
+
+        return type("Runner", (), {"run": staticmethod(run)})()
+
+    monkeypatch.setattr(mcp_server, "build_server", replaced_during_startup)
+    assert cli.main(["mcp", "s3://bucket/kb", "--published-version", "v1"]) == 0
 
 
 # ---------------------------------------------------------------------------

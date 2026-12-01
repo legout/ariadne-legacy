@@ -227,6 +227,12 @@ from lumio_wiki.okf import (
     import_okf_profile3,
     select_export_pages,
 )
+from lumio_wiki.graph_context import (
+    GraphContext,
+    GraphContextResult,
+    PassageReadback,
+    render_graph_context,
+)
 from lumio_wiki.page_search import normalize_search_query
 from lumio_wiki.publish import (
     MutationCandidate,
@@ -563,6 +569,8 @@ __all__ = [
     "GRAPH_EDGE_ORIGIN_CLAIM",
     "GRAPH_EDGE_ORIGIN_EXTRACTED",
     "GRAPH_EDGE_ORIGINS",
+    "GraphContext",
+    "GraphContextResult",
     "GraphEdge",
     "ActivityLogEntry",
     "as_sources",
@@ -864,7 +872,9 @@ __all__ = [
     "RollbackReview",
     "PublishedFilesystemLocation",
     "QueryPlanner",
+    "PassageReadback",
     "QueryPlanResult",
+    "render_graph_context",
     "ARIADNE_PROFILE_VERSION",
     "AriadneCandidateInspection",
     "AriadneContextError",

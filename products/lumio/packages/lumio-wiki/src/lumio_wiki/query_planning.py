@@ -27,6 +27,15 @@ from typing import Any, Protocol
 
 import msgspec
 
+from lumio_wiki.graph_context import (
+    GRAPH_CONTEXT_PROJECTION,
+    GraphBuilder,
+    PassageReadback,
+    anchor_row,
+    span_evidence,
+    strip_for_replay,
+    visible_set_identity,
+)
 from lumio_wiki.knowledge_base import (
     DEFAULT_GRAPH_MAX_DEPTH,
     GRAPH_DIRECTION_OUTGOING,
@@ -52,7 +61,8 @@ DEADLINE_SECONDS = 90
 _DEFAULT_LIMIT = 5  # KnowledgeBase.retrieve's documented default
 _DEFAULT_LOCAL_DEPTH = 2  # KnowledgeBase.retrieve's graph_max_depth default
 _GRAPH_FIELDS = ("seeds", "scope", "direction", "depth")
-_FIELDS = frozenset({"question", "mode", "limit", *_GRAPH_FIELDS})
+_FIELDS = frozenset({"question", "mode", "limit", "projection", *_GRAPH_FIELDS})
+_UNAVAILABLE = "passage unavailable for this request"
 
 
 def _positive_int(value: Any, minimum: int) -> bool:
@@ -75,7 +85,7 @@ def _validate(understanding: Any) -> dict[str, Any]:
     if "limit" in understanding and not _positive_int(understanding["limit"], 1):
         raise ValueError("limit must be a positive integer")
     if mode in ("basic", "global"):
-        present = [name for name in _GRAPH_FIELDS if name in understanding]
+        present = [name for name in (*_GRAPH_FIELDS, "projection") if name in understanding]
         if present:
             raise ValueError(f"{mode} mode does not accept: {', '.join(present)}")
         return dict(understanding)
@@ -95,13 +105,14 @@ def _validate(understanding: Any) -> dict[str, Any]:
             raise ValueError(f"{name} must be one of {', '.join(sorted(allowed))}")
     if "depth" in understanding and not _positive_int(understanding["depth"], 0):
         raise ValueError("depth must be a non-negative integer")
+    if "projection" in understanding and understanding["projection"] != GRAPH_CONTEXT_PROJECTION:
+        raise ValueError(f"projection must be {GRAPH_CONTEXT_PROJECTION!r}")
     return dict(understanding)
 
 
 def _visible_set(snapshot: KnowledgeBaseSnapshot) -> str:
     # The snapshot already carries only the authorized view (all pages locally).
-    paths = "\n".join(sorted(page.path for page in snapshot.pages))
-    return "sha256:" + hashlib.sha256(paths.encode("utf-8")).hexdigest()
+    return visible_set_identity(snapshot.pages)
 
 
 class _BudgetExhausted(Exception):
@@ -280,6 +291,7 @@ class QueryPlanner:
         with self._lock(key):
             state = self._require(key)
             self._check_identity(state)
+            self._check_projection_binding(state)
             if state["outcome"] is not None:
                 if state["outcome"] == "sufficient" and state.get("supporting") == supporting:
                     return msgspec.convert(state["result"], QueryPlanResult)
@@ -318,6 +330,140 @@ class QueryPlanner:
         """Return the persisted request facts for ``key``."""
         return self._require(key)
 
+    def read_passage(self, key: str, *, evidence_id: str, read_key: str) -> PassageReadback:
+        """Reread one Claim-anchor Evidence unit this request delivered (spec 0012 §9).
+
+        Only an anchor previously delivered to ``key`` qualifies, on its recorded page,
+        range, Published Version and view; any other ID is the same "unavailable".
+        ``read_key`` binds to one ID: a completed retry returns metadata only, a new key
+        is fresh work (one operation and the text again when the budget is on).
+        """
+        for name, value in (("evidence_id", evidence_id), ("read_key", read_key)):
+            if not isinstance(value, str) or not value:
+                raise ValueError(f"{name} must be a non-empty string")
+        with self._lock(key):
+            state = self._require(key)
+            self._check_identity(state)
+            reads = state.setdefault("reads", {})
+            prior = reads.get(read_key)
+            if prior is not None:
+                if prior["evidence_id"] != evidence_id:
+                    raise ValueError(
+                        f"request key conflict: read key {read_key!r} already names another passage"
+                    )
+                if prior.get("reservation_refused"):
+                    return self._readback(
+                        state, read_key, "replayed", prior["status"], [], binding_verified=False
+                    )
+                self._pinned_graph_snapshot(state)
+                locator = {"evidence_id": evidence_id, **state["anchors"][evidence_id]}
+                if prior["status"] == "pending":
+                    reason = "delivery on this read key is unconfirmed; use a new read key"
+                    return self._readback(state, read_key, "indeterminate", reason, [], locator)
+                return self._readback(state, read_key, "replayed", prior["status"], [], locator)
+            if state["outcome"] not in (None, "sufficient"):
+                raise ValueError(f"{_UNAVAILABLE}: the request finished as {state['outcome']}")
+            # If we cannot verify the pin, refusal must not consult the old anchors.
+            try:
+                operation_ledger = self._available_operation_ledger(state)
+            except _BudgetExhausted as exc:
+                reads[read_key] = {
+                    "evidence_id": evidence_id,
+                    "status": "budget_exhausted",
+                    "reservation_refused": True,
+                }
+                self._save(state)
+                return self._readback(
+                    state, read_key, "budget_exhausted", str(exc), [], binding_verified=False
+                )
+            anchor = state.get("anchors", {}).get(evidence_id)
+            if anchor is None:
+                raise ValueError(_UNAVAILABLE)
+            reads[read_key] = {"evidence_id": evidence_id, "status": "pending"}
+            if operation_ledger is not None:
+                operation_ledger["knowledge_operations"] += 1  # the pinned load and the one span
+            self._save(state)
+            rows: list[RetrievalResult] = []
+            binding_verified = False
+            try:
+                snapshot = self._pinned_graph_snapshot(state)
+                binding_verified = True
+                page = next((p for p in snapshot.pages if p.path == anchor["page_path"]), None)
+                evidence = (
+                    span_evidence(page, anchor["line_start"], anchor["line_end"], anchor["section"])
+                    if page is not None
+                    else None
+                )
+                if page is None or evidence is None or evidence.id != evidence_id:
+                    raise KnowledgeBaseError(_UNAVAILABLE)
+                rows = [anchor_row(page, evidence)]
+                if self._bound is not None:
+                    rows, _omitted = self._bound(rows)
+                policy = state.get("budget_policy")
+                if rows and policy is not None:
+                    ledger = state["ledger"]
+                    size = len(rows[0].evidence.text)
+                    if ledger["evidence_characters"] + size > policy["evidence_characters"]:
+                        raise _BudgetExhausted(
+                            f"evidence character limit {policy['evidence_characters']} reached"
+                        )
+                self._check_deadline(state)
+                if rows and policy is not None:
+                    state["ledger"]["evidence_characters"] += len(rows[0].evidence.text)
+                status, reason = (
+                    ("delivered", "exact passage reread")
+                    if rows
+                    else ("omitted", "passage exceeds the per-call character budget")
+                )
+            except _BudgetExhausted as exc:
+                rows, status, reason = [], "budget_exhausted", str(exc)
+            reads[read_key] = {"evidence_id": evidence_id, "status": status}
+            self._save(state)  # delivery and debit are recorded before text returns
+            return self._readback(
+                state, read_key, status, reason, rows, binding_verified=binding_verified
+            )
+
+    def _readback(
+        self,
+        state: dict[str, Any],
+        read_key: str,
+        status: str,
+        reason: str,
+        rows: list[RetrievalResult],
+        locator: dict[str, Any] | None = None,
+        *,
+        binding_verified: bool = True,
+    ) -> PassageReadback:
+        return PassageReadback(
+            key=state["key"],
+            read_key=read_key,
+            published_version=state["published_version"] if binding_verified else None,
+            visible_set=state["visible_set"] if binding_verified else None,
+            status=status,
+            reason=reason,
+            evidence=rows,
+            budget=self._budget_facts(state) if binding_verified else None,
+            locator=locator,
+        )
+
+    def _budget_facts(self, state: dict[str, Any]) -> dict[str, Any] | None:
+        policy = state.get("budget_policy")
+        if policy is None:
+            return None
+        ledger = state["ledger"]
+        return {
+            "consumed": dict(ledger),
+            "remaining": {
+                "knowledge_operations": policy["knowledge_operations"]
+                - ledger["knowledge_operations"],
+                "refinements": policy["refinements"] - ledger["refinements"],
+                "evidence_units": policy["evidence_units"] - len(ledger["evidence_ids"]),
+                "evidence_characters": policy["evidence_characters"]
+                - ledger["evidence_characters"],
+            },
+            "deadline": state["deadline"],
+        }
+
     def _resume(self, state: dict[str, Any], request: dict[str, Any]) -> QueryPlanResult:
         self._check_identity(state)
         if request != state["input"]:
@@ -329,6 +475,7 @@ class QueryPlanner:
             return self._step(state)
         # Completed steps are replayed as recorded, never re-executed (§9); the record
         # holds Evidence identities and coverage only, so replay supplies no new text.
+        self._check_projection_binding(state)
         return msgspec.convert(state["result"], QueryPlanResult)
 
     # ------------------------------------------------------------------
@@ -382,6 +529,8 @@ class QueryPlanner:
                 state["admission"] = "verified"
                 self._save(state)
             snapshot = self._snapshot(state)
+            if request.get("projection") == GRAPH_CONTEXT_PROJECTION:
+                self._require_valid_publication(snapshot)
             plan["visible_set"] = state["visible_set"]
             outcome, reason = self._run(state, snapshot, request, plan, evidence, context)
         except _BudgetExhausted as exc:
@@ -415,19 +564,7 @@ class QueryPlanner:
         )
         state["outcome"], state["reason"], state["pending"] = outcome, reason, None
         if policy is not None:
-            ledger = state["ledger"]
-            plan["budget"] = {
-                "consumed": dict(ledger),
-                "remaining": {
-                    "knowledge_operations": policy["knowledge_operations"]
-                    - ledger["knowledge_operations"],
-                    "refinements": policy["refinements"] - ledger["refinements"],
-                    "evidence_units": policy["evidence_units"] - len(ledger["evidence_ids"]),
-                    "evidence_characters": policy["evidence_characters"]
-                    - ledger["evidence_characters"],
-                },
-                "deadline": state["deadline"],
-            }
+            plan["budget"] = self._budget_facts(state)
         plan.update(outcome=outcome, reason=reason, progress=len(state["progress"]))
         result = QueryPlanResult(plan=plan, evidence=evidence, outcome=outcome, reason=reason)
         record = msgspec.structs.replace(
@@ -440,6 +577,10 @@ class QueryPlanner:
             ],
         )
         state["result"] = msgspec.to_builtins(record)
+        typed = state["result"]["plan"].get("typed_graph_context")
+        if typed is not None:
+            # Replay keeps locators, never literal payloads (spec 0012 §9).
+            state["result"]["plan"]["typed_graph_context"] = strip_for_replay(typed)
         self._save(state)
         return result
 
@@ -464,6 +605,7 @@ class QueryPlanner:
         if mode != "basic" or self._retrieve is None:
             plan["capabilities"].append("zero-index lexical retrieval")
         retrieve: dict[str, Any] = {}
+        builder: GraphBuilder | None = None
         if mode != "basic":
             scope = request.get("scope", GRAPH_SCOPE_DISCOVERY)
             direction = request.get("direction", GRAPH_DIRECTION_OUTGOING)
@@ -471,6 +613,15 @@ class QueryPlanner:
                 "depth", DEFAULT_GRAPH_MAX_DEPTH if mode == "path" else _DEFAULT_LOCAL_DEPTH
             )
             plan.update(seeds=request["seeds"], scope=scope, direction=direction, depth=depth)
+            if request.get("projection") == GRAPH_CONTEXT_PROJECTION:
+                builder = GraphBuilder(
+                    snapshot.knowledge_base,
+                    mode=mode,
+                    scope=scope,
+                    direction=direction,
+                    max_depth=depth,
+                    max_edges=None,
+                )
             titles = []
             for seed in request["seeds"]:
                 # Exact Entity ID, redirect, title, then alias; legacy pages never resolve.
@@ -492,19 +643,37 @@ class QueryPlanner:
                 )
             if mode == "path":
                 self._reserve(state)  # the graph step
-                path = snapshot.shortest_path(
-                    titles[0], titles[1], direction=direction, scope=scope, max_depth=depth
-                )
+                if builder is not None:
+                    ids = plan["resolved_entity_ids"]
+                    path = builder.walk_path(ids[0], ids[1])
+                else:
+                    path = snapshot.shortest_path(
+                        titles[0], titles[1], direction=direction, scope=scope, max_depth=depth
+                    )
                 if path is None:
+                    if builder is not None:
+                        builder.units()
+                        plan["typed_graph_context"] = msgspec.to_builtins(
+                            builder.record(
+                                published_version=state["published_version"],
+                                visible_set=state["visible_set"],
+                            )
+                        )
+                    if builder is not None and builder.omitted:
+                        return "unsupported", "path search cut off by the edge limit"
                     return "unsupported", "no-path within the requested scope and depth"
                 plan["path"] = path
                 context.extend(path)
                 retrieve = {"graph_seed_titles": path, "graph_max_depth": 0}
             else:
-                for title in titles:
+                for title, entity_id in zip(titles, plan["resolved_entity_ids"], strict=True):
                     self._reserve(state)  # each graph call is one knowledge operation
-                    reached = snapshot.related_pages(
-                        title, direction=direction, scope=scope, max_depth=depth
+                    reached = (
+                        builder.walk_local(entity_id)
+                        if builder is not None
+                        else snapshot.related_pages(
+                            title, direction=direction, scope=scope, max_depth=depth
+                        )
                     )
                     context.extend(t for t in reached if t not in context)
                 plan["graph_context"] = list(context)
@@ -512,45 +681,148 @@ class QueryPlanner:
             retrieve.update(graph_scope=scope, graph_direction=direction)
         self._check_deadline(state)  # loading or graph work may have crossed it
         question = state["input"]["question"]
-        if mode == "basic" and self._retrieve is not None:
-            rows, backend, fallback = self._retrieve(snapshot, question, limit)
-            plan["capabilities"].append(f"{backend} retrieval")
-            if fallback is not None:
-                plan["fallbacks"].append(fallback)
-        else:
-            rows = snapshot.retrieve(question, limit=limit, **retrieve)
         policy = state.get("budget_policy")
         # Already supplied: no new charge, no repeated text, no share of the per-call cap.
         delivered = {item for step in state["progress"] for item in step["evidence_ids"]}
         if policy is not None:
             delivered.update(state["ledger"]["evidence_ids"])
-        rows = [row for row in rows if row.evidence.id not in delivered]
+        typed = None
+        if builder is not None:
+            typed = self._select_anchors(
+                state,
+                builder,
+                lambda count: snapshot.retrieve(question, limit=count, **retrieve),
+                delivered,
+                limit,
+                context,
+            )
+            rows = typed["rows"]
+        else:
+            if mode == "basic" and self._retrieve is not None:
+                rows, backend, fallback = self._retrieve(snapshot, question, limit)
+                plan["capabilities"].append(f"{backend} retrieval")
+                if fallback is not None:
+                    plan["fallbacks"].append(fallback)
+            else:
+                rows = snapshot.retrieve(question, limit=limit, **retrieve)
+            rows = [row for row in rows if row.evidence.id not in delivered]
         if self._bound is not None:
             # Per-call limits apply before delivery is recorded; omitted units stay unassessable.
             rows, omitted = self._bound(rows)
             plan["omitted"].extend(omitted)
-        if policy is None:
-            evidence.extend(rows)
-        else:
-            ledger = state["ledger"]
-            for row in rows:
-                if len(ledger["evidence_ids"]) >= policy["evidence_units"]:
-                    raise _BudgetExhausted(
-                        f"evidence unit limit {policy['evidence_units']} reached; "
-                        f"{len(evidence)} units supplied, more may match"
-                    )
-                size = len(row.evidence.text)
-                if ledger["evidence_characters"] + size > policy["evidence_characters"]:
-                    raise _BudgetExhausted(
-                        f"evidence character limit {policy['evidence_characters']} reached"
-                    )
-                ledger["evidence_characters"] += size
-                ledger["evidence_ids"].append(row.evidence.id)
-                evidence.append(row)
+        try:
+            if typed is not None:
+                self._check_deadline(state)
+            if policy is None:
+                evidence.extend(rows)
+            else:
+                ledger = state["ledger"]
+                for row in rows:
+                    if len(ledger["evidence_ids"]) >= policy["evidence_units"]:
+                        raise _BudgetExhausted(
+                            f"evidence unit limit {policy['evidence_units']} reached; "
+                            f"{len(evidence)} units supplied, more may match"
+                        )
+                    size = len(row.evidence.text)
+                    if ledger["evidence_characters"] + size > policy["evidence_characters"]:
+                        raise _BudgetExhausted(
+                            f"evidence character limit {policy['evidence_characters']} reached"
+                        )
+                    ledger["evidence_characters"] += size
+                    ledger["evidence_ids"].append(row.evidence.id)
+                    evidence.append(row)
+        finally:
+            if typed is not None and builder is not None:
+                plan["typed_graph_context"] = self._finish_typed(
+                    state, builder, typed, rows, evidence
+                )
         if not evidence:
             return "unsupported", "no Evidence within the searched scope"
         # Core supplies Evidence; only a host assessment records ``sufficient``.
         return "evidence_returned", "evidence returned for host review"
+
+    # ------------------------------------------------------------------
+    # Graph Context projection (spec 0012 §6).
+    # ------------------------------------------------------------------
+
+    def _select_anchors(
+        self,
+        state: dict[str, Any],
+        builder: GraphBuilder,
+        rank: Callable[[int], list[RetrievalResult]],
+        delivered: set[str],
+        limit: int,
+        context: list[str],
+    ) -> dict[str, Any]:
+        """Exact anchor Evidence first, then ordinary rows, under one requested limit."""
+        units = builder.units()
+        anchor_ids = {unit.id for unit in units}
+        seen = delivered | anchor_ids
+        # Zero-index ranking returns unique IDs; make room for each excluded ID.
+        ranked = rank(limit + len(seen))
+        selected = {}
+        rows = []
+        for unit in units:
+            if unit.id in delivered:
+                unit.set_delivery("previously_delivered")
+            elif len(rows) >= limit:
+                builder.omitted.append({"reason": "evidence_limit", "evidence_id": unit.id})
+            else:
+                self._reserve(state)  # before materializing a distinct anchor span (§5.3)
+                span = unit.materialize()
+                if span is None:
+                    unit.omit_unavailable(builder.omitted)
+                else:
+                    selected[unit.id] = unit
+                    rows.append(anchor_row(unit.page, span))
+        for row in ranked:
+            if len(rows) >= limit:
+                break
+            if row.evidence.id not in seen:
+                seen.add(row.evidence.id)
+                rows.append(row)
+        # New authorized structural facts count as refinement progress.
+        for node in builder._nodes:
+            context.append("node:" + node["key"])
+        for edge in builder.edges:
+            context.append(
+                f"edge:{edge['from']}->{edge['to']}:{edge.get('claim_id') or edge['origin']}"
+            )
+        context.extend("anchor:" + item for item in sorted(anchor_ids))
+        return {"units": selected, "rows": rows}
+
+    def _finish_typed(
+        self,
+        state: dict[str, Any],
+        builder: GraphBuilder,
+        typed: dict[str, Any],
+        offered: list[RetrievalResult],
+        evidence: list[RetrievalResult],
+    ) -> dict[str, Any]:
+        supplied = {row.evidence.id for row in evidence}
+        offered_ids = {row.evidence.id for row in offered}
+        anchors = state.setdefault("anchors", {})
+        for evidence_id, unit in typed["units"].items():
+            if evidence_id in supplied:
+                delivery = "delivered"
+                anchors[evidence_id] = {
+                    "page_path": unit.page.path,
+                    "line_start": unit.line_start,
+                    "line_end": unit.line_end,
+                    "section": unit.section,
+                }
+            else:
+                delivery = "omitted"
+                reason = (
+                    "per_call_text_limit" if evidence_id not in offered_ids else "request_budget"
+                )
+                builder.omitted.append({"reason": reason, "evidence_id": evidence_id})
+            unit.set_delivery(delivery)
+        return msgspec.to_builtins(
+            builder.record(
+                published_version=state["published_version"], visible_set=state["visible_set"]
+            )
+        )
 
     # ------------------------------------------------------------------
     # Ledger (request budget on only).
@@ -558,17 +830,22 @@ class QueryPlanner:
 
     def _reserve(self, state: dict[str, Any]) -> None:
         """Reserve one knowledge operation before its work starts (budget on)."""
+        if (ledger := self._available_operation_ledger(state)) is not None:
+            ledger["knowledge_operations"] += 1
+            self._save(state)
+
+    def _available_operation_ledger(self, state: dict[str, Any]) -> dict[str, Any] | None:
+        """Check whether an operation fits without debiting it; None means budget off."""
         policy = state.get("budget_policy")
         if policy is None:
-            return
+            return None
         ledger = state["ledger"]
         self._check_deadline(state)
         if ledger["knowledge_operations"] >= policy["knowledge_operations"]:
             raise _BudgetExhausted(
                 f"knowledge operation limit {policy['knowledge_operations']} reached"
             )
-        ledger["knowledge_operations"] += 1
-        self._save(state)
+        return ledger
 
     def _check_deadline(self, state: dict[str, Any]) -> None:
         policy = state.get("budget_policy")
@@ -597,6 +874,29 @@ class QueryPlanner:
             raise ValueError(
                 f"request key conflict: {state['key']!r} was started under another authorized view"
             )
+
+    @staticmethod
+    def _require_valid_publication(snapshot: KnowledgeBaseSnapshot) -> None:
+        if not snapshot.validation_report.is_valid:
+            raise KnowledgeBaseError("Graph Context needs a valid Published Version")
+
+    def _pinned_graph_snapshot(self, state: dict[str, Any]) -> KnowledgeBaseSnapshot:
+        if self._admit is not None:
+            self._admit(state["published_version"])
+        snapshot = self._snapshot(state)
+        self._require_valid_publication(snapshot)
+        return snapshot
+
+    def _check_projection_binding(self, state: dict[str, Any]) -> None:
+        if (
+            any(
+                step["input"].get("projection") == GRAPH_CONTEXT_PROJECTION
+                for step in state["progress"]
+            )
+            and state["snapshot_fingerprint"] is not None
+        ):
+            # Recheck the binding, but do not traverse, rank, read a span or debit a retry.
+            self._pinned_graph_snapshot(state)
 
     def _snapshot(self, state: dict[str, Any]) -> KnowledgeBaseSnapshot:
         snapshot = PublishedFilesystemLocation(
