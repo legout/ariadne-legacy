@@ -518,6 +518,7 @@ class _QueryRuntimeSession(_DiscoverySession):
             {name: self._direct_table_dependencies(name)},
             requested_period=_requested_period(range, inclusive_end=True),
             period_fields=self._model_time_fields(name),
+            budget_enabled=self._limits["quality_view_budget_enabled"],
         )
         # additive completeness metadata for the
         # fitting answer, then the full-envelope accounting and the selected
@@ -1097,6 +1098,7 @@ class _QueryRuntimeSession(_DiscoverySession):
             self._plan_table_dependencies(graph, plan),
             requested_period=_plan_requested_period(plan.fetch_bounds),
             period_fields=self._conformed_time_fields(graph, plan.time_dimension),
+            budget_enabled=self._limits["quality_view_budget_enabled"],
         )
         # completeness metadata + full-envelope
         # accounting + the selected transport's actual-representation preflight.
