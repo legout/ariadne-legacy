@@ -96,6 +96,11 @@ DEFAULT_AUTHORING_LIMITS = {
     "document_response_budget_enabled": False,
 }
 
+# ADR-0030 A:discovery.result — the 64 KiB per-part term-resolver ceiling (and its
+# elision of an oversized match) applies only when the trusted operator sets
+# ``discovery.result_budget_enabled: true``; the 20-match part size is stable always.
+DEFAULT_DISCOVERY_LIMITS = {"result_budget_enabled": False}
+
 
 def _finite_positive(value: object, where: str) -> None:
     """One numeric limit must be a FINITE positive number (K3 fix pass,
@@ -591,3 +596,41 @@ def document_evidence(
         part=part,
         part_chars=part_chars,
     )
+
+
+def project_discovery_limits(project: str | Path) -> dict:
+    """The operator's discovery switch (ADR-0030 A:discovery.result): the optional
+    ``discovery.result_budget_enabled`` boolean (default false) of the HOST
+    ``ariadne.yaml``. A candidate's committed file is inert, no request can set
+    it, and an invalid section is an explicit error."""
+    registry_path = Path(project) / "ariadne.yaml"
+    limits = dict(DEFAULT_DISCOVERY_LIMITS)
+    if not registry_path.is_file():
+        return limits
+    try:
+        doc = yaml.safe_load(registry_path.read_text(encoding="utf-8")) or {}
+    except yaml.YAMLError as exc:
+        raise ValueError(f"{registry_path}: not valid YAML: {exc}") from None
+    if not isinstance(doc, dict):
+        raise ValueError(f"{registry_path}: top level is not a mapping")
+    section = doc.get("discovery")
+    if section is None:
+        return limits
+    if not isinstance(section, dict):
+        raise ValueError(
+            f"{registry_path}: 'discovery' must be a mapping with the optional keys "
+            f"{sorted(limits)}"
+        )
+    unknown = sorted(set(section) - set(limits))
+    if unknown:
+        raise ValueError(
+            f"{registry_path}: 'discovery' carries unsupported key(s) {unknown}; "
+            f"allowed: {sorted(limits)}"
+        )
+    flag = section.get("result_budget_enabled", False)
+    if not isinstance(flag, bool):
+        raise ValueError(
+            f"{registry_path}: discovery.result_budget_enabled must be true or false, got {flag!r}"
+        )
+    limits["result_budget_enabled"] = flag
+    return limits

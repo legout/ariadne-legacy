@@ -676,6 +676,55 @@ def test_resolver_bounds_matches_with_explicit_truncation_and_continuation(tmp_p
     assert [match["representation"] for match in second["matches"]][0] == "rep-21"
 
 
+def _set_discovery_switch(api: AuthoringProject, enabled: bool | None) -> None:
+    """The operator's switch in the trusted ariadne.yaml (ADR-0030 A:discovery.result)."""
+    registry = api.project / "ariadne.yaml"
+    text = registry.read_text(encoding="utf-8").split("\ndiscovery:\n")[0].rstrip("\n")
+    if enabled is not None:
+        text += f"\ndiscovery:\n  result_budget_enabled: {str(enabled).lower()}"
+    registry.write_text(text + "\n", encoding="utf-8")
+
+
+def test_resolver_byte_ceiling_is_an_operator_switch_with_stable_parts(tmp_path):
+    """ADR-0030 A:discovery.result: the SAME legitimate input (5 matches of ~100 KB
+    each, far beyond the 64 KiB part ceiling) returns whole and unelided when the
+    switch is absent/false, and is byte-split/elided when it is on. The 20-match
+    part identity is the same in both modes."""
+    big = "detail " * 15_000  # ~105 KB per match, fixture-derived
+    pages = {
+        f"references/term-{index:02d}.md": _term_page(index, description=big)
+        for index in range(1, 26)
+    }
+    api, proposal = _candidate_with_pages(tmp_path, pages)
+
+    for enabled in (None, False):
+        _set_discovery_switch(api, enabled)
+        first = api.resolve_term(proposal, "shared term")
+        assert first["total_matches"] == 25 and len(first["matches"]) == 20  # count part only
+        assert first["parts"] == 2 and first["truncated"] is True
+        assert all("elided" not in match for match in first["matches"])
+        assert all(
+            match["description"].startswith("detail detail") and len(match["description"]) > 100_000
+            for match in first["matches"]
+        )
+        assert len(json.dumps(first).encode("utf-8")) > RESOLVE_TERM_MAX_BYTES
+        second = api.resolve_term(proposal, "shared term", part=2)
+        assert len(second["matches"]) == 5 and second["complete"] is True
+
+    _set_discovery_switch(api, True)
+    on = api.resolve_term(proposal, "shared term")
+    assert len(json.dumps(on).encode("utf-8")) < RESOLVE_TERM_MAX_BYTES
+    assert on["total_matches"] == 25 and len(on["matches"]) <= 20
+    assert all(match["elided"] for match in on["matches"])
+
+    _set_discovery_switch(api, True)
+    (api.project / "ariadne.yaml").write_text(
+        (api.project / "ariadne.yaml").read_text().replace("true", "1"), encoding="utf-8"
+    )
+    with pytest.raises(ValueError, match="must be true or false"):
+        api.resolve_term(proposal, "shared term")
+
+
 def test_resolver_response_parts_stay_under_the_64kib_ceiling(tmp_path):
     """Plan §2: the resolver shares the operator's 64 KiB serialized-response
     ceiling. A match whose serialized form alone cannot fit a whole part is
@@ -705,6 +754,7 @@ def test_resolver_response_parts_stay_under_the_64kib_ceiling(tmp_path):
             )
         },
     )
+    _set_discovery_switch(api, True)  # the 64 KiB ceiling is opt-in (ADR-0030)
     first = api.resolve_term(proposal, "order number")
     assert len(json.dumps(first).encode("utf-8")) < RESOLVE_TERM_MAX_BYTES
     assert first["total_matches"] == 2 and first["ambiguous"] is True
@@ -733,14 +783,27 @@ def test_resolver_response_parts_stay_under_the_64kib_ceiling(tmp_path):
         for index in range(1, 6)
     }
     api, proposal = _candidate_with_pages(tmp_path / "medium", medium)
-    part_one = api.resolve_term(proposal, "shared term")
-    assert len(part_one["matches"]) < 5  # the byte ceiling, not the count limit, bound this part
-    assert len(json.dumps(part_one).encode("utf-8")) < RESOLVE_TERM_MAX_BYTES
-    assert part_one["total_matches"] == 5 and part_one["truncated"] is True
-    part_two = api.resolve_term(proposal, "shared term", part=2)
-    assert len(json.dumps(part_two).encode("utf-8")) < RESOLVE_TERM_MAX_BYTES
-    assert part_two["complete"] is True
-    ids = [m["representation"] for m in part_one["matches"] + part_two["matches"]]
+
+    def pages():
+        out = []
+        for part in (1, 2):
+            page = api.resolve_term(proposal, "shared term", part=part)
+            meta = {k: v for k, v in page.items() if k != "matches"}
+            out.append(([m["representation"] for m in page["matches"]], meta, page))
+        return out
+
+    baseline = pages()  # switch absent
+    _set_discovery_switch(api, False)
+    assert [p[:2] for p in pages()] == [p[:2] for p in baseline]
+    _set_discovery_switch(api, True)  # the byte limit applies within the same logical page
+    enabled = pages()
+    assert [p[:2] for p in enabled] == [p[:2] for p in baseline]  # same IDs and continuation
+    assert baseline[0][1]["total_matches"] == 5 and baseline[0][1]["complete"] is True
+    assert baseline[1][0] == [] and baseline[1][1]["exhausted"] is True
+    for _ids, _meta, page in enabled:
+        assert len(json.dumps(page).encode("utf-8")) < RESOLVE_TERM_MAX_BYTES
+    assert any(m.get("elided") for m in enabled[0][2]["matches"])  # only elision differs
+    ids = baseline[0][0]
     assert ids == sorted(ids) and len(ids) == 5  # stable order, nothing dropped
 
 

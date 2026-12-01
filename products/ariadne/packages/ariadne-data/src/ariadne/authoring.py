@@ -58,6 +58,7 @@ from ariadne.authoring_inputs import (  # noqa: F401 — re-export: the historic
     document_evidence,
     effective_inspection_limits,
     project_authoring_limits,
+    project_discovery_limits,
     project_inspection_limits,
     project_profiling_limits,
 )
@@ -569,6 +570,7 @@ class AuthoringProject:
                 # side's explicit as_of/stale freshness states too (K4 fix
                 # pass, finding 3); no confirmations exist on a candidate
                 evidence_max_age_hours=project_inspection_limits(project)["receipt_max_age_hours"],
+                result_budget_enabled=project_discovery_limits(project)["result_budget_enabled"],
             )
         result.update(
             {
