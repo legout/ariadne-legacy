@@ -2403,16 +2403,26 @@ def _disclosed_entry(entry: dict, budget: int) -> dict:
     return bounded
 
 
-def _resolve_response_parts(matches: list[dict], *, limit: int, max_bytes: int) -> list[list[dict]]:
-    """Deterministic response parts honoring BOTH bounds: at most ``limit``
-    matches per part AND at most ``max_bytes`` serialized bytes per part (plan
-    §2's 64 KiB ceiling). A part stops before exceeding the byte budget; an
-    entry too large for a whole part enters as its bounded disclosure."""
-    budget = max_bytes - _RESOLVE_ENVELOPE_RESERVE
+def _resolve_response_parts(
+    matches: list[dict], *, limit: int, max_bytes: int | None
+) -> list[list[dict]]:
+    """Deterministic response parts: at most ``limit`` matches per part (stable
+    part identity, always) AND, only with ``max_bytes`` (the enabled
+    ``discovery.result_budget_enabled`` ceiling, plan §2's 64 KiB), at most that
+    many serialized bytes per part. A part stops before exceeding the byte
+    budget; an entry too large for a whole part enters as its bounded
+    disclosure. ``max_bytes=None`` measures and elides nothing."""
+    budget = None if max_bytes is None else max_bytes - _RESOLVE_ENVELOPE_RESERVE
     parts: list[list[dict]] = []
     current: list[dict] = []
     used = 0
     for entry in matches:
+        if budget is None:
+            current.append(entry)
+            if len(current) >= limit:
+                parts.append(current)
+                current = []
+            continue
         size = _entry_bytes(entry)
         if size > budget:  # cannot fit a whole part alone: disclose it bounded
             entry = _disclosed_entry(entry, budget)
@@ -2438,6 +2448,7 @@ def resolve_term(
     limit: int = RESOLVE_TERM_LIMIT,
     confirmations: list[dict] | None = None,
     evidence_max_age_hours: float | None = None,
+    result_budget_enabled: bool = False,
 ) -> dict:
     """The shared read-only terminology resolver over
     the given context ROOTS: Query passes its pinned admitted context dir,
@@ -2469,6 +2480,7 @@ def resolve_term(
         limit=limit,
         confirmations=confirmations,
         evidence_max_age_hours=evidence_max_age_hours,
+        result_budget_enabled=result_budget_enabled,
     )
 
 
@@ -2481,6 +2493,7 @@ def resolve_term_entries(
     confirmations: list[dict] | None = None,
     evidence_max_age_hours: float | None = None,
     enrich=None,
+    result_budget_enabled: bool = False,
 ) -> dict:
     """The ONE shared resolver core over explicit structured Reference entries
     (spec 0010 §6, plan §2): ``(page path, frontmatter-shaped meta, draft)``
@@ -2495,9 +2508,11 @@ def resolve_term_entries(
     result; at most ``limit`` matches return per part in stable
     page/representation order with explicit truncation and part continuation
     (the existing bounded-read convention), every part staying under the
-    shared 64 KiB serialized-response ceiling: a part stops before
-    exceeding it, and an entry too large for a whole part is disclosed with
-    bounded fields and an explicit elision marker — never silently dropped
+    shared 64 KiB serialized-response ceiling — only with the operator's
+    ``discovery.result_budget_enabled`` (ADR-0030; off by default: parts are
+    cut by the 20-match count alone and no match is elided): a part stops
+    before exceeding it, and an entry too large for a whole part is disclosed
+    with bounded fields and an explicit elision marker — never silently dropped
     nor overflowed. No match yields an empty match list; a malformed supported
     Reference or request fails explicitly. The resolver applies no transform,
     rewrites no SQL and authorizes no join. ``enrich``
@@ -2570,7 +2585,11 @@ def resolve_term_entries(
             page_matches = [enrich(match) for match in page_matches]
         matches.extend(page_matches)
     total = len(matches)
-    response_parts = _resolve_response_parts(matches, limit=limit, max_bytes=RESOLVE_TERM_MAX_BYTES)
+    response_parts = _resolve_response_parts(
+        matches,
+        limit=limit,
+        max_bytes=RESOLVE_TERM_MAX_BYTES if result_budget_enabled else None,
+    )
     parts = len(response_parts)
     exhausted = part > parts
     returned = [] if exhausted else response_parts[part - 1]

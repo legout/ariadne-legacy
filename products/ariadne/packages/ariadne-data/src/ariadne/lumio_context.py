@@ -2061,6 +2061,7 @@ def resolve_term(
     part: int = 1,
     confirmations=None,
     evidence_max_age_hours: float | None = None,
+    result_budget_enabled: bool = False,
 ):
     """resolve one shared business term or exact field
     lookup against the pinned Bound Release's captured structured References
@@ -2111,4 +2112,5 @@ def resolve_term(
         confirmations=confirmations,
         evidence_max_age_hours=evidence_max_age_hours,
         enrich=_enrich,
+        result_budget_enabled=result_budget_enabled,
     )
