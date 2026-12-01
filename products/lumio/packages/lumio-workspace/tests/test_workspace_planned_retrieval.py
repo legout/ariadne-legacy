@@ -37,10 +37,8 @@ spec.loader.exec_module(fixture)
 
 @pytest.fixture
 def workspace(tmp_path, monkeypatch, request):
-    enabled = getattr(request, "param", False)
-    large = isinstance(enabled, tuple)
-    if large:
-        enabled, _ = enabled
+    param = getattr(request, "param", False)
+    enabled, variant = param if isinstance(param, tuple) else (param, None)
     # One visible alias collides with a restricted alias, and the visible page
     # links to both a visible and a restricted target.
     monkeypatch.setattr(
@@ -53,8 +51,12 @@ def workspace(tmp_path, monkeypatch, request):
     )
     for name in ("RUNBOOK_V1", "RUNBOOK_V2", "RUNBOOK_V3"):
         runbook = getattr(fixture, name).replace("claims: []\n", RUNBOOK_CLAIMS)
-        if large:
+        if variant == "large":
             runbook = runbook.replace("Quiesce the worker before stopping it.", LONG_ANCHOR)
+        elif variant == "crlf":
+            runbook = runbook.replace("[9, 9]", "[9, 10]").replace(
+                "Quiesce the worker before stopping it.", CRLF_ANCHOR
+            )
         monkeypatch.setattr(
             fixture,
             name,
@@ -116,6 +118,7 @@ assert fixture.RUNBOOK_V1.replace("claims: []\n", RUNBOOK_CLAIMS).splitlines()[3
 )
 RUNBOOK_ANCHOR = "restart_runbook.md#L38-38"
 LONG_ANCHOR = "Quiesce " + "x" * 15_993  # 16,001 authored characters
+CRLF_ANCHOR = "Quiesce\r\n" + "x" * 15_992  # 16,001 only if the CRLF is preserved
 
 
 def call(client, token, action, key, **arguments):
@@ -498,8 +501,17 @@ def test_explicit_version_is_verified_after_reservation_and_not_for_a_spent_key(
         assert reserved_at_verification == [1]
 
 
-@pytest.mark.parametrize("workspace", [(False, "large"), (True, "large")], indirect=True)
-def test_per_call_retrieval_budget_bounds_plan_deliveries(workspace):
+@pytest.mark.parametrize(
+    ("workspace", "anchor_id", "anchor_text"),
+    [
+        ((False, "large"), RUNBOOK_ANCHOR, LONG_ANCHOR),
+        ((True, "large"), RUNBOOK_ANCHOR, LONG_ANCHOR),
+        ((True, "crlf"), "restart_runbook.md#L38-39", CRLF_ANCHOR),
+    ],
+    indirect=["workspace"],
+    ids=["workspace0", "workspace1", "crlf"],
+)
+def test_per_call_retrieval_budget_bounds_plan_deliveries(workspace, anchor_id, anchor_text):
     config, token, _, _, _, _ = workspace
     query = {"question": "appendix", "mode": "basic", "limit": 20}
     typed = {
@@ -509,7 +521,7 @@ def test_per_call_retrieval_budget_bounds_plan_deliveries(workspace):
         "projection": "graph_context",
         "limit": 1,
     }
-    anchor = {"evidence_id": RUNBOOK_ANCHOR}
+    anchor = {"evidence_id": anchor_id}
     with TestClient(create_app(config), base_url="https://workspace.test") as client:
         unbounded = ok(client, token, "start", "unbounded", understanding=query)
         (full_id,) = [
@@ -518,7 +530,7 @@ def test_per_call_retrieval_budget_bounds_plan_deliveries(workspace):
             if row["evidence"]["text"] == fixture.APPENDIX_FULL_TEXT
         ]
         full = ok(client, token, "start", "anchor-full", understanding=typed)
-        assert [row["evidence"]["text"] for row in full["evidence"]] == [LONG_ANCHOR]
+        assert [row["evidence"]["text"] for row in full["evidence"]] == [anchor_text]
     bounded = replace(config, retrieval_budget_enabled=True)
     with TestClient(create_app(bounded), base_url="https://workspace.test") as client:
         too_many = {**query, "limit": 21}
@@ -546,14 +558,14 @@ def test_per_call_retrieval_budget_bounds_plan_deliveries(workspace):
             assert (ledger["knowledge_operations"], ledger["evidence_characters"]) == (4, 16_001)
     with TestClient(create_app(config), base_url="https://workspace.test") as client:
         reread = ok(client, token, "read_passage", "anchor-full", **anchor, read_key="fresh")
-        assert [row["evidence"]["text"] for row in reread["evidence"]] == [LONG_ANCHOR]
+        assert [row["evidence"]["text"] for row in reread["evidence"]] == [anchor_text]
         final = ok(client, token, "read_passage", "anchor-full", **anchor, read_key="last")
         if config.query_plan_work_budget_enabled:
             assert final["status"] == "budget_exhausted" and final["evidence"] == []
             assert "48000" in final["reason"]
             ledger = final["budget"]["consumed"]
             assert (ledger["knowledge_operations"], ledger["evidence_characters"]) == (6, 32_002)
-            assert ledger["evidence_ids"] == [RUNBOOK_ANCHOR]
+            assert ledger["evidence_ids"] == [anchor_id]
         else:
             assert "budget" not in final and final["status"] == "delivered"
         assert ok(client, token, "resume", "anchor-full", understanding=typed)["outcome"] is None

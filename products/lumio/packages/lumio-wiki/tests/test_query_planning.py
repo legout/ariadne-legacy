@@ -254,7 +254,9 @@ def test_global_requires_prepared_reports_not_local_fallback(publication, tmp_pa
     assert not result.evidence
 
 
-def test_refinement_finds_new_support_without_changing_question(publication, tmp_path):
+def test_refinement_finds_new_support_without_changing_question(
+    publication, valid_publication, tmp_path
+):
     planner = _planner(publication, tmp_path)
     initial = _input("local", seeds=["Alpha"], scope="discovery", direction="outgoing", depth=0)
     first = planner.start("refine", initial)
@@ -264,6 +266,14 @@ def test_refinement_finds_new_support_without_changing_question(publication, tmp
     assert "Beta" in _titles(second)
     assert second.plan["question"] == "beacon"
     assert second.plan["published_version"] == "v1"
+
+    # No Claim anchors. The two beacon hits tie and alpha.md ranks before beta.md.
+    planner = _planner(valid_publication, tmp_path)
+    projected = {**initial, "projection": "graph_context", "limit": 1}
+    first = planner.start("projected-refine", projected)
+    assert [row.evidence.page_title for row in first.evidence] == ["Alpha"]
+    second = planner.refine("projected-refine", {**projected, "depth": 1})
+    assert [row.evidence.page_title for row in second.evidence] == ["Beta"]
 
 
 def test_no_progress_stops_as_unsupported(publication, tmp_path):
@@ -509,6 +519,9 @@ def test_resume_against_other_root_or_content_conflicts(tmp_path, monkeypatch):
     planner.start("label", _TYPED_PATH)
     original = planner.read_passage("label", evidence_id=OPERATOR_ID, read_key="r0")
     assert original.status == "delivered"
+    metered = _planner(claims, tmp_path, enabled=True)
+    metered.start("spent-label", _TYPED_PATH)
+    deadline = metered.read("spent-label")["deadline"]
     shutil.rmtree(claims)
     _publish_claims(claims, operator="Team C")
     with pytest.raises(ValueError, match="(?i)conflict"):
@@ -517,6 +530,15 @@ def test_resume_against_other_root_or_content_conflicts(tmp_path, monkeypatch):
         planner.resume("label", _TYPED_PATH)
     with pytest.raises(ValueError, match="(?i)conflict"):
         planner.read_passage("label", evidence_id=OPERATOR_ID, read_key="r0")
+
+    # No pinned load is allowed after expiration; report the deadline without old scope.
+    qp = importlib.import_module("lumio_wiki.query_planning")
+    with monkeypatch.context() as expired:
+        expired.setattr(qp.time, "time", lambda: deadline + 1)
+        spent = metered.read_passage("spent-label", evidence_id=OPERATOR_ID, read_key="r1")
+    assert (spent.status, spent.evidence) == ("budget_exhausted", [])
+    assert "deadline" in spent.reason
+    assert (spent.published_version, spent.visible_set, spent.budget, spent.locator) == (None,) * 4
 
 
 def test_same_key_requests_are_serialized_across_writers(publication, tmp_path, monkeypatch):
@@ -810,7 +832,7 @@ def _ctx_publication(tmp_path: Path) -> Path:
 
 
 def test_enabled_budget_reserves_each_graph_call_and_checks_deadline_before_retrieval(
-    tmp_path, monkeypatch
+    valid_publication, tmp_path, monkeypatch
 ):
     qp = importlib.import_module("lumio_wiki.query_planning")
     root = tmp_path / "seeds"
@@ -886,6 +908,34 @@ def test_enabled_budget_reserves_each_graph_call_and_checks_deadline_before_retr
     assert not typed.evidence
     consumed = typed.plan["budget"]["consumed"]
     assert (consumed["knowledge_operations"], consumed["evidence_characters"]) == (3, 0)
+
+    # Alpha has 1,000 parallel Claims plus its authored link to Beta. Its cutoff
+    # must not suppress the independent Delta -> Gamma walk.
+    source = published_version_path(valid_publication, "v1")
+    pages = {
+        f"concepts/{path.name}": path.read_text(encoding="utf-8")
+        for path in (source / "concepts").glob("*.md")
+    }
+    claims = "".join(
+        f"  - id: claim:alpha-beta-{i}\n    predicate: operated-by\n"
+        '    object: "entity:beta"\n    status: accepted\n    evidence:\n      - lines: [5, 5]\n'
+        for i in range(1000)
+    )
+    pages["concepts/alpha.md"] = pages["concepts/alpha.md"].replace(
+        "\n---\n", f"\nclaims:\n{claims}---\n", 1
+    )
+    pages["concepts/delta.md"] += "See [Gamma](gamma.md).\n"
+    root = tmp_path / "two-walks"
+    _publish(root, "v1", {"lumio.yaml": _CLAIM_CONTROL, **pages})
+    monkeypatch.setenv("LUMIO_RETRIEVAL_GRAPH_BUDGET_ENABLED", "true")
+    planner = _planner(root, tmp_path, enabled=True)
+    local = _input("local", seeds=["Alpha", "Delta"], depth=1)
+    original = planner.start("two-walks-unprojected", local)
+    projected = planner.start("two-walks-projected", {**local, "projection": "graph_context"})
+    assert original.plan["graph_context"] == ["Beta", "Gamma"]
+    assert projected.plan["graph_context"] == ["Beta", "Gamma"]
+    assert {"reason": "edge_limit"} in projected.plan["typed_graph_context"]["omitted"]
+    assert projected.plan["budget"]["consumed"]["knowledge_operations"] == 4
 
 
 def test_enabled_replay_does_not_redeliver_evidence_text(tmp_path, capsys):

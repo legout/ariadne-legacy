@@ -130,11 +130,12 @@ def span_evidence(
     page: CompiledPage, line_start: int, line_end: int, section: str | None
 ) -> Evidence | None:
     """Evidence for file lines ``line_start..line_end`` of ``page``'s body."""
-    lines = page.body.splitlines()
+    lines = page.body.splitlines(keepends=True)
     first, last = line_start - page.body_start_line, line_end - page.body_start_line
     if first < 0 or last < first or last >= len(lines):
         return None
-    text = "\n".join(lines[first : last + 1])
+    # Keep authored separators inside the range, but not after its final line.
+    text = "".join(lines[first:last]) + lines[last].splitlines()[0]
     if not text.strip():
         return None
     return Evidence(
@@ -303,6 +304,7 @@ class GraphBuilder:
 
     def walk_local(self, seed: str) -> list[str]:
         """Walk like ``related_pages``; return its sorted, capped titles."""
+        self._expanded = 0  # each seed walk has its own edge ceiling
         self.seed_keys.append(seed)
         self.hops[seed] = 0
         distances = {seed: 0}

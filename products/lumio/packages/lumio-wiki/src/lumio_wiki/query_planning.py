@@ -365,9 +365,11 @@ class QueryPlanner:
             reads[read_key] = {"evidence_id": evidence_id, "status": "pending"}
             self._save(state)
             rows: list[RetrievalResult] = []
+            binding_verified = False
             try:
                 self._reserve(state)  # the pinned load and the one span
                 snapshot = self._pinned_graph_snapshot(state)
+                binding_verified = True
                 page = next((p for p in snapshot.pages if p.path == anchor["page_path"]), None)
                 evidence = (
                     span_evidence(page, anchor["line_start"], anchor["line_end"], anchor["section"])
@@ -399,7 +401,9 @@ class QueryPlanner:
                 rows, status, reason = [], "budget_exhausted", str(exc)
             reads[read_key] = {"evidence_id": evidence_id, "status": status}
             self._save(state)  # delivery and debit are recorded before text returns
-            return self._readback(state, read_key, status, reason, rows)
+            return self._readback(
+                state, read_key, status, reason, rows, binding_verified=binding_verified
+            )
 
     def _readback(
         self,
@@ -409,16 +413,18 @@ class QueryPlanner:
         reason: str,
         rows: list[RetrievalResult],
         locator: dict[str, Any] | None = None,
+        *,
+        binding_verified: bool = True,
     ) -> PassageReadback:
         return PassageReadback(
             key=state["key"],
             read_key=read_key,
-            published_version=state["published_version"],
-            visible_set=state["visible_set"],
+            published_version=state["published_version"] if binding_verified else None,
+            visible_set=state["visible_set"] if binding_verified else None,
             status=status,
             reason=reason,
             evidence=rows,
-            budget=self._budget_facts(state),
+            budget=self._budget_facts(state) if binding_verified else None,
             locator=locator,
         )
 
@@ -657,23 +663,31 @@ class QueryPlanner:
             retrieve.update(graph_scope=scope, graph_direction=direction)
         self._check_deadline(state)  # loading or graph work may have crossed it
         question = state["input"]["question"]
-        if mode == "basic" and self._retrieve is not None:
-            rows, backend, fallback = self._retrieve(snapshot, question, limit)
-            plan["capabilities"].append(f"{backend} retrieval")
-            if fallback is not None:
-                plan["fallbacks"].append(fallback)
-        else:
-            rows = snapshot.retrieve(question, limit=limit, **retrieve)
         policy = state.get("budget_policy")
         # Already supplied: no new charge, no repeated text, no share of the per-call cap.
         delivered = {item for step in state["progress"] for item in step["evidence_ids"]}
         if policy is not None:
             delivered.update(state["ledger"]["evidence_ids"])
-        rows = [row for row in rows if row.evidence.id not in delivered]
         typed = None
         if builder is not None:
-            typed = self._select_anchors(state, builder, rows, delivered, limit, context)
+            typed = self._select_anchors(
+                state,
+                builder,
+                lambda count: snapshot.retrieve(question, limit=count, **retrieve),
+                delivered,
+                limit,
+                context,
+            )
             rows = typed["rows"]
+        else:
+            if mode == "basic" and self._retrieve is not None:
+                rows, backend, fallback = self._retrieve(snapshot, question, limit)
+                plan["capabilities"].append(f"{backend} retrieval")
+                if fallback is not None:
+                    plan["fallbacks"].append(fallback)
+            else:
+                rows = snapshot.retrieve(question, limit=limit, **retrieve)
+            rows = [row for row in rows if row.evidence.id not in delivered]
         if self._bound is not None:
             # Per-call limits apply before delivery is recorded; omitted units stay unassessable.
             rows, omitted = self._bound(rows)
@@ -717,7 +731,7 @@ class QueryPlanner:
         self,
         state: dict[str, Any],
         builder: GraphBuilder,
-        rows: list[RetrievalResult],
+        rank: Callable[[int], list[RetrievalResult]],
         delivered: set[str],
         limit: int,
         context: list[str],
@@ -725,12 +739,15 @@ class QueryPlanner:
         """Exact anchor Evidence first, then ordinary rows, under one requested limit."""
         units = builder.units()
         anchor_ids = {unit.id for unit in units}
+        seen = delivered | anchor_ids
+        # Zero-index ranking returns unique IDs; make room for each excluded ID.
+        ranked = rank(limit + len(seen))
         selected = {}
-        anchored = []
+        rows = []
         for unit in units:
             if unit.id in delivered:
                 unit.set_delivery("previously_delivered")
-            elif len(anchored) >= limit:
+            elif len(rows) >= limit:
                 builder.omitted.append({"reason": "evidence_limit", "evidence_id": unit.id})
             else:
                 self._reserve(state)  # before materializing a distinct anchor span (§5.3)
@@ -739,8 +756,13 @@ class QueryPlanner:
                     unit.omit_unavailable(builder.omitted)
                 else:
                     selected[unit.id] = unit
-                    anchored.append(anchor_row(unit.page, span))
-        ordinary = [row for row in rows if row.evidence.id not in anchor_ids]
+                    rows.append(anchor_row(unit.page, span))
+        for row in ranked:
+            if len(rows) >= limit:
+                break
+            if row.evidence.id not in seen:
+                seen.add(row.evidence.id)
+                rows.append(row)
         # New authorized structural facts count as refinement progress.
         for node in builder._nodes:
             context.append("node:" + node["key"])
@@ -749,10 +771,7 @@ class QueryPlanner:
                 f"edge:{edge['from']}->{edge['to']}:{edge.get('claim_id') or edge['origin']}"
             )
         context.extend("anchor:" + item for item in sorted(anchor_ids))
-        return {
-            "units": selected,
-            "rows": anchored + ordinary[: max(limit - len(anchored), 0)],
-        }
+        return {"units": selected, "rows": rows}
 
     def _finish_typed(
         self,
