@@ -69,6 +69,7 @@ def _publish_version(
     content_override: dict[str, bytes] | None = None,
     fingerprint_override: str | None = None,
     skip_pointer: bool = False,
+    namespace: str = "",
 ) -> S3Manifest:
     """Materialize a filesystem KB under an immutable version prefix.
 
@@ -83,7 +84,7 @@ def _publish_version(
         if fingerprint_override is not None
         else fingerprint_sources(root).digest
     )
-    manifest = build_published_manifest(version, fp_digest, content)
+    manifest = build_published_manifest(version, fp_digest, content, namespace=namespace)
     for rel, raw in content.items():
         obstore.put(store, f"{prefix}/{version}/{rel}", raw)
     obstore.put(
@@ -196,9 +197,17 @@ def test_resolve_returns_an_immutable_snapshot(fixture):
 
 def test_s3_snapshot_exposes_the_exact_resolved_published_version():
     store = _store()
-    _publish_version(store, "kb", "v1", FIXTURES / "valid")
-    snapshot = S3Location(store, "kb").resolve()
-    assert snapshot.published_version == "v1"
+    _publish_version(store, "kb", "v1", FIXTURES / "valid", namespace="fixture-kb")
+    location = S3Location(store, "kb")
+    snapshot = location.resolve()
+    _publish_version(store, "kb", "v1", FIXTURES / "valid", namespace="other-kb")
+    replacement = location.resolve()
+    assert snapshot.published_version == replacement.published_version == "v1"
+    assert snapshot.fingerprint == replacement.fingerprint
+    assert snapshot.namespace == "fixture-kb"
+    assert replacement.namespace == "other-kb"
+    with pytest.raises(AttributeError):
+        snapshot.namespace = "other-kb"  # type: ignore[misc]
 
 
 # ---------------------------------------------------------------------------

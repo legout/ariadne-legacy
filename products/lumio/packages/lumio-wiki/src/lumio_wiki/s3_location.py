@@ -664,6 +664,7 @@ class S3Location:
             fingerprint=actual_fp,
             location=self,
             published_version=version,
+            namespace=manifest.namespace,
             remote_derived_index=self._remote_derived_index_descriptor(version, actual_fp),
         )
 

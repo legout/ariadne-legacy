@@ -23,7 +23,7 @@ def _field(record, name):
     return record[name] if isinstance(record, dict) else getattr(record, name)
 
 
-def _publication(root: Path, version: str = "v1"):
+def _publication(root: Path, version: str = "v1", *, namespace: str = "fixture-kb"):
     target = published_version_path(root, version)
     target.mkdir(parents=True)
     (target / "lumio.yaml").write_text(
@@ -60,13 +60,26 @@ def _publication(root: Path, version: str = "v1"):
         )
     content = canonical_content(_FilesystemKbSource(target))
     manifest = build_published_manifest(
-        version, lw.fingerprint_sources(target).digest, content, namespace="fixture-kb"
+        version, lw.fingerprint_sources(target).digest, content, namespace=namespace
     )
     (target / MANIFEST_OBJECT).write_bytes(msgspec.json.encode(manifest))
     published_pointer_path(root).write_bytes(msgspec.json.encode(S3Pointer(version=version)))
     snapshot = PublishedFilesystemLocation(root, version=version).resolve()
     assert snapshot.validation_report.is_valid, str(snapshot.validation_report)
     return snapshot, pages
+
+
+def test_published_snapshot_keeps_original_namespace_when_root_is_replaced(tmp_path):
+    root = tmp_path / "published"
+    original, _ = _publication(root)
+    root.rename(tmp_path / "original")
+    replacement, _ = _publication(root, namespace="other-kb")
+    assert original.published_version == replacement.published_version
+    assert original.fingerprint == replacement.fingerprint
+    assert original.namespace == "fixture-kb"
+    assert replacement.namespace == "other-kb"
+    with pytest.raises(AttributeError):
+        original.namespace = "other-kb"  # type: ignore[misc]
 
 
 def test_report_sets_preserve_exact_bundles_and_history(tmp_path):

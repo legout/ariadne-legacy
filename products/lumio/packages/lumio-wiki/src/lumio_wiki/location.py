@@ -199,11 +199,9 @@ class KnowledgeBaseSnapshot(msgspec.Struct, frozen=True):
     path.
     """
     published_version: str | None = None
-    """The exact immutable S3 Published Version resolved for this Snapshot.
-
-    Filesystem Snapshots intentionally leave this unset: local content has no
-    pointer/version indirection and copyable local actions remain version-free.
-    """
+    """Exact Published Version, unset for a loose filesystem Knowledge Base."""
+    namespace: str = ""
+    """Knowledge Base Namespace captured from the verified publication manifest."""
 
     # ------------------------------------------------------------------
     # Immutable Published Version identity and provenance.
@@ -577,6 +575,7 @@ class PublishedFilesystemLocation:
             fingerprint=fingerprint,
             location=self,
             published_version=version,
+            namespace=manifest.namespace,
         )
 
 
