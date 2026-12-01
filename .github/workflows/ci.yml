@@ -44,9 +44,9 @@ jobs:
         run: uv run --locked ruff check .
         working-directory: products/lumio
       - name: Lumio native full suite (-n 4, never auto)
-        run: >-
-          uv run --locked --package lumio-wiki --extra communities
-          pytest -q -n 4 -m "slow or not slow"
+        run: |
+          uv sync --locked --inexact --package lumio-wiki --extra communities
+          UV_NO_SYNC=1 uv run --locked pytest -q -n 4 -m "slow or not slow"
         working-directory: products/lumio
       - uses: oven-sh/setup-bun@v2
       - name: Install isolated Pi disclosure-test runtime
@@ -322,7 +322,7 @@ jobs:
           uv venv --python 3.14 /tmp/workspace-pair
           uv pip install --python /tmp/workspace-pair/bin/python \
             "./dist/workspace/$WHEEL[analytics]" \
-            "./dist/sdk/$SDK" "./dist/core/$CORE"
+            "./dist/sdk/$SDK[communities]" "./dist/core/$CORE"
           uv pip install --python /tmp/workspace-pair/bin/python pytest
       - name: Service tests against the installed pair
         run: |
