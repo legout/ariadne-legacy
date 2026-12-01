@@ -619,6 +619,10 @@ def build_app(facade: FacadeSource, *, project: str | Path = ".", toolset: str =
             plus the full bodies of every policy it cites. Report those caveats
             with every number (context is null-shaped when no page is served yet).
 
+            The data_signals view is capped (64 metrics, 64 assets, 128 reports,
+            64 KiB) only when the operator enables query.quality_view_budget_enabled;
+            omitted/truncated reports a hit cap.
+
             Args:
                 name: governed metric name (see list_metrics).
                 dimensions: dimensions to group by (e.g. ["region"]).
@@ -707,6 +711,10 @@ def build_app(facade: FacadeSource, *, project: str | Path = ".", toolset: str =
             performed audits), per-metric OKF metric page + cited Policy bodies with
             the attestation state, and the local admission provenance. Report the
             caveats and the admission route with every number.
+
+            The data_signals view is capped (64 metrics, 64 assets, 128 reports,
+            64 KiB) only when the operator enables query.quality_view_budget_enabled;
+            omitted/truncated reports a hit cap.
 
             Args:
                 request: {metrics: [names], dimensions?: [names], filters?: [{field,

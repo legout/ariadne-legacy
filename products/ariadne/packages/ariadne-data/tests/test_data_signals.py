@@ -1545,7 +1545,13 @@ def test_query_metrics_associates_each_metric_with_its_own_facts_exact_identity(
 # from a real admission), never silently narrowed.
 
 
-def _bounds_project(tmp_path: Path, *, with_reports: bool):
+def _bounds_project(
+    tmp_path: Path,
+    *,
+    with_reports: bool,
+    extra_pages: dict[str, str] | None = None,
+    extra_cited: list[str] | None = None,
+):
     """One admitted project with three fact metrics over three tables; ta/tb
     optionally carry the two shared reports, tc stays report-less."""
     project = tmp_path / "proj"
@@ -1573,6 +1579,7 @@ def _bounds_project(tmp_path: Path, *, with_reports: bool):
         "knowledge/lumio.yaml": KB_CONTROL,
         f"knowledge/{SOURCE_REFERENCE_MANIFEST_BASENAME}": _MANIFEST_BYTES,
         "knowledge/policies/retail-return-policy.md": _POLICY_PAGE,
+        **(extra_pages or {}),
     }
     for name, resource in resources.items():
         model = MODEL_YML.replace("source: demo.main.orders", f"source: demo.main.{name}")
@@ -1582,7 +1589,8 @@ def _bounds_project(tmp_path: Path, *, with_reports: bool):
         reports = [EXPIRED_REPORT, UNKNOWN_REPORT] if with_reports and name != "tc" else None
         files[f"knowledge/tables/{name}.md"] = _table_page(resource, reports)
         files[f"knowledge/metrics/{name}_count.md"] = _metric_page(
-            f"{name}_count", name, f"{name}.{name}_count", [resource]
+            f"{name}_count", name, f"{name}.{name}_count",
+            [resource, *(extra_cited or [])] if name == "ta" else [resource],
         )
     runtime, _project = _admit_project(tmp_path, files)
     snapshot = runtime._context_snapshot
@@ -1712,6 +1720,24 @@ def test_quality_view_bounds_follow_the_operator_switch(tmp_path):
     assert len(context.data_signals_pinned(snapshot, assets)["assets"]) == 65
     capped = context.data_signals_pinned(snapshot, assets, budget_enabled=True)
     assert len(capped["assets"]) == 64 and capped["omitted"]["assets"] == 1
+    # reports: 17 valid cited profiles x 8 reports = 136 (> 128), well over 64 KiB
+    extra = {}
+    tables = [table_resource("demo", "demo", "main", f"r{i}") for i in range(17)]
+    for i, table in enumerate(tables):
+        reports = [{**UNKNOWN_REPORT, "id": f"report-{i}-{j}"} for j in range(8)]
+        extra[f"knowledge/tables/r{i}.md"] = _table_page(table, reports)
+    snapshot, _deps, _res = _bounds_project(
+        tmp_path / "rep", with_reports=False, extra_pages=extra, extra_cited=tables
+    )
+    dep: dict[str, list[str | None]] = {"ta::ta.ta_count": list(tables)}
+    off = context.data_signals_pinned(snapshot, dep)
+    assert sum(len(a["reports"]) for a in off["assets"]) == 136
+    assert len(json.dumps(off, ensure_ascii=False).encode("utf-8")) > 65_536
+    assert off["truncated"] is False and off["omitted"]["reports"] == 0
+    on = context.data_signals_pinned(snapshot, dep, budget_enabled=True)
+    assert sum(len(a["reports"]) for a in on["assets"]) <= 128
+    assert len(json.dumps(on, ensure_ascii=False).encode("utf-8")) <= 65_536
+    assert on["truncated"] is True and on["omitted"]["reports"] >= 1
 
 
 def test_quality_view_switch_through_the_config_loader(tmp_path):

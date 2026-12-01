@@ -3186,11 +3186,12 @@ def _data_signals_state(
                 if not invalid:
                     applicable = False
                     for report in profile.get("reports") or []:
-                        if budget_enabled and reports_emitted >= DATA_SIGNALS_MAX_REPORTS:
-                            omitted_reports += 1
-                            info["elided"] = True
-                            continue
-                        reports_emitted += 1
+                        if budget_enabled:
+                            if reports_emitted >= DATA_SIGNALS_MAX_REPORTS:
+                                omitted_reports += 1
+                                info["elided"] = True
+                                continue
+                            reports_emitted += 1
                         view = _report_view(report, now, requested_period, period_fields)
                         entry["reports"].append(view)
                         if view["applicability"] == "applicable":
