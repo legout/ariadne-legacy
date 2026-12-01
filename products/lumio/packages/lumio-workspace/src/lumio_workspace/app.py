@@ -15,6 +15,7 @@ from typing import Any
 from urllib.parse import parse_qs, quote, urlsplit
 
 import msgspec
+from lumio_wiki.community_reports import ReportUnavailable
 from lumio_wiki.git_authoring import GitAuthoringError
 from lumio_wiki.knowledge_base import KnowledgeBaseError
 from lumio_wiki.location import PublishedFilesystemLocation, open_knowledge_base
@@ -67,6 +68,7 @@ class WorkspaceError(ToolError):
 # every ordinary workspace read, search, and Evidence path, before any lookup,
 # match, rank, count, or snippet.
 _SHARED_AUDIENCE = frozenset({"public", "internal"})
+_SHARED_AUDIENCE_IDENTITY = "shared-audience:" + ",".join(sorted(_SHARED_AUDIENCE))
 _LOG = logging.getLogger(__name__)
 
 #: Maximum returned Evidence-text characters per retrieve_knowledge call.
@@ -292,6 +294,10 @@ class WorkspaceConfig:
     @property
     def operational_root(self) -> Path:
         return self.private_root or self.state_path.parent / "private"
+
+    @property
+    def report_store(self) -> Path:
+        return self.operational_root / "retained-reports"
 
     @classmethod
     def from_env(cls) -> WorkspaceConfig:
@@ -888,6 +894,7 @@ def create_app(config: WorkspaceConfig, *, token_verifier: TokenVerifier | None 
         supporting: list[str] | None = None,
         evidence_id: str | None = None,
         read_key: str | None = None,
+        report_citations: list[dict[str, str]] | None = None,
     ) -> dict[str, Any]:
         """Run, resume, refine, assess or read_passage on one bounded Query Plan.
 
@@ -896,7 +903,9 @@ def create_app(config: WorkspaceConfig, *, token_verifier: TokenVerifier | None 
         seeds/scope/direction/depth/limit for graph modes; ``projection="graph_context"``
         adds typed Graph Context on local/path). Start may pin an admitted
         ``published_version``; resume keeps the original version and visibility.
-        Assess names the delivered Evidence IDs in ``supporting``. read_passage rereads
+        Assess names the delivered Evidence IDs in ``supporting``. For Global Search,
+        also name the delivered report sections in ``report_citations``; this validates
+        binding, not truth. read_passage rereads
         one Claim-anchor ``evidence_id`` this request delivered, under ``read_key``.
         Standalone only.
         """
@@ -910,6 +919,8 @@ def create_app(config: WorkspaceConfig, *, token_verifier: TokenVerifier | None 
             raise WorkspaceError("workspace access is not available")
         if action != "start" and published_version is not None:
             raise WorkspaceError("published_version is accepted only when a request starts")
+        if report_citations is not None and action != "assess":
+            raise WorkspaceError("report_citations are accepted only for assess")
         if action == "read_passage":
             if (
                 evidence_id is None
@@ -936,7 +947,9 @@ def create_app(config: WorkspaceConfig, *, token_verifier: TokenVerifier | None 
             actor,
             location,
             _authorized_pages,
-            view_identity="shared-audience:" + ",".join(sorted(_SHARED_AUDIENCE)),
+            view_identity=_SHARED_AUDIENCE_IDENTITY,
+            report_store=config.report_store,
+            report_text_limit=MAX_EVIDENCE_TEXT_CHARS if config.retrieval_budget_enabled else None,
             admit=verify_admitted_version if explicit or action != "start" else None,
             retrieve=retrieve if config.retrieval_backend == "bm25" else None,
             bound=_split_by_text_budget if config.retrieval_budget_enabled else None,
@@ -946,7 +959,9 @@ def create_app(config: WorkspaceConfig, *, token_verifier: TokenVerifier | None 
         )
         try:
             if action == "assess":
-                result = plans.assess(key, supporting=supporting)  # type: ignore[arg-type]
+                result = plans.assess(
+                    key, supporting=supporting, report_citations=report_citations  # type: ignore[arg-type]
+                )
             elif action == "read_passage":
                 result = plans.read_passage(
                     key,
@@ -959,6 +974,8 @@ def create_app(config: WorkspaceConfig, *, token_verifier: TokenVerifier | None 
                 raise ValueError(
                     "action must be one of start, resume, refine, assess, read_passage"
                 )
+        except ReportUnavailable as exc:
+            raise WorkspaceError("artifact_unavailable: exact report unavailable") from exc
         except (KnowledgeBaseError, OSError) as exc:
             # Storage detail can name a restricted file; it stays in the server log.
             _LOG.warning("plan_knowledge publication unavailable: %s", exc)
@@ -966,6 +983,46 @@ def create_app(config: WorkspaceConfig, *, token_verifier: TokenVerifier | None 
         except ValueError as exc:
             raise WorkspaceError(str(exc)) from exc
         return msgspec.to_builtins(result)
+
+    @server.tool()
+    def read_report(
+        report_set_id: str,
+        report_id: str,
+        section_id: str,
+        published_version: str | None = None,
+        bounds: dict[str, Any] | None = None,
+        request_key: str | None = None,
+        read_key: str | None = None,
+        new_request: bool = False,
+    ) -> dict[str, Any]:
+        """Read exact generated-unverified report prose and its Evidence locators.
+
+        Use the query's request key and a fresh read key, or explicitly create
+        a new report request for a historical citation. An exact keyed retry
+        carries metadata only. Never substitutes the active report set.
+        """
+        if _analytics_configured(config):
+            raise WorkspaceError("standalone reports are unavailable in an integrated workspace")
+        actor = _actor()
+        if not state.permits(config.workspace_id, actor):
+            raise WorkspaceError("workspace access is not available")
+        plans = planned_retrieval.planner(
+            state, config.workspace_id, actor,
+            read_location(published_version, verify=request_key is None), _authorized_pages,
+            view_identity=_SHARED_AUDIENCE_IDENTITY, report_store=config.report_store,
+            report_text_limit=MAX_EVIDENCE_TEXT_CHARS if config.retrieval_budget_enabled else None,
+            budget_enabled=config.query_plan_work_budget_enabled,
+            admit=verify_admitted_version if request_key is not None else None,
+        )
+        try:
+            return plans.read_report(
+                report_set_id=report_set_id, report_id=report_id, section_id=section_id,
+                bounds=bounds, request_key=request_key, read_key=read_key, new_request=new_request,
+            )
+        except (KnowledgeBaseError, OSError) as exc:
+            raise WorkspaceError("artifact_unavailable: exact report unavailable") from exc
+        except ValueError as exc:
+            raise WorkspaceError(str(exc)) from exc
 
     def analytics_service(*, required: bool = True) -> Any:
         if not _analytics_configured(config):

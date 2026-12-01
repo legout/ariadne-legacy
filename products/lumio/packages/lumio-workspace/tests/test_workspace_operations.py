@@ -37,6 +37,7 @@ from lumio_wiki.source_inspection import (
 )
 from lumio_wiki.source_registry import SourceRegistry
 from lumio_workspace import Actor, WorkspaceConfig, WorkspaceState, create_app
+from lumio_workspace.__main__ import main as workspace_main
 from lumio_workspace.analytics import AnalyticsError, AnalyticsService
 from lumio_workspace.contributions import ContributionService
 from lumio_workspace.intake import IntakeService
@@ -573,10 +574,68 @@ def test_restore_and_revocation_preserve_admitted_only_access(
         # An outstanding browser review action exists for the pending candidate B.
         outstanding = _digest(reviewer.get(f"/review/{task_b['task_id']}").text)
 
+    # Retain two generations over the same admitted version before backing up.
+    for key, value in {
+        "AUTH_MODE": "local-token", "EXTERNAL_URL": config.external_url,
+        "PUBLISHED_PATH": str(config.published_path), "PRIVATE_ROOT": str(config.private_root),
+        "PUBLISHED_VERSION": version_a,
+    }.items():
+        monkeypatch.setenv(f"LUMIO_WORKSPACE_{key}", value)
+    generator = tmp_path / "generator.json"
+    generator.write_text('{"host":"fixture","model":"synthetic","parameters":{}}')
+    submission = tmp_path / "reports.json"
+    published = PublishedFilesystemLocation(config.published_path, version=version_a).resolve()
+    runbook = published.lookup_by_title(TITLE_A)[0]
+
+    def community_command(*args):
+        assert workspace_main(["communities", *args]) == 0
+        return json.loads(capsys.readouterr().out)
+
+    def activate_reports(key, prose, expected):
+        manifest = community_command(
+            "prepare", "--scope", "canonical", "--key", key, "--seed", "17",
+            "--resolution", "1.0", "--generator-json", str(generator),
+        )
+        reports = []
+        for community in manifest["communities"]:
+            entity = community["members"][0]["entity_id"]
+            page = next(page for page in published.pages if page.id == entity)
+            raw = published.knowledge_base.canonical_pages[page.path]
+            needle = ADDITION_A if page.id == runbook.id else _review.SENTINEL
+            line = raw.decode().splitlines().index(needle) + 1
+            reports.append({
+                "report_id": page.id, "community_id": community["community_id"],
+                "sections": [{"section_id": "summary", "text": prose, "member_evidence": [{
+                    "evidence_id": f"{page.path}#L{line}-{line}",
+                    "sha256": hashlib.sha256(raw).hexdigest(),
+                }]}],
+            })
+        submission.write_text(json.dumps({"reports": reports}))
+        return community_command(
+            "activate", "--key", key, "--manifest-id", manifest["manifest_id"],
+            "--reports-json", str(submission), "--expected-active", expected,
+        )["report_set_id"]
+
+    a_prose = "Restore the reviewed runbook first.\r\n"
+    a_set = activate_reports("operations-reports-a", a_prose, "none")
+    b_set = activate_reports("operations-reports-b", "A second generation.\n", a_set)
+    assert a_set != b_set
+
     # Quiesced offline backup, then restore into a second data directory. The
     # restored service resolves the current pointer instead of the old pin.
     backup_root = quiesced_backup(config, tmp_path / "workspace-backup")
     second_root = tmp_path / "second-data-root"
+    backup_manifest = json.loads((backup_root / "manifest.json").read_bytes())
+    inventory = backup_manifest["retained_community_reports"]
+    archived_report = next(path for path in inventory if Path(path).stem == a_set)
+    archived_path = backup_root / "private" / "retained-reports" / archived_report
+    archived_bytes = archived_path.read_bytes()
+    assert hashlib.sha256(archived_bytes).hexdigest() == inventory[archived_report]
+    archived_path.write_bytes(archived_bytes + b"\n")
+    with pytest.raises(OperationsError, match="Community Reports backup digest mismatch"):
+        restore(backup_root, second_root, replace(config, published_version=None))
+    assert not second_root.exists()
+    archived_path.write_bytes(archived_bytes)
     restored = restore(backup_root, second_root, replace(config, published_version=None))
     assert restored.authoring_path is not None
     assert restored.state_path == second_root / "state.sqlite3"
@@ -598,6 +657,36 @@ def test_restore_and_revocation_preserve_admitted_only_access(
         read_a = result_a["structuredContent"]
         assert read_a["markdown"].strip() == EXPECTED_A_BODY
         assert read_a["citation"]["published_version"] == version_a
+
+        def reopen(report_set_id):
+            return _call_tool(contributor2, fixture.contributor_api, "read_report", {
+                "report_set_id": report_set_id, "report_id": runbook.id,
+                "section_id": "summary", "published_version": version_a,
+            }, 100).json()["result"]
+
+        restored_a = reopen(a_set)
+        assert restored_a["isError"] is False, restored_a
+        assert restored_a["structuredContent"]["text"] == a_prose
+        assert restored_a["structuredContent"]["sha256"] == hashlib.sha256(
+            a_prose.encode()
+        ).hexdigest()
+        assert restored_a["structuredContent"]["member_evidence"][0]["evidence_id"].startswith(
+            f"{runbook.path}#L"
+        )
+        cache = restored.operational_root / "retrieval-cache" / version_a
+        cache.mkdir(parents=True, exist_ok=True)
+        (cache / "disposable").touch()
+        shutil.rmtree(cache.parent)
+        assert reopen(a_set)["structuredContent"] == restored_a["structuredContent"]
+        monkeypatch.setenv("LUMIO_WORKSPACE_PRIVATE_ROOT", str(restored.private_root))
+        monkeypatch.setenv("LUMIO_WORKSPACE_PUBLISHED_PATH", str(restored.published_path))
+        preview = community_command("delete", "--report-set", a_set, "--preview")
+        assert any(c["report_id"] == runbook.id for c in preview["citations"])
+        community_command("delete", "--report-set", a_set, "--confirm", preview["preview_digest"])
+        deleted = reopen(a_set)
+        assert deleted["isError"] and "artifact_unavailable" in json.dumps(deleted)
+        assert reopen(b_set)["structuredContent"]["text"] == "A second generation.\n"
+
         hidden_b = _call_tool(
             contributor2, fixture.contributor_api, "read_knowledge", {"title": TITLE_B}, 11
         ).json()["result"]
