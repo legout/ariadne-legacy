@@ -59,7 +59,9 @@ def _publication(root: Path, version: str = "v1"):
             hashlib.sha256(path.read_bytes()).hexdigest(),
         )
     content = canonical_content(_FilesystemKbSource(target))
-    manifest = build_published_manifest(version, lw.fingerprint_sources(target).digest, content)
+    manifest = build_published_manifest(
+        version, lw.fingerprint_sources(target).digest, content, namespace="fixture-kb"
+    )
     (target / MANIFEST_OBJECT).write_bytes(msgspec.json.encode(manifest))
     published_pointer_path(root).write_bytes(msgspec.json.encode(S3Pointer(version=version)))
     snapshot = PublishedFilesystemLocation(root, version=version).resolve()
