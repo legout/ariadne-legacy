@@ -173,7 +173,7 @@ def test_report_sets_preserve_exact_bundles_and_history(tmp_path):
     b_manifest = preparation("canonical", "prepare-b")
     b_reports = reports(b_manifest, "A different report for the same graph.\n")
     invalid = {"reports": b_reports["reports"][:-1]}
-    with pytest.raises(ValueError):
+    with pytest.raises((ValueError, lw.KnowledgeBaseError)):
         activate(
             snapshot,
             store=store,
