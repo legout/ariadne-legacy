@@ -379,10 +379,10 @@ def test_trace_distinguishes_claim_and_extracted_origins(tmp_path, capsys):
         "sources:\n  - id: fixture\n    title: Fixture\nclaims:\n"
         "  - id: claim:a-operated-by-b\n    predicate: operated-by\n"
         '    object: "entity:b"\n    status: accepted\n    evidence:\n'
-        "      - lines: [4, 4]\n"
+        "      - lines: [5, 5]\n"
         "  - id: claim:a-capacity\n    predicate: capacity\n"
         '    value: "large"\n    value_type: string\n    status: accepted\n    evidence:\n'
-        "      - lines: [4, 4]\n"
+        "      - lines: [5, 5]\n"
         "---\n# A\n\nSee [B](beta.md).\nTeam B operates A.\n"
     )
     (pages / "alpha.md").write_text(alpha, encoding="utf-8")
@@ -424,8 +424,8 @@ def test_trace_distinguishes_claim_and_extracted_origins(tmp_path, capsys):
     assert evidence[0]["evidence"]["text"] == "Team B operates A."
     assert evidence[0]["citation"]["page_title"] == "A"
     assert evidence[0]["citation"]["relative_path"] == "concepts/alpha.md"
-    assert evidence[0]["citation"]["line_start"] == 29
-    assert evidence[0]["citation"]["line_end"] == 29
+    assert evidence[0]["citation"]["line_start"] == 30
+    assert evidence[0]["citation"]["line_end"] == 30
 
     assert main(args) == 0
     rendered = capsys.readouterr().out
@@ -436,7 +436,7 @@ def test_trace_distinguishes_claim_and_extracted_origins(tmp_path, capsys):
         "large",
         "Team B operates A.",
         "concepts/alpha.md",
-        "29",
+        "30",
         "v1",
     ):
         assert fact in rendered
