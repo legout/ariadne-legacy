@@ -576,8 +576,10 @@ def test_restore_and_revocation_preserve_admitted_only_access(
 
     # Retain two generations over the same admitted version before backing up.
     for key, value in {
-        "AUTH_MODE": "local-token", "EXTERNAL_URL": config.external_url,
-        "PUBLISHED_PATH": str(config.published_path), "PRIVATE_ROOT": str(config.private_root),
+        "AUTH_MODE": "local-token",
+        "EXTERNAL_URL": config.external_url,
+        "PUBLISHED_PATH": str(config.published_path),
+        "PRIVATE_ROOT": str(config.private_root),
         "PUBLISHED_VERSION": version_a,
     }.items():
         monkeypatch.setenv(f"LUMIO_WORKSPACE_{key}", value)
@@ -593,8 +595,17 @@ def test_restore_and_revocation_preserve_admitted_only_access(
 
     def activate_reports(key, prose, expected):
         manifest = community_command(
-            "prepare", "--scope", "canonical", "--key", key, "--seed", "17",
-            "--resolution", "1.0", "--generator-json", str(generator),
+            "prepare",
+            "--scope",
+            "canonical",
+            "--key",
+            key,
+            "--seed",
+            "17",
+            "--resolution",
+            "1.0",
+            "--generator-json",
+            str(generator),
         )
         reports = []
         for community in manifest["communities"]:
@@ -603,17 +614,35 @@ def test_restore_and_revocation_preserve_admitted_only_access(
             raw = published.knowledge_base.canonical_pages[page.path]
             needle = ADDITION_A if page.id == runbook.id else _review.SENTINEL
             line = raw.decode().splitlines().index(needle) + 1
-            reports.append({
-                "report_id": page.id, "community_id": community["community_id"],
-                "sections": [{"section_id": "summary", "text": prose, "member_evidence": [{
-                    "evidence_id": f"{page.path}#L{line}-{line}",
-                    "sha256": hashlib.sha256(raw).hexdigest(),
-                }]}],
-            })
+            reports.append(
+                {
+                    "report_id": page.id,
+                    "community_id": community["community_id"],
+                    "sections": [
+                        {
+                            "section_id": "summary",
+                            "text": prose,
+                            "member_evidence": [
+                                {
+                                    "evidence_id": f"{page.path}#L{line}-{line}",
+                                    "sha256": hashlib.sha256(raw).hexdigest(),
+                                }
+                            ],
+                        }
+                    ],
+                }
+            )
         submission.write_text(json.dumps({"reports": reports}))
         return community_command(
-            "activate", "--key", key, "--manifest-id", manifest["manifest_id"],
-            "--reports-json", str(submission), "--expected-active", expected,
+            "activate",
+            "--key",
+            key,
+            "--manifest-id",
+            manifest["manifest_id"],
+            "--reports-json",
+            str(submission),
+            "--expected-active",
+            expected,
         )["report_set_id"]
 
     a_prose = "Restore the reviewed runbook first.\r\n"
@@ -659,17 +688,26 @@ def test_restore_and_revocation_preserve_admitted_only_access(
         assert read_a["citation"]["published_version"] == version_a
 
         def reopen(report_set_id):
-            return _call_tool(contributor2, fixture.contributor_api, "read_report", {
-                "report_set_id": report_set_id, "report_id": runbook.id,
-                "section_id": "summary", "published_version": version_a,
-            }, 100).json()["result"]
+            return _call_tool(
+                contributor2,
+                fixture.contributor_api,
+                "read_report",
+                {
+                    "report_set_id": report_set_id,
+                    "report_id": runbook.id,
+                    "section_id": "summary",
+                    "published_version": version_a,
+                },
+                100,
+            ).json()["result"]
 
         restored_a = reopen(a_set)
         assert restored_a["isError"] is False, restored_a
         assert restored_a["structuredContent"]["text"] == a_prose
-        assert restored_a["structuredContent"]["sha256"] == hashlib.sha256(
-            a_prose.encode()
-        ).hexdigest()
+        assert (
+            restored_a["structuredContent"]["sha256"]
+            == hashlib.sha256(a_prose.encode()).hexdigest()
+        )
         assert restored_a["structuredContent"]["member_evidence"][0]["evidence_id"].startswith(
             f"{runbook.path}#L"
         )
@@ -688,10 +726,17 @@ def test_restore_and_revocation_preserve_admitted_only_access(
         assert reopen(b_set)["structuredContent"]["text"] == "A second generation.\n"
 
         def start_global(key):
-            plan = _call_tool(contributor2, fixture.contributor_api, "plan_knowledge", {
-                "action": "start", "key": key,
-                "understanding": {"question": "restore", "mode": "global"},
-            }, 101).json()["result"]
+            plan = _call_tool(
+                contributor2,
+                fixture.contributor_api,
+                "plan_knowledge",
+                {
+                    "action": "start",
+                    "key": key,
+                    "understanding": {"question": "restore", "mode": "global"},
+                },
+                101,
+            ).json()["result"]
             assert not plan["isError"], plan
             return plan["structuredContent"]
 
@@ -699,8 +744,16 @@ def test_restore_and_revocation_preserve_admitted_only_access(
         active = community_command("delete", "--report-set", b_set, "--preview")
         assert active["active"]
         with pytest.raises(SystemExit) as wrong_preview:
-            workspace_main(["communities", "delete", "--report-set", b_set,
-                            "--confirm", preview["preview_digest"]])
+            workspace_main(
+                [
+                    "communities",
+                    "delete",
+                    "--report-set",
+                    b_set,
+                    "--confirm",
+                    preview["preview_digest"],
+                ]
+            )
         assert wrong_preview.value.code == 2
         assert reopen(b_set)["structuredContent"]["text"] == "A second generation.\n"
         community_command("delete", "--report-set", b_set, "--confirm", active["preview_digest"])

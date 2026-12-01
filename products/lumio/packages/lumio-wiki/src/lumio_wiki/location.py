@@ -233,7 +233,9 @@ class KnowledgeBaseSnapshot(msgspec.Struct, frozen=True):
         """Project a trusted host's audience before any lookup or graph computation."""
         paths = {page.path for page in pages}
         kb = msgspec.structs.replace(
-            self.knowledge_base, index_dir=None, pages=list(pages),
+            self.knowledge_base,
+            index_dir=None,
+            pages=list(pages),
             canonical_pages={
                 p: b for p, b in self.knowledge_base.canonical_pages.items() if p in paths
             },

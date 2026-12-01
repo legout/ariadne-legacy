@@ -155,9 +155,12 @@ def test_shared_and_full_preparation_histories_do_not_cross(tmp_path, monkeypatc
     private = tmp_path / "private"
     store = private / "retained-reports"
     for key, value in {
-        "AUTH_MODE": "local-token", "ID": "audience-fixture",
-        "EXTERNAL_URL": "https://workspace.test", "PUBLISHED_PATH": str(root),
-        "STATE_PATH": str(tmp_path / "state.sqlite3"), "PRIVATE_ROOT": str(private),
+        "AUTH_MODE": "local-token",
+        "ID": "audience-fixture",
+        "EXTERNAL_URL": "https://workspace.test",
+        "PUBLISHED_PATH": str(root),
+        "STATE_PATH": str(tmp_path / "state.sqlite3"),
+        "PRIVATE_ROOT": str(private),
     }.items():
         monkeypatch.setenv(f"LUMIO_WORKSPACE_{key}", value)
     monkeypatch.delenv("LUMIO_WORKSPACE_PUBLISHED_VERSION", raising=False)
@@ -169,25 +172,30 @@ def test_shared_and_full_preparation_histories_do_not_cross(tmp_path, monkeypatc
         target = published_version_path(root, version)
         content = {
             "lumio.yaml": b"version: 2\nmode: categorized\ncategories:\n  - name: concepts\n"
-                          b"ontology:\n  entity_types:\n    concept: {}\n  predicates:\n"
-                          b"    related-to:\n      subject_types: [concept]\n"
-                          b"      object_types: [concept]\n",
+            b"ontology:\n  entity_types:\n    concept: {}\n  predicates:\n"
+            b"    related-to:\n      subject_types: [concept]\n"
+            b"      object_types: [concept]\n",
         }
         for group in groups:
             for name in group:
                 visibility = "restricted" if name in hidden else "public"
                 neighbors = [other for other in group if other > name]
-                claims = "claims:\n" + "".join(
-                    f'  - id: claim:{name}-{other}\n    predicate: related-to\n'
-                    f'    object: "entity:{other}"\n    status: accepted\n'
-                    '    evidence:\n      - lines: [3, 3]\n'
-                    for other in neighbors
-                ) if neighbors else ""
+                claims = (
+                    "claims:\n"
+                    + "".join(
+                        f"  - id: claim:{name}-{other}\n    predicate: related-to\n"
+                        f'    object: "entity:{other}"\n    status: accepted\n'
+                        "    evidence:\n      - lines: [3, 3]\n"
+                        for other in neighbors
+                    )
+                    if neighbors
+                    else ""
+                )
                 content[f"concepts/{name}.md"] = (
                     f'---\nid: "entity:{name}"\ntitle: "{name.upper()}"\n'
                     'entity_types: [concept]\ntags: [test]\nsummary: "Fixture"\n'
-                    'lifecycle: approved\n'
-                    f'visibility: {visibility}\nsources:\n  - id: fixture\n    title: Fixture\n'
+                    "lifecycle: approved\n"
+                    f"visibility: {visibility}\nsources:\n  - id: fixture\n    title: Fixture\n"
                     f"{claims}---\n# {name.upper()}\n\nApproved fixture.\n"
                 ).encode()
         for path, raw in content.items():
@@ -205,19 +213,40 @@ def test_shared_and_full_preparation_histories_do_not_cross(tmp_path, monkeypatc
     def membership(manifest):
         return {
             "".join(m["entity_id"].removeprefix("entity:") for m in c["members"]): c["community_id"]
-            for c in manifest["communities"] if c["level"] == 0
+            for c in manifest["communities"]
+            if c["level"] == 0
         }
 
     def shared(key):
-        assert workspace_main([
-            "communities", "prepare", "--scope", "canonical", "--key", key, "--seed", "17",
-            "--resolution", "1.0", "--generator-json", str(generator_file),
-        ]) == 0
+        assert (
+            workspace_main(
+                [
+                    "communities",
+                    "prepare",
+                    "--scope",
+                    "canonical",
+                    "--key",
+                    key,
+                    "--seed",
+                    "17",
+                    "--resolution",
+                    "1.0",
+                    "--generator-json",
+                    str(generator_file),
+                ]
+            )
+            == 0
+        )
         return json.loads(capsys.readouterr().out)
 
     def full(snapshot, key):
         return lw.prepare_communities(
-            snapshot, store=store, scope="canonical", request_key=key, seed=17, resolution=1.0,
+            snapshot,
+            store=store,
+            scope="canonical",
+            request_key=key,
+            seed=17,
+            resolution=1.0,
             generator=generator,
         )
 
@@ -257,65 +286,110 @@ def test_global_plan_keeps_authorized_pin_and_budgets_exact_reads(
 
     def submission(manifest, text):
         by_id = {page.id: page for page in snapshot.pages}
-        return {"reports": [
-            {
-                "report_id": community["members"][0]["entity_id"],
-                "community_id": community["community_id"],
-                "sections": [{"section_id": "summary", "text": text, "member_evidence": [{
-                    "evidence_id": f"{page.path}#L{line}-{line}",
-                    "sha256": hashlib.sha256(snapshot.knowledge_base.canonical_pages[page.path])
-                    .hexdigest(),
-                }]}],
-            }
-            for community in manifest["communities"]
-            for page in [by_id[community["members"][0]["entity_id"]]]
-            for line in [page.body_start_line + next(
-                i for i, text in enumerate(page.body.splitlines()) if text.strip()
-            )]
-        ]}
+        return {
+            "reports": [
+                {
+                    "report_id": community["members"][0]["entity_id"],
+                    "community_id": community["community_id"],
+                    "sections": [
+                        {
+                            "section_id": "summary",
+                            "text": text,
+                            "member_evidence": [
+                                {
+                                    "evidence_id": f"{page.path}#L{line}-{line}",
+                                    "sha256": hashlib.sha256(
+                                        snapshot.knowledge_base.canonical_pages[page.path]
+                                    ).hexdigest(),
+                                }
+                            ],
+                        }
+                    ],
+                }
+                for community in manifest["communities"]
+                for page in [by_id[community["members"][0]["entity_id"]]]
+                for line in [
+                    page.body_start_line
+                    + next(i for i, text in enumerate(page.body.splitlines()) if text.strip())
+                ]
+            ]
+        }
 
     def managed_set(key, text, previous="none"):
         manifest = cli(
-            "prepare", "--scope", "canonical", "--key", key, "--seed", "17",
-            "--resolution", "1.0", "--generator-json", str(generator),
+            "prepare",
+            "--scope",
+            "canonical",
+            "--key",
+            key,
+            "--seed",
+            "17",
+            "--resolution",
+            "1.0",
+            "--generator-json",
+            str(generator),
         )
         hidden_absent(manifest)
         reports = submission(manifest, text)
         for report in reports["reports"]:
             if report["report_id"] == "entity:network-topology":
-                report["sections"].append({
-                    **report["sections"][0], "section_id": "large", "text": "x" * 16001,
-                })
+                report["sections"].append(
+                    {
+                        **report["sections"][0],
+                        "section_id": "large",
+                        "text": "x" * 16001,
+                    }
+                )
         reports_file.write_text(json.dumps(reports))
         return cli(
-            "activate", "--key", key, "--manifest-id", manifest["manifest_id"],
-            "--reports-json", str(reports_file), "--expected-active", previous,
+            "activate",
+            "--key",
+            key,
+            "--manifest-id",
+            manifest["manifest_id"],
+            "--reports-json",
+            str(reports_file),
+            "--expected-active",
+            previous,
         )["report_set_id"]
 
     text = "Quiesce exactly, then restart.\r\n"
     a = managed_set("prepare-a", text)
     full = lw.prepare_communities(
-        snapshot, store=store, scope="canonical", request_key="standalone", seed=17, resolution=1.0,
+        snapshot,
+        store=store,
+        scope="canonical",
+        request_key="standalone",
+        seed=17,
+        resolution=1.0,
         generator={"host": "fixture", "model": "synthetic", "parameters": {}},
     )
     broad = lw.activate_community_reports(
-        snapshot, store=store, request_key="standalone", manifest_id=full["manifest_id"],
-        reports=submission(full, fixture.RESTRICTED_MARKER), expected_active=None,
+        snapshot,
+        store=store,
+        request_key="standalone",
+        manifest_id=full["manifest_id"],
+        reports=submission(full, fixture.RESTRICTED_MARKER),
+        expected_active=None,
     )["report_set_id"]
     query = {"question": "quiesce", "mode": "global", "scope": "canonical", "limit": 1}
     with TestClient(create_app(config), base_url="https://workspace.test") as client:
         first = ok(client, token, "start", "global-a", understanding=query)
         hidden_absent(first)
         override = call(
-            client, token, "start", "reader-override",
+            client,
+            token,
+            "start",
+            "reader-override",
             understanding={**query, "audience_identity": full["audience_identity"]},
         )
         assert override["isError"]
         probe = ok(client, token, "start", "global-refine", understanding=query)
         follow = ok(client, token, "refine", "global-refine", understanding=query)
-        assert follow["plan"]["global_context"]["sections"][0]["report_id"] != probe["plan"][
-            "global_context"
-        ]["sections"][0]["report_id"]
+        assert (
+            follow["plan"]["global_context"]["sections"][0]["report_id"]
+            != probe["plan"]["global_context"]["sections"][0]["report_id"]
+        )
         text_chars = sum(len(row["evidence"]["text"]) for row in follow["evidence"])
         assert text_chars > 0
         assert (
@@ -342,9 +416,12 @@ def test_global_plan_keeps_authorized_pin_and_budgets_exact_reads(
             "isError"
         ]
         b = managed_set("prepare-b", "A replacement summary.\n", a)
-        assert ok(client, token, "start", "global-b", understanding=query)["plan"][
-            "global_context"
-        ]["report_set_id"] == b
+        assert (
+            ok(client, token, "start", "global-b", understanding=query)["plan"]["global_context"][
+                "report_set_id"
+            ]
+            == b
+        )
         resumed = ok(client, token, "resume", "global-a", understanding=query)
         assert resumed["plan"]["global_context"]["report_set_id"] == a
         assert text.strip() not in json.dumps(resumed)
@@ -358,7 +435,9 @@ def test_global_plan_keeps_authorized_pin_and_budgets_exact_reads(
         )
         assert read(request_key="global-a", read_key="r", bounds={"max_characters": 2})["isError"]
         omitted = read(
-            request_key="global-a", read_key="large", report_id="entity:network-topology",
+            request_key="global-a",
+            read_key="large",
+            report_id="entity:network-topology",
             section_id="large",
         )["structuredContent"]
         assert "text" not in omitted and omitted["delivery"] == "omitted"
@@ -554,9 +633,17 @@ def test_integrated_mode_refuses_planned_retrieval(workspace):
         )
         assert result["isError"]
         assert "integrated" in json.dumps(result).lower()
-        report = fixture._call_tool(client, token, "read_report", {
-            "report_set_id": "not-a-set", "report_id": "a", "section_id": "summary",
-        }, 1).json()["result"]
+        report = fixture._call_tool(
+            client,
+            token,
+            "read_report",
+            {
+                "report_set_id": "not-a-set",
+                "report_id": "a",
+                "section_id": "summary",
+            },
+            1,
+        ).json()["result"]
         assert report["isError"] and "integrated" in json.dumps(report).lower()
 
 

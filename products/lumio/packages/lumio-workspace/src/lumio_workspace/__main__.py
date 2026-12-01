@@ -133,7 +133,9 @@ def main(argv: list[str] | None = None) -> int:
         try:
             with mutation_lock(config.published_path, config.report_store):
                 result = _communities_command(
-                    args, config.report_store, resolve,
+                    args,
+                    config.report_store,
+                    resolve,
                     _optional_path("LUMIO_WORKSPACE_COMMUNITIES_BUDGET_PATH"),
                 )
         except (ValueError, KnowledgeBaseError, OSError) as exc:

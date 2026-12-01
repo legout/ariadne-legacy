@@ -74,10 +74,12 @@ def _binding(snapshot: KnowledgeBaseSnapshot) -> dict[str, Any]:
         "audience_identity": snapshot.audience_identity,
         "published_version": snapshot.published_version,
         "visible_set": visible_set_identity(snapshot.pages),
-        "input_digest": _digest({
-            page.path: _sha(snapshot.knowledge_base.canonical_pages[page.path])
-            for page in snapshot.pages
-        }),
+        "input_digest": _digest(
+            {
+                page.path: _sha(snapshot.knowledge_base.canonical_pages[page.path])
+                for page in snapshot.pages
+            }
+        ),
     }
 
 
@@ -123,7 +125,12 @@ def _policy(raw: dict[str, Any] | None) -> dict[str, Any] | None:
 
 class _PreparationAttempt:
     def __init__(
-        self, root: Path, state: dict, stage: str, key: str, descriptor: object,
+        self,
+        root: Path,
+        state: dict,
+        stage: str,
+        key: str,
+        descriptor: object,
         policy: dict | None,
     ) -> None:
         self.root, self.state = root, state
@@ -135,8 +142,10 @@ class _PreparationAttempt:
                 raise ValueError("community preparation budget retry conflict")
         elif policy is not None:
             self.facts = {
-                "policy": policy, "descriptor": identity,
-                "deadline": time.time() + policy["deadline_seconds"], "consumed": {},
+                "policy": policy,
+                "descriptor": identity,
+                "deadline": time.time() + policy["deadline_seconds"],
+                "consumed": {},
             }
             state.setdefault("attempts", {})[attempt_id] = self.facts
             self._save()
@@ -161,9 +170,11 @@ class _PreparationAttempt:
         self._save()
 
     def public_facts(self) -> dict[str, Any]:
-        return {
-            "budget": {k: v for k, v in self.facts.items() if k != "descriptor"}
-        } if self.facts is not None else {}
+        return (
+            {"budget": {k: v for k, v in self.facts.items() if k != "descriptor"}}
+            if self.facts is not None
+            else {}
+        )
 
 
 def prepare_communities(
@@ -214,7 +225,11 @@ def prepare_communities(
             return old
         attempt = _PreparationAttempt(root, state, "prepare", request_key, descriptor, policy)
         groups, isolates = partition(
-            snapshot, scope, seed=seed, resolution=resolution, check=attempt.check,
+            snapshot,
+            scope,
+            seed=seed,
+            resolution=resolution,
+            check=attempt.check,
             reserve_page=lambda: attempt.reserve("pages"),
             reserve_edge=lambda: attempt.reserve("edges"),
         )
@@ -222,8 +237,11 @@ def prepare_communities(
         previous_key = state["history"].get(history)
         previous = state["preparations"].get(previous_key)
         ids = match_ids(
-            groups, previous["communities"] if previous else [],
-            namespace=binding["namespace"], scope=scope, digest=_digest,
+            groups,
+            previous["communities"] if previous else [],
+            namespace=binding["namespace"],
+            scope=scope,
+            digest=_digest,
         )
         titles = {page.id: page.title for page in snapshot.pages if page.id}
         manifest = {
@@ -240,7 +258,8 @@ def prepare_communities(
             ],
             "unclustered": [
                 {"page_ref": f"page:{page.path}", "title": page.title}
-                for page in sorted(snapshot.pages, key=lambda p: p.path) if not page.id
+                for page in sorted(snapshot.pages, key=lambda p: p.path)
+                if not page.id
             ],
         }
         manifest["manifest_id"] = _digest(manifest)
@@ -252,9 +271,11 @@ def prepare_communities(
 
 
 def _member_span(evidence_id: Any, pages: dict, snapshot: KnowledgeBaseSnapshot):
-    match = re.fullmatch(r"(.+)#L([1-9][0-9]*)-([1-9][0-9]*)", evidence_id) if isinstance(
-        evidence_id, str
-    ) else None
+    match = (
+        re.fullmatch(r"(.+)#L([1-9][0-9]*)-([1-9][0-9]*)", evidence_id)
+        if isinstance(evidence_id, str)
+        else None
+    )
     if match is None or match[1] not in pages:
         raise ValueError("member Evidence is not available in the Community")
     page = pages[match[1]]
@@ -269,8 +290,7 @@ def _validate_reports(reports: dict, manifest: dict, snapshot: KnowledgeBaseSnap
     if not isinstance(reports["reports"], list):
         raise ValueError("reports must be an array")
     communities = {
-        c["community_id"]: {m["entity_id"] for m in c["members"]}
-        for c in manifest["communities"]
+        c["community_id"]: {m["entity_id"] for m in c["members"]} for c in manifest["communities"]
     }
     seen_reports = set()
     for report in reports["reports"]:
@@ -304,20 +324,25 @@ def _validate_reports(reports: dict, manifest: dict, snapshot: KnowledgeBaseSnap
 
 
 def _set_digest(artifact: dict[str, Any]) -> str:
-    return _digest({
-        "manifest": artifact["manifest"],
-        "reports": [
-            {**report, "sections": [
+    return _digest(
+        {
+            "manifest": artifact["manifest"],
+            "reports": [
                 {
-                    "section_id": section["section_id"],
-                    "sha256": _sha(section["text"].encode("utf-8")),
-                    "member_evidence": section["member_evidence"],
+                    **report,
+                    "sections": [
+                        {
+                            "section_id": section["section_id"],
+                            "sha256": _sha(section["text"].encode("utf-8")),
+                            "member_evidence": section["member_evidence"],
+                        }
+                        for section in report["sections"]
+                    ],
                 }
-                for section in report["sections"]
-            ]}
-            for report in artifact["reports"]
-        ],
-    })
+                for report in artifact["reports"]
+            ],
+        }
+    )
 
 
 def activate_community_reports(
@@ -338,8 +363,10 @@ def activate_community_reports(
     with mutation_lock(root):
         state = _state(root)
         manifest = state["preparations"].get(request_key)
-        if manifest is None or manifest["manifest_id"] != manifest_id or not all(
-            manifest[k] == v for k, v in binding.items()
+        if (
+            manifest is None
+            or manifest["manifest_id"] != manifest_id
+            or not all(manifest[k] == v for k, v in binding.items())
         ):
             raise ValueError("preparation does not match the authorized Published Snapshot")
         if _digest({k: v for k, v in manifest.items() if k != "manifest_id"}) != manifest_id:
@@ -366,14 +393,21 @@ def activate_community_reports(
         candidate = {"manifest": manifest, "reports": reports["reports"]}
         report_set_id = _set_digest(candidate)
         receipt = {
-            k: manifest[k] for k in (
-                "manifest_id", "request_key", "published_version", "audience_identity",
-                "visible_set", "scope",
+            k: manifest[k]
+            for k in (
+                "manifest_id",
+                "request_key",
+                "published_version",
+                "audience_identity",
+                "visible_set",
+                "scope",
             )
         }
         receipt.update(report_set_id=report_set_id, **attempt.public_facts())
         state["sets"][manifest_id] = {
-            "receipt": receipt, "submission": _sha(submission), "expected": expected_active,
+            "receipt": receipt,
+            "submission": _sha(submission),
+            "expected": expected_active,
         }
         state["active"][selection] = report_set_id
         attempt.check()
@@ -451,7 +485,8 @@ def _delete_preview(root: Path, state: dict, report_set_id: str) -> tuple[str, d
         manifest_id = artifact["manifest"]["manifest_id"]
         activation = state["sets"][manifest_id]
         if (
-            activation.get("deleted") or activation["receipt"]["report_set_id"] != report_set_id
+            activation.get("deleted")
+            or activation["receipt"]["report_set_id"] != report_set_id
             or _set_digest(artifact) != report_set_id
         ):
             raise ValueError("report-set digest or activation mismatch")
@@ -462,10 +497,12 @@ def _delete_preview(root: Path, state: dict, report_set_id: str) -> tuple[str, d
         "active": report_set_id in state["active"].values(),
         "citations": [
             {
-                "report_set_id": report_set_id, "report_id": report["report_id"],
+                "report_set_id": report_set_id,
+                "report_id": report["report_id"],
                 "section_id": section["section_id"],
             }
-            for report in artifact["reports"] for section in report["sections"]
+            for report in artifact["reports"]
+            for section in report["sections"]
         ],
     }
     result["preview_digest"] = _digest(result)
@@ -490,8 +527,9 @@ def delete_report_set(*, store: str | Path, report_set_id: str, expected_preview
         selection_path = root / "selection.json"
         before = _json(state)
         state["sets"][manifest_id]["deleted"] = True
-        state["active"] = {key: value for key, value in state["active"].items()
-                           if value != report_set_id}
+        state["active"] = {
+            key: value for key, value in state["active"].items() if value != report_set_id
+        }
         _write(selection_path, state)
         try:
             (root / "sets" / f"{report_set_id}.json").unlink()
@@ -528,8 +566,9 @@ def read_report(
             for section in report["sections"]:
                 if section["section_id"] == section_id:
                     record = _readback(artifact, report, section, max_characters=max_characters)
-                    paths = {ref["evidence_id"].rsplit("#L", 1)[0]
-                             for ref in record["member_evidence"]}
+                    paths = {
+                        ref["evidence_id"].rsplit("#L", 1)[0] for ref in record["member_evidence"]
+                    }
                     selected = {p.id for p in snapshot.pages if p.id and p.path in paths}
                     record["coverage"] = report_coverage(artifact, selected)
                     return record
@@ -564,10 +603,14 @@ def ranked_reports(artifact: dict, question: str) -> Iterator[tuple[set[str], di
         return -len(words & terms), report["report_id"]
 
     for report in sorted(artifact["reports"], key=rank):
-        yield communities[report["community_id"]], report, [
-            _readback(artifact, report, section, max_characters=None)
-            for section in report["sections"]
-        ]
+        yield (
+            communities[report["community_id"]],
+            report,
+            [
+                _readback(artifact, report, section, max_characters=None)
+                for section in report["sections"]
+            ],
+        )
 
 
 def member_row(snapshot: KnowledgeBaseSnapshot, evidence_id: str, pages: dict) -> RetrievalResult:

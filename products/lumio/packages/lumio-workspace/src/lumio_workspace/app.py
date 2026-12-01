@@ -960,7 +960,9 @@ def create_app(config: WorkspaceConfig, *, token_verifier: TokenVerifier | None 
         try:
             if action == "assess":
                 result = plans.assess(
-                    key, supporting=supporting, report_citations=report_citations  # type: ignore[arg-type]
+                    key,
+                    supporting=supporting,
+                    report_citations=report_citations,  # type: ignore[arg-type]
                 )
             elif action == "read_passage":
                 result = plans.read_passage(
@@ -1007,17 +1009,26 @@ def create_app(config: WorkspaceConfig, *, token_verifier: TokenVerifier | None 
         if not state.permits(config.workspace_id, actor):
             raise WorkspaceError("workspace access is not available")
         plans = planned_retrieval.planner(
-            state, config.workspace_id, actor,
-            read_location(published_version, verify=request_key is None), _authorized_pages,
-            view_identity=_SHARED_AUDIENCE_IDENTITY, report_store=config.report_store,
+            state,
+            config.workspace_id,
+            actor,
+            read_location(published_version, verify=request_key is None),
+            _authorized_pages,
+            view_identity=_SHARED_AUDIENCE_IDENTITY,
+            report_store=config.report_store,
             report_text_limit=MAX_EVIDENCE_TEXT_CHARS if config.retrieval_budget_enabled else None,
             budget_enabled=config.query_plan_work_budget_enabled,
             admit=verify_admitted_version if request_key is not None else None,
         )
         try:
             return plans.read_report(
-                report_set_id=report_set_id, report_id=report_id, section_id=section_id,
-                bounds=bounds, request_key=request_key, read_key=read_key, new_request=new_request,
+                report_set_id=report_set_id,
+                report_id=report_id,
+                section_id=section_id,
+                bounds=bounds,
+                request_key=request_key,
+                read_key=read_key,
+                new_request=new_request,
             )
         except (KnowledgeBaseError, OSError) as exc:
             raise WorkspaceError("artifact_unavailable: exact report unavailable") from exc

@@ -453,7 +453,9 @@ def typed_path_rows(
 
 
 def build_server(
-    location: KnowledgeBaseLocation, *, startup: KnowledgeBaseSnapshot | None = None,
+    location: KnowledgeBaseLocation,
+    *,
+    startup: KnowledgeBaseSnapshot | None = None,
     report_store: Path | None = None,
 ) -> Any:
     """Build the stdio MCP server bound to ONE Knowledge Base Location.
@@ -588,7 +590,10 @@ def _register_report_tool(server, location, pin, namespace, store):
 
     @server.tool()
     def read_report(
-        report_set_id: str, report_id: str, section_id: str, published_version: str,
+        report_set_id: str,
+        report_id: str,
+        section_id: str,
+        published_version: str,
         bounds: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         """Read an exact generated-unverified report on the operator's pinned version."""
@@ -597,8 +602,12 @@ def _register_report_tool(server, location, pin, namespace, store):
             raise _tool_error("the pinned publication namespace no longer matches startup")
         try:
             return read_exact_report(
-                snapshot, store=store, report_set_id=report_set_id, report_id=report_id,
-                section_id=section_id, bounds=bounds,
+                snapshot,
+                store=store,
+                report_set_id=report_set_id,
+                report_id=report_id,
+                section_id=section_id,
+                bounds=bounds,
             )
         except (ValueError, KnowledgeBaseError, OSError) as exc:
             raise _tool_error("artifact_unavailable: exact authorized report unavailable") from exc

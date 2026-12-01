@@ -70,7 +70,8 @@ def match_ids(
 ) -> dict[tuple[int, tuple[str, ...]], str]:
     by_member = {
         (c["level"], member["entity_id"]): c["community_id"]
-        for c in previous for member in c["members"]
+        for c in previous
+        for member in c["members"]
     }
     pairs = []
     for level, members in groups:

@@ -43,7 +43,8 @@ def _publication(
     for name in "".join(cliques) if cliques else "abcdef":
         neighbors = (
             [other for group in cliques if name in group for other in group if other > name]
-            if cliques else {"a": ["b"], "c": ["d"]}.get(name, [])
+            if cliques
+            else {"a": ["b"], "c": ["d"]}.get(name, [])
         )
         claim = "claims:\n" if neighbors else ""
         for other in neighbors:
@@ -111,8 +112,12 @@ def test_legacy_publication_refuses_community_preparation_without_changing_reads
 
     def prepare(snapshot):
         return lw.prepare_communities(
-            snapshot, store=tmp_path / "reports", scope="canonical", request_key="same-key",
-            seed=17, resolution=1.0,
+            snapshot,
+            store=tmp_path / "reports",
+            scope="canonical",
+            request_key="same-key",
+            seed=17,
+            resolution=1.0,
             generator={"host": "fixture", "model": "synthetic", "parameters": {}},
         )
 
@@ -128,14 +133,20 @@ def test_community_ids_survive_merge_split_and_break_overlap_ties(tmp_path):
     def ids(version, groups):
         snapshot, _ = _publication(root, version, cliques=groups)
         manifest = lw.prepare_communities(
-            snapshot, store=tmp_path / "reports", scope="canonical", request_key=version,
-            seed=17, resolution=1.0,
+            snapshot,
+            store=tmp_path / "reports",
+            scope="canonical",
+            request_key=version,
+            seed=17,
+            resolution=1.0,
             generator={"host": "fixture", "model": "synthetic", "parameters": {}},
         )
         result = {
-            "".join(member["entity_id"].removeprefix("entity:") for member in c["members"]):
-                c["community_id"]
-            for c in manifest["communities"] if c["level"] == 0
+            "".join(member["entity_id"].removeprefix("entity:") for member in c["members"]): c[
+                "community_id"
+            ]
+            for c in manifest["communities"]
+            if c["level"] == 0
         }
         assert set(result) == set(groups)
         assert len(set(result.values())) == len(groups)
@@ -163,31 +174,54 @@ def test_preparation_budget_is_optional_separate_and_preserves_active_set(tmp_pa
     clock = [1000.0]
     monkeypatch.setattr("time.time", lambda: clock[0])
     budget = {
-        "enabled": True, "max_pages": 2, "max_edges": 1,
-        "max_report_bytes": 1000, "deadline_seconds": 2.0,
+        "enabled": True,
+        "max_pages": 2,
+        "max_edges": 1,
+        "max_report_bytes": 1000,
+        "deadline_seconds": 2.0,
     }
 
     def prepare(key, policy):
         return vars(lw)["prepare_communities"](
-            snapshot, store=store, scope="canonical", request_key=key, seed=17, resolution=1.0,
+            snapshot,
+            store=store,
+            scope="canonical",
+            request_key=key,
+            seed=17,
+            resolution=1.0,
             generator={"host": "fixture", "model": "synthetic", "parameters": {}},
             preparation_budget=policy,
         )
 
     def reports(manifest):
         evidence_id, digest = pages["entity:a"]
-        return {"reports": [{
-            "report_id": "ab", "community_id": manifest["communities"][0]["community_id"],
-            "sections": [{"section_id": "summary", "text": "Thème retention\n", "member_evidence": [
-                {"evidence_id": evidence_id, "sha256": digest},
-            ]}],
-        }]}
+        return {
+            "reports": [
+                {
+                    "report_id": "ab",
+                    "community_id": manifest["communities"][0]["community_id"],
+                    "sections": [
+                        {
+                            "section_id": "summary",
+                            "text": "Thème retention\n",
+                            "member_evidence": [
+                                {"evidence_id": evidence_id, "sha256": digest},
+                            ],
+                        }
+                    ],
+                }
+            ]
+        }
 
     def activate(manifest, expect, policy, content=None):
         return vars(lw)["activate_community_reports"](
-            snapshot, store=store, request_key=manifest["request_key"],
-            manifest_id=manifest["manifest_id"], reports=content or reports(manifest),
-            expected_active=expect, preparation_budget=policy,
+            snapshot,
+            store=store,
+            request_key=manifest["request_key"],
+            manifest_id=manifest["manifest_id"],
+            reports=content or reports(manifest),
+            expected_active=expect,
+            preparation_budget=policy,
         )
 
     off = prepare("off", {"enabled": False})
@@ -201,8 +235,13 @@ def test_preparation_budget_is_optional_separate_and_preserves_active_set(tmp_pa
     triangle, _ = _publication(tmp_path / "triangle", cliques=("abc",))
     with pytest.raises((ValueError, lw.KnowledgeBaseError), match="max_edges"):
         vars(lw)["prepare_communities"](
-            triangle, store=store, scope="canonical", request_key="too-many-edges", seed=17,
-            resolution=1.0, generator={"host": "fixture", "model": "synthetic", "parameters": {}},
+            triangle,
+            store=store,
+            scope="canonical",
+            request_key="too-many-edges",
+            seed=17,
+            resolution=1.0,
+            generator={"host": "fixture", "model": "synthetic", "parameters": {}},
             preparation_budget={**budget, "max_pages": 3},
         )
 
@@ -239,20 +278,29 @@ def test_named_flat_publication_discloses_authorized_idless_page(tmp_path):
     target.mkdir(parents=True)
     (target / "legacy.md").write_text(
         '---\ntitle: "Legacy"\ntags: [fixture]\nsummary: "Fixture"\n'
-        'lifecycle: approved\nvisibility: public\nsources:\n  - id: fixture\n    title: Fixture\n'
-        '---\n# Legacy\n\nRetain exact passages.\n'
+        "lifecycle: approved\nvisibility: public\nsources:\n  - id: fixture\n    title: Fixture\n"
+        "---\n# Legacy\n\nRetain exact passages.\n"
     )
     snapshot = _finish_publication(root, "v1", "fixture-kb")
     store = tmp_path / "reports"
     manifest = lw.prepare_communities(
-        snapshot, store=store, scope="canonical", request_key="flat", seed=17, resolution=1.0,
+        snapshot,
+        store=store,
+        scope="canonical",
+        request_key="flat",
+        seed=17,
+        resolution=1.0,
         generator={"host": "fixture", "model": "synthetic", "parameters": {}},
     )
     assert manifest["unclustered"] == [{"page_ref": "page:legacy.md", "title": "Legacy"}]
     assert manifest["communities"] == []
     lw.activate_community_reports(
-        snapshot, store=store, request_key="flat", manifest_id=manifest["manifest_id"],
-        expected_active=None, reports={"reports": []},
+        snapshot,
+        store=store,
+        request_key="flat",
+        manifest_id=manifest["manifest_id"],
+        expected_active=None,
+        reports={"reports": []},
     )
     planner = lw.QueryPlanner(
         PublishedFilesystemLocation(root), tmp_path / "plans", report_store=store
@@ -260,9 +308,12 @@ def test_named_flat_publication_discloses_authorized_idless_page(tmp_path):
     result = planner.start("flat", {"mode": "global", "question": "retain passages"})
     context = result.plan["global_context"]
     assert isinstance(context, dict) and context["coverage"] == {
-        "eligible_pages": ["page:legacy.md"], "selected_pages": [],
-        "omitted_pages": ["page:legacy.md"], "isolates": [],
-        "unclustered": ["page:legacy.md"], "overlap": False,
+        "eligible_pages": ["page:legacy.md"],
+        "selected_pages": [],
+        "omitted_pages": ["page:legacy.md"],
+        "isolates": [],
+        "unclustered": ["page:legacy.md"],
+        "overlap": False,
     }
     assert result.outcome == "unsupported"
     assert result.evidence == context["sections"] == []
@@ -374,8 +425,18 @@ def test_report_sets_preserve_exact_bundles_and_history(tmp_path, capsys):
     assert _field(observed, "sha256") == hashlib.sha256(a_text.encode()).hexdigest()
     assert _field(observed, "status") == "generated-unverified"
     args = [
-        "read-report", str(tmp_path / "published"), "--store", str(store), "--report-set", a_id,
-        "--report-id", first["report_id"], "--section-id", "summary", "--published-version", "v1",
+        "read-report",
+        str(tmp_path / "published"),
+        "--store",
+        str(store),
+        "--report-set",
+        a_id,
+        "--report-id",
+        first["report_id"],
+        "--section-id",
+        "summary",
+        "--published-version",
+        "v1",
     ]
     assert main(args) == 0
     readback = json.loads(capsys.readouterr().out)
@@ -388,10 +449,15 @@ def test_report_sets_preserve_exact_bundles_and_history(tmp_path, capsys):
     server = vars(mcp_server)["build_server"](location, report_store=store)
 
     async def open_stdio(version):
-        return await server.call_tool("read_report", {
-            "report_set_id": a_id, "report_id": first["report_id"],
-            "section_id": "summary", "published_version": version,
-        })
+        return await server.call_tool(
+            "read_report",
+            {
+                "report_set_id": a_id,
+                "report_id": first["report_id"],
+                "section_id": "summary",
+                "published_version": version,
+            },
+        )
 
     tool_result = anyio.run(open_stdio, "v1")
     assert not tool_result.is_error
@@ -485,8 +551,13 @@ def test_report_sets_preserve_exact_bundles_and_history(tmp_path, capsys):
     )
 
     hierarchy = prepare(
-        snapshot, store=store, scope="discovery", request_key="frontier", seed=17,
-        resolution=0.5, generator=generator,
+        snapshot,
+        store=store,
+        scope="discovery",
+        request_key="frontier",
+        seed=17,
+        resolution=0.5,
+        generator=generator,
     )
     groups = hierarchy["communities"]
     connected = {f"entity:{name}" for name in "abcde"}
@@ -497,8 +568,12 @@ def test_report_sets_preserve_exact_bundles_and_history(tmp_path, capsys):
     preferred = next(r for r in submission["reports"] if r["community_id"] == parent_id)
     preferred["sections"][0]["text"] = "Retention themes.\n"
     activated = activate(
-        snapshot, store=store, request_key="frontier", manifest_id=hierarchy["manifest_id"],
-        reports=submission, expected_active=None,
+        snapshot,
+        store=store,
+        request_key="frontier",
+        manifest_id=hierarchy["manifest_id"],
+        reports=submission,
+        expected_active=None,
     )
     result = planner.start("frontier", {**query, "scope": "discovery"})
     frontier = result.plan["global_context"]

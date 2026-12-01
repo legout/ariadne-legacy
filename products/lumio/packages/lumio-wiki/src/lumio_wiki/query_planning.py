@@ -100,7 +100,8 @@ def _validate(understanding: Any) -> dict[str, Any]:
         raise ValueError("limit must be a positive integer")
     if mode in ("basic", "global"):
         present = [
-            name for name in (*_GRAPH_FIELDS, "projection")
+            name
+            for name in (*_GRAPH_FIELDS, "projection")
             if name in understanding and not (mode == "global" and name == "scope")
         ]
         if present:
@@ -262,8 +263,10 @@ class QueryPlanner:
             return
         state["budget_policy"] = dict(_LIMITS)
         state["ledger"] = {
-            "knowledge_operations": 0, "refinements": 0,
-            "evidence_ids": [], "evidence_characters": 0,
+            "knowledge_operations": 0,
+            "refinements": 0,
+            "evidence_ids": [],
+            "evidence_characters": 0,
         }
         state["deadline"] = time.time() + DEADLINE_SECONDS
         if reports:
@@ -311,7 +314,10 @@ class QueryPlanner:
             return self._step(state)
 
     def assess(
-        self, key: str, *, supporting: list[str],
+        self,
+        key: str,
+        *,
+        supporting: list[str],
         report_citations: list[dict[str, str]] | None = None,
     ) -> QueryPlanResult:
         """Record the host's ``sufficient`` assessment for request ``key``.
@@ -336,7 +342,8 @@ class QueryPlanner:
                 raise ValueError("report_citations are only accepted for global requests")
             if state["outcome"] is not None:
                 if (
-                    state["outcome"] == "sufficient" and state.get("supporting") == supporting
+                    state["outcome"] == "sufficient"
+                    and state.get("supporting") == supporting
                     and state.get("report_citations") == report_citations
                 ):
                     return msgspec.convert(state["result"], QueryPlanResult)
@@ -379,15 +386,21 @@ class QueryPlanner:
         state: dict, supporting: list[str], citations: list[dict[str, str]] | None
     ) -> None:
         names = ("report_set_id", "report_id", "section_id")
-        if not isinstance(citations, list) or not citations or any(
-            not isinstance(c, dict) or set(c) != set(names)
-            or not all(isinstance(c[name], str) and c[name] for name in names)
-            for c in citations
+        if (
+            not isinstance(citations, list)
+            or not citations
+            or any(
+                not isinstance(c, dict)
+                or set(c) != set(names)
+                or not all(isinstance(c[name], str) and c[name] for name in names)
+                for c in citations
+            )
         ):
             raise ValueError("global assessment needs exact report_citations and member Evidence")
         sections = {
             tuple(section[name] for name in names): set(section["member_ids"])
-            for step in state["progress"] for section in step.get("report_sections", [])
+            for step in state["progress"]
+            for section in step.get("report_sections", [])
         }
         supplied = set(supporting)
         linked = set()
@@ -404,9 +417,15 @@ class QueryPlanner:
         return self._require(key)
 
     def read_report(
-        self, *, report_set_id: str, report_id: str, section_id: str,
-        bounds: dict[str, Any] | None = None, request_key: str | None = None,
-        read_key: str | None = None, new_request: bool = False,
+        self,
+        *,
+        report_set_id: str,
+        report_id: str,
+        section_id: str,
+        bounds: dict[str, Any] | None = None,
+        request_key: str | None = None,
+        read_key: str | None = None,
+        new_request: bool = False,
     ) -> dict:
         """Explicit report reread on the authenticated caller's request pin."""
         if self._report_store is None:
@@ -414,8 +433,11 @@ class QueryPlanner:
         caller_limit = report_read_limit(bounds)
         effective = [n for n in (caller_limit, self._report_text_limit) if n is not None]
         options: dict[str, Any] = dict(
-            store=self._report_store, report_set_id=report_set_id, report_id=report_id,
-            section_id=section_id, bounds={"max_characters": min(effective)} if effective else None,
+            store=self._report_store,
+            report_set_id=report_set_id,
+            report_id=report_id,
+            section_id=section_id,
+            bounds={"max_characters": min(effective)} if effective else None,
         )
         if request_key is None or read_key is None:
             if self._budget_enabled or new_request or (request_key, read_key) != (None, None):
@@ -435,11 +457,19 @@ class QueryPlanner:
                 if version is None:
                     raise ReportUnavailable("artifact_unavailable: no Published Version")
                 state = {
-                    "key": request_key, "input": {"mode": "report-read"}, "progress": [],
-                    "outcome": None, "reason": None, "pending": None,
-                    "report_set_id": report_set_id, "published_version": version,
-                    "kb_identity": self._kb_identity(), "view_identity": self._view_identity,
-                    "visible_set": None, "snapshot_fingerprint": None, "admission": None,
+                    "key": request_key,
+                    "input": {"mode": "report-read"},
+                    "progress": [],
+                    "outcome": None,
+                    "reason": None,
+                    "pending": None,
+                    "report_set_id": report_set_id,
+                    "published_version": version,
+                    "kb_identity": self._kb_identity(),
+                    "view_identity": self._view_identity,
+                    "visible_set": None,
+                    "snapshot_fingerprint": None,
+                    "admission": None,
                 }
                 self._initialize_budget(state, reports=True)
                 self._save(state)
@@ -484,7 +514,8 @@ class QueryPlanner:
         if budget is not None:
             result["budget"] = budget
         reads[key].update(
-            status=result["delivery"], result={k: v for k, v in result.items() if k != "text"},
+            status=result["delivery"],
+            result={k: v for k, v in result.items() if k != "text"},
         )
         self._save(state)
         return result
@@ -612,7 +643,8 @@ class QueryPlanner:
         ledger = state["ledger"]
         reports = (
             {"community_reports": policy["community_reports"] - len(ledger["report_ids"])}
-            if "community_reports" in policy else {}
+            if "community_reports" in policy
+            else {}
         )
         return {
             "consumed": dict(ledger),
@@ -918,8 +950,13 @@ class QueryPlanner:
     # ------------------------------------------------------------------
 
     def _run_global(
-        self, state: dict, snapshot: KnowledgeBaseSnapshot, request: dict, plan: dict,
-        evidence: list[RetrievalResult], context: list[str],
+        self,
+        state: dict,
+        snapshot: KnowledgeBaseSnapshot,
+        request: dict,
+        plan: dict,
+        evidence: list[RetrievalResult],
+        context: list[str],
     ) -> tuple[str, str]:
         scope = request.get("scope", GRAPH_SCOPE_CANONICAL)
         limit = request.get("limit", _DEFAULT_LIMIT)
@@ -944,13 +981,16 @@ class QueryPlanner:
         sections: list[dict] = []
         prior_sections = {
             (section["report_id"], section["section_id"])
-            for step in state["progress"] for section in step.get("report_sections", [])
+            for step in state["progress"]
+            for section in step.get("report_sections", [])
         }
         prior_reports = {report for report, _ in prior_sections}
         prior_evidence = {eid for step in state["progress"] for eid in step["evidence_ids"]}
         ranked = list(ranked_reports(artifact, request["question"]))
         occupied = {
-            member for members, report, _ in ranked if report["report_id"] in prior_reports
+            member
+            for members, report, _ in ranked
+            if report["report_id"] in prior_reports
             for member in members
         }
         delivered: dict[str, RetrievalResult] = {}
@@ -962,19 +1002,24 @@ class QueryPlanner:
                 report_id = report["report_id"]
                 overlap = occupied & members and report_id not in prior_reports
                 if len(sections) >= limit or overlap:
-                    omissions.append({
-                        "report_id": report_id,
-                        "reason": "overlapping-community" if overlap else "limit",
-                    })
+                    omissions.append(
+                        {
+                            "report_id": report_id,
+                            "reason": "overlapping-community" if overlap else "limit",
+                        }
+                    )
                     continue
                 for section in candidates:
                     if (report_id, section["section_id"]) in prior_sections:
                         continue
                     if len(sections) >= limit:
-                        omissions.append({
-                            "report_id": report_id, "section_id": section["section_id"],
-                            "reason": "limit",
-                        })
+                        omissions.append(
+                            {
+                                "report_id": report_id,
+                                "section_id": section["section_id"],
+                                "reason": "limit",
+                            }
+                        )
                         continue
                     self._reserve_report(state, report_id)
                     rows = {}
@@ -989,16 +1034,17 @@ class QueryPlanner:
                     proposed = delivered | rows
                     report_chars = sum(len(s["text"]) for s in sections) + len(section["text"])
                     member_chars = sum(len(row.evidence.text) for row in proposed.values())
-                    if (
-                        self._bound is not None and self._bound(list(proposed.values()))[1]
-                    ) or (
+                    if (self._bound is not None and self._bound(list(proposed.values()))[1]) or (
                         self._report_text_limit is not None
                         and report_chars + member_chars > self._report_text_limit
                     ):
-                        omissions.append({
-                            "report_id": report_id, "section_id": section["section_id"],
-                            "reason": "per-call-bound",
-                        })
+                        omissions.append(
+                            {
+                                "report_id": report_id,
+                                "section_id": section["section_id"],
+                                "reason": "per-call-bound",
+                            }
+                        )
                         continue
                     self._check_global_delivery(state, proposed)
                     occupied.update(members)
@@ -1016,8 +1062,11 @@ class QueryPlanner:
         for section in sections:
             section["coverage"] = coverage
         plan["global_context"] = {
-            "report_set_id": state["report_set_id"], "scope": scope, "sections": sections,
-            "coverage": coverage, "omitted": omissions,
+            "report_set_id": state["report_set_id"],
+            "scope": scope,
+            "sections": sections,
+            "coverage": coverage,
+            "omitted": omissions,
             "bounds": {"limit": limit, "per_call_characters": self._report_text_limit},
         }
         if budget_refusal and not sections:

@@ -3568,12 +3568,20 @@ def _communities_command(args, store, resolve, budget_path=None):
     snapshot = resolve()
     if args.communities_action == "prepare":
         return prepare_communities(
-            snapshot, store=store, scope=args.scope, request_key=args.key, seed=args.seed,
-            resolution=args.resolution, generator=json.loads(args.generator_json.read_bytes()),
+            snapshot,
+            store=store,
+            scope=args.scope,
+            request_key=args.key,
+            seed=args.seed,
+            resolution=args.resolution,
+            generator=json.loads(args.generator_json.read_bytes()),
             preparation_budget=budget,
         )
     return activate_community_reports(
-        snapshot, store=store, request_key=args.key, manifest_id=args.manifest_id,
+        snapshot,
+        store=store,
+        request_key=args.key,
+        manifest_id=args.manifest_id,
         reports=json.loads(args.reports_json.read_bytes()),
         expected_active=None if args.expected_active == "none" else args.expected_active,
         preparation_budget=budget,
@@ -3586,7 +3594,9 @@ def _cmd_communities(args: argparse.Namespace) -> int:
 
     try:
         result = _communities_command(
-            args, args.store, lambda: PublishedFilesystemLocation(args.root).resolve(),
+            args,
+            args.store,
+            lambda: PublishedFilesystemLocation(args.root).resolve(),
             getattr(args, "preparation_budget_json", None),
         )
     except (ValueError, KnowledgeBaseError, OSError) as exc:
@@ -3603,7 +3613,10 @@ def _cmd_read_report(args: argparse.Namespace) -> int:
     try:
         snapshot = PublishedFilesystemLocation(args.root, version=args.published_version).resolve()
         report = read_report(
-            snapshot, store=args.store, report_set_id=args.report_set, report_id=args.report_id,
+            snapshot,
+            store=args.store,
+            report_set_id=args.report_set,
+            report_id=args.report_id,
             section_id=args.section_id,
             bounds=None if args.max_characters is None else {"max_characters": args.max_characters},
         )
@@ -3647,7 +3660,9 @@ def _cmd_query_plan(args: argparse.Namespace) -> int:
         if args.assess_sufficient is not None:
             citations = json.loads(args.report_citations) if args.report_citations else None
             result = planner.assess(
-                args.key, supporting=args.assess_sufficient.split(","), report_citations=citations,
+                args.key,
+                supporting=args.assess_sufficient.split(","),
+                report_citations=citations,
             )
         else:
             try:
