@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import copy
 import hashlib
 from pathlib import Path
 
@@ -22,8 +23,8 @@ def _field(record, name):
     return record[name] if isinstance(record, dict) else getattr(record, name)
 
 
-def _publication(root: Path):
-    target = published_version_path(root, "v1")
+def _publication(root: Path, version: str = "v1"):
+    target = published_version_path(root, version)
     target.mkdir(parents=True)
     (target / "lumio.yaml").write_text(
         "version: 2\nmode: categorized\ncategories:\n  - name: concepts\n"
@@ -32,7 +33,7 @@ def _publication(root: Path):
         encoding="utf-8",
     )
     pages = {}
-    for name in "abcde":
+    for name in "abcdef":
         claim = ""
         if name in "ac":
             other = "b" if name == "a" else "d"
@@ -41,7 +42,7 @@ def _publication(root: Path):
                 f'    object: "entity:{other}"\n    status: accepted\n'
                 "    evidence:\n      - lines: [3, 3]\n"
             )
-        link = " See [C](c.md)." if name == "b" else ""
+        link = " See [C](c.md) and [E](e.md)." if name == "b" else ""
         page = (
             f'---\nid: "entity:{name}"\ntitle: "{name.upper()}"\n'
             'entity_types: [concept]\ntags: [test]\nsummary: "Fixture"\n'
@@ -58,10 +59,10 @@ def _publication(root: Path):
             hashlib.sha256(path.read_bytes()).hexdigest(),
         )
     content = canonical_content(_FilesystemKbSource(target))
-    manifest = build_published_manifest("v1", lw.fingerprint_sources(target).digest, content)
+    manifest = build_published_manifest(version, lw.fingerprint_sources(target).digest, content)
     (target / MANIFEST_OBJECT).write_bytes(msgspec.json.encode(manifest))
-    published_pointer_path(root).write_bytes(msgspec.json.encode(S3Pointer(version="v1")))
-    snapshot = PublishedFilesystemLocation(root, version="v1").resolve()
+    published_pointer_path(root).write_bytes(msgspec.json.encode(S3Pointer(version=version)))
+    snapshot = PublishedFilesystemLocation(root, version=version).resolve()
     assert snapshot.validation_report.is_valid, str(snapshot.validation_report)
     return snapshot, pages
 
@@ -99,7 +100,9 @@ def test_report_sets_preserve_exact_bundles_and_history(tmp_path):
         return frozenset(_field(m, "entity_id") for m in _field(community, "members"))
 
     assert any(members(c) == {"entity:e"} and _field(c, "isolate") for c in communities)
-    assert any(members(c) == {"entity:e"} and _field(c, "isolate") for c in discovered)
+    assert any(members(c) == {"entity:f"} and _field(c, "isolate") for c in discovered)
+    assert any("entity:e" in members(c) for c in discovered)
+    assert all(not _field(c, "isolate") for c in discovered if "entity:e" in members(c))
     assert all(
         not ({"entity:a", "entity:b"} & members(c) and {"entity:c", "entity:d"} & members(c))
         for c in communities
@@ -170,8 +173,56 @@ def test_report_sets_preserve_exact_bundles_and_history(tmp_path):
         (ref["evidence_id"], ref["sha256"]) for ref in expected_refs
     ]
 
+    planner = vars(lw)["QueryPlanner"](
+        PublishedFilesystemLocation(tmp_path / "published"),
+        tmp_path / "requests",
+        report_store=store,
+    )
+    query = {"question": "retention", "mode": "global", "scope": "canonical", "limit": 40}
+    pinned = planner.start("pinned-a", query)
+    context = _field(_field(pinned, "plan"), "global_context")
+    assert context["report_set_id"] == a_id
+    section = context["sections"][0]
+    citation = {
+        name: _field(section, name) for name in ("report_set_id", "report_id", "section_id")
+    }
+    member = _field(_field(section, "member_evidence")[0], "evidence_id")
+    with pytest.raises((ValueError, lw.KnowledgeBaseError)):
+        planner.assess("pinned-a", supporting=[], report_citations=[citation])
+    with pytest.raises((ValueError, lw.KnowledgeBaseError)):
+        planner.assess("pinned-a", supporting=["unknown#L1-1"], report_citations=[citation])
+    assessed = planner.start("assess-a", query)
+    assert _field(_field(assessed, "plan"), "global_context")["report_set_id"] == a_id
+    assert planner.assess("assess-a", supporting=[member], report_citations=[citation]).outcome == (
+        "sufficient"
+    )
+    wrong_scope = planner.start("wrong-scope", {**query, "scope": "discovery"})
+    assert _field(wrong_scope, "outcome") == "capability_unavailable"
+    _publication(tmp_path / "other-published", version="v2")
+    other_planner = vars(lw)["QueryPlanner"](
+        PublishedFilesystemLocation(tmp_path / "other-published"),
+        tmp_path / "other-requests",
+        report_store=store,
+    )
+    wrong_version = other_planner.start("wrong-version", query)
+    assert _field(wrong_version, "outcome") == "capability_unavailable"
+
     b_manifest = preparation("canonical", "prepare-b")
+    assert {members(c): _field(c, "community_id") for c in communities} == {
+        members(c): _field(c, "community_id") for c in _field(b_manifest, "communities")
+    }
     b_reports = reports(b_manifest, "A different report for the same graph.\n")
+    tampered = copy.deepcopy(b_reports)
+    tampered["reports"][0]["sections"][0]["member_evidence"][0]["sha256"] = "0" * 64
+    with pytest.raises((ValueError, lw.KnowledgeBaseError)):
+        activate(
+            snapshot,
+            store=store,
+            request_key="prepare-b",
+            manifest_id=_field(b_manifest, "manifest_id"),
+            reports=tampered,
+            expected_active=a_id,
+        )
     invalid = {"reports": b_reports["reports"][:-1]}
     with pytest.raises((ValueError, lw.KnowledgeBaseError)):
         activate(
@@ -183,6 +234,8 @@ def test_report_sets_preserve_exact_bundles_and_history(tmp_path):
             expected_active=a_id,
         )
     assert _field(read_a(), "text") == a_text
+    after_failure = planner.start("after-failure", query)
+    assert _field(_field(after_failure, "plan"), "global_context")["report_set_id"] == a_id
     b = activate(
         snapshot,
         store=store,
@@ -193,3 +246,9 @@ def test_report_sets_preserve_exact_bundles_and_history(tmp_path):
     )
     assert _field(b, "report_set_id") != a_id
     assert _field(read_a(), "text") == a_text
+    resumed = planner.resume("pinned-a", query)
+    assert _field(_field(resumed, "plan"), "global_context")["report_set_id"] == a_id
+    fresh = planner.start("fresh-b", query)
+    assert _field(_field(fresh, "plan"), "global_context")["report_set_id"] == _field(
+        b, "report_set_id"
+    )
