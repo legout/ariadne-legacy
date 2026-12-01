@@ -167,6 +167,25 @@ lumio-wiki paths <kb> "<source>" "<target>" \
 alongside accepted Claims, and `--trace` for a truthful diagnostic of
 what the traversal actually used and found.
 
+### Read retained Community Reports
+
+```sh
+lumio-wiki query-plan ROOT --state-dir STATE --report-store STORE --key K \
+  --input '{"question":"Which themes recur?","mode":"global","scope":"canonical"}'
+lumio-wiki read-report ROOT --store STORE --report-set SET --report-id REPORT \
+  --section-id SECTION --published-version VERSION
+```
+
+Use `--assess-sufficient EVIDENCE_ID --report-citations '[{...}]'` with the
+same key and report store; each citation has `report_set_id`, `report_id` and
+`section_id`. Assess only structural bundle binding. The host checks whether
+the cited member passages support its statements; the report stays
+`generated-unverified`. A resume returns scoped metadata only, not report text.
+To expose exact `read_report` over standalone stdio, the operator starts
+`lumio-wiki mcp ROOT --published-version VERSION --report-store STORE`; callers
+must supply the matching version, never a path or arbitrary historical version.
+Without an explicit store, the eight original stdio tools are unchanged.
+
 ## 8. Ingest (host agent is the Distiller)
 
 ### Managed host-Distiller ingest (preferred — preserves raw-source lineage)
