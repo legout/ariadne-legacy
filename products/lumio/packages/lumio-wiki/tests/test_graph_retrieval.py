@@ -365,10 +365,10 @@ def test_trace_distinguishes_claim_and_extracted_origins(tmp_path, capsys):
     version = published_version_path(root, "v1")
     version.mkdir(parents=True)
     (version / "lumio.yaml").write_text(
-        'version: 2\nmode: categorized\ncategories:\n  - name: concepts\n'
-        'ontology:\n  entity_types:\n    concept: {}\n  predicates:\n'
-        '    operated-by:\n      subject_types: [concept]\n      object_types: [concept]\n'
-        '    capacity:\n      subject_types: [concept]\n      literal_kind: string\n',
+        "version: 2\nmode: categorized\ncategories:\n  - name: concepts\n"
+        "ontology:\n  entity_types:\n    concept: {}\n  predicates:\n"
+        "    operated-by:\n      subject_types: [concept]\n      object_types: [concept]\n"
+        "    capacity:\n      subject_types: [concept]\n      literal_kind: string\n",
         encoding="utf-8",
     )
     pages = version / "concepts"
@@ -376,20 +376,21 @@ def test_trace_distinguishes_claim_and_extracted_origins(tmp_path, capsys):
     alpha = (
         '---\nid: "entity:a"\ntitle: "A"\nentity_types: [concept]\ntags: [test]\n'
         'summary: "A summary"\nlifecycle: approved\nvisibility: public\n'
-        'sources:\n  - id: fixture\n    title: Fixture\nclaims:\n'
-        '  - id: claim:a-operated-by-b\n    predicate: operated-by\n'
+        "sources:\n  - id: fixture\n    title: Fixture\nclaims:\n"
+        "  - id: claim:a-operated-by-b\n    predicate: operated-by\n"
         '    object: "entity:b"\n    status: accepted\n    evidence:\n'
-        '      - lines: [4, 4]\n'
-        '  - id: claim:a-capacity\n    predicate: capacity\n'
+        "      - lines: [4, 4]\n"
+        "  - id: claim:a-capacity\n    predicate: capacity\n"
         '    value: "large"\n    value_type: string\n    status: accepted\n    evidence:\n'
-        '      - lines: [4, 4]\n'
-        '---\n# A\n\nSee [B](beta.md).\nTeam B operates A.\n'
+        "      - lines: [4, 4]\n"
+        "---\n# A\n\nSee [B](beta.md).\nTeam B operates A.\n"
     )
     (pages / "alpha.md").write_text(alpha, encoding="utf-8")
     (pages / "beta.md").write_text(
         '---\nid: "entity:b"\ntitle: "B"\nentity_types: [concept]\ntags: [test]\n'
         'summary: "B summary"\nlifecycle: approved\nvisibility: public\n'
-        'sources:\n  - id: fixture\n    title: Fixture\n---\n# B\n', encoding="utf-8"
+        "sources:\n  - id: fixture\n    title: Fixture\n---\n# B\n",
+        encoding="utf-8",
     )
     content = canonical_content(_FilesystemKbSource(version))
     manifest = build_published_manifest("v1", fingerprint_sources(version).digest, content)
@@ -400,8 +401,15 @@ def test_trace_distinguishes_claim_and_extracted_origins(tmp_path, capsys):
     assert snapshot.lookup_by_title("A")[0].body_start_line == 26
 
     args = [
-        "paths", str(root), "A", "B", "--published-version", "v1",
-        "--scope", "discovery", "--graph-context",
+        "paths",
+        str(root),
+        "A",
+        "B",
+        "--published-version",
+        "v1",
+        "--scope",
+        "discovery",
+        "--graph-context",
     ]
     assert main([*args, "--json"]) == 0
     payload = json.loads(capsys.readouterr().out)
@@ -421,8 +429,16 @@ def test_trace_distinguishes_claim_and_extracted_origins(tmp_path, capsys):
 
     assert main(args) == 0
     rendered = capsys.readouterr().out
-    for fact in ("A", "B", "operated-by", "large", "Team B operates A.",
-                 "concepts/alpha.md", "29", "v1"):
+    for fact in (
+        "A",
+        "B",
+        "operated-by",
+        "large",
+        "Team B operates A.",
+        "concepts/alpha.md",
+        "29",
+        "v1",
+    ):
         assert fact in rendered
     assert "claim" in rendered.lower() and "navigation" in rendered.lower()
     assert "omit" in rendered.lower()
