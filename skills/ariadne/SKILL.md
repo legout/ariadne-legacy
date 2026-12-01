@@ -610,7 +610,9 @@ never inside the Context Routing Map or table measurements.
   `data_report_expired`, `data_report_inapplicable`,
   `data_applicability_unknown`, `data_coverage_partial`,
   `data_evidence_unavailable`, `data_signals_truncated`,
-  `data_binding_unknown`. When an answer relies on an asset named by a
+  `data_binding_unknown`. The view is cut at 64 metrics/64 assets/128 reports/64 KiB
+  (disclosed under `omitted`, `truncated: true`) only when the operator enabled
+  `query.quality_view_budget_enabled`; otherwise it is complete. When an answer relies on an asset named by a
   `data_report_failed` or `data_report_expired` warning, add ONE brief caveat
   naming the report id and its as-of scope — the reported outcome and the
   report/validity time (e.g. "relies on the orders table's supplied report

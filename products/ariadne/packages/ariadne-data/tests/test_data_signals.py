@@ -1602,7 +1602,9 @@ def test_reader_bounds_truncate_explicitly_never_silently_narrowing(tmp_path, mo
     small patched values over the REAL pinned view so the fixture stays
     focused."""
     snapshot, dependencies, resources = _bounds_project(tmp_path, with_reports=True)
-    full = context.data_signals_pinned(snapshot, dependencies)  # unbounded control
+    full = context.data_signals_pinned(
+        snapshot, dependencies, budget_enabled=True
+    )  # unbounded control
     assert full["truncated"] is False and len(full["metrics"]) == 3
 
     # (a) the ASSET bound: ta+tb stay, tc is omitted — its metric keeps an
@@ -1612,7 +1614,7 @@ def test_reader_bounds_truncate_explicitly_never_silently_narrowing(tmp_path, mo
     # (b) the REPORT bound: the fourth report (tb's second) is elided — tb's
     # coverage degrades to partial with the elision counted under omitted
     monkeypatch.setattr(context, "DATA_SIGNALS_MAX_REPORTS", 3)
-    view = context.data_signals_pinned(snapshot, dependencies)
+    view = context.data_signals_pinned(snapshot, dependencies, budget_enabled=True)
     assert [entry["name"] for entry in view["metrics"]] == [
         "ta::ta.ta_count",
         "tb::tb.tb_count",
@@ -1640,11 +1642,11 @@ def test_reader_bounds_truncate_explicitly_never_silently_narrowing(tmp_path, mo
     # the full view's size must elide trailing reports until it fits — the
     # same explicit truncation contract, never a silent narrowing
     single: dict[str, list[str | None]] = {"ta::ta.ta_count": [resources["ta"]]}
-    one = context.data_signals_pinned(snapshot, single)
+    one = context.data_signals_pinned(snapshot, single, budget_enabled=True)
     assert one["truncated"] is False and len(one["assets"][0]["reports"]) == 2
     size = len(json.dumps(one, ensure_ascii=False).encode("utf-8"))
     monkeypatch.setattr(context, "DATA_SIGNALS_MAX_BYTES", size - 1)
-    squeezed = context.data_signals_pinned(snapshot, single)
+    squeezed = context.data_signals_pinned(snapshot, single, budget_enabled=True)
     assert squeezed["truncated"] is True
     assert squeezed["omitted"]["reports"] >= 1
     assert len(squeezed["assets"][0]["reports"]) < 2  # trailing elision happened
@@ -1664,12 +1666,12 @@ def test_report_less_views_over_the_byte_ceiling_converge(tmp_path, monkeypatch)
     one byte: a bound that provably prevented disclosure, derived from the
     fixture, not from implementation output values."""
     snapshot, dependencies, _resources = _bounds_project(tmp_path, with_reports=False)
-    full = context.data_signals_pinned(snapshot, dependencies)
+    full = context.data_signals_pinned(snapshot, dependencies, budget_enabled=True)
     assert full["truncated"] is False and len(full["metrics"]) == 3
     natural = len(json.dumps(full, ensure_ascii=False).encode("utf-8"))
 
     monkeypatch.setattr(context, "DATA_SIGNALS_MAX_BYTES", natural - 1)
-    view = context.data_signals_pinned(snapshot, dependencies)
+    view = context.data_signals_pinned(snapshot, dependencies, budget_enabled=True)
 
     # the ceiling is honored and the view is a valid closed view — never an
     # oversized escape and never an invalid return
@@ -1690,6 +1692,39 @@ def test_report_less_views_over_the_byte_ceiling_converge(tmp_path, monkeypatch)
     assert view["omitted"]["reports"] == 0
     assert len(view["metrics"]) < 3
     assert {warning["code"] for warning in view["warnings"]} >= {"data_signals_truncated"}
+
+
+def test_quality_view_bounds_follow_the_operator_switch(tmp_path):
+    """ADR-0030 A:query.quality_view: with the switch off (default) a view of
+    65 metrics / 65 assets / 129 reports beyond every former bound returns
+    complete; on, the same input is elided and disclosed under ``omitted``."""
+    snapshot, dependencies, resources = _bounds_project(tmp_path, with_reports=True)
+    ta = resources["ta"]
+    many = {f"m{i}::m{i}.m{i}": [ta] for i in range(65)}
+    off = context.data_signals_pinned(snapshot, many)
+    assert len(off["metrics"]) == 65 and off["omitted"]["metrics"] == 0
+    assert off["truncated"] is False
+    on = context.data_signals_pinned(snapshot, many, budget_enabled=True)
+    assert len(on["metrics"]) == 64 and on["omitted"]["metrics"] == 1
+    assert on["truncated"] is True
+    # assets: 65 distinct (unpinned) resources
+    assets = {"x::x.x": [f"ariadne://table/s/{i}" for i in range(65)]}
+    assert len(context.data_signals_pinned(snapshot, assets)["assets"]) == 65
+    capped = context.data_signals_pinned(snapshot, assets, budget_enabled=True)
+    assert len(capped["assets"]) == 64 and capped["omitted"]["assets"] == 1
+
+
+def test_quality_view_switch_through_the_config_loader(tmp_path):
+    import pytest
+
+    from ariadne import query_results
+
+    assert query_results.load_host_query_limits(tmp_path)["quality_view_budget_enabled"] is False
+    (tmp_path / "ariadne.yaml").write_text("query:\n  quality_view_budget_enabled: true\n")
+    assert query_results.load_host_query_limits(tmp_path)["quality_view_budget_enabled"] is True
+    (tmp_path / "ariadne.yaml").write_text("query:\n  quality_view_budget_enabled: yes_\n")
+    with pytest.raises(ValueError, match="quality_view_budget_enabled"):
+        query_results.load_host_query_limits(tmp_path)
 
 
 # --- the windowed consumed-range fixture (W1 fix3) ----------------------------

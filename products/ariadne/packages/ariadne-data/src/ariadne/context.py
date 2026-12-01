@@ -3164,6 +3164,7 @@ def _data_signals_state(
     now: datetime,
     requested_period: tuple[datetime | None, datetime | None] | None,
     period_fields: set[str] | frozenset[str] | None,
+    budget_enabled: bool = False,
 ) -> dict:
     """The shared spec0013 §4 disclosure assembly behind the pinned advisory
     entry :func:`data_signals_pinned` (pinned typed SDK metadata): coverage,
@@ -3185,7 +3186,7 @@ def _data_signals_state(
                 if not invalid:
                     applicable = False
                     for report in profile.get("reports") or []:
-                        if reports_emitted >= DATA_SIGNALS_MAX_REPORTS:
+                        if budget_enabled and reports_emitted >= DATA_SIGNALS_MAX_REPORTS:
                             omitted_reports += 1
                             info["elided"] = True
                             continue
@@ -3316,6 +3317,8 @@ def _data_signals_state(
                 "reports": omitted_reports,
             },
         }
+        if not budget_enabled:  # ADR-0030: no ceiling, so nothing to measure
+            return view
         size = len(json.dumps(view, ensure_ascii=False).encode("utf-8"))
         if size <= DATA_SIGNALS_MAX_BYTES:
             return view
@@ -3351,6 +3354,7 @@ def data_signals_pinned(
     *,
     requested_period: tuple[datetime | None, datetime | None] | None = None,
     period_fields: set[str] | frozenset[str] | None = None,
+    budget_enabled: bool = False,
 ) -> dict:
     """The spec0013 §4 advisory quality view over the PINNED scoped
     ContextSnapshot (C6 native route, owner-approved quality contract):
@@ -3374,15 +3378,20 @@ def data_signals_pinned(
     now = _assessment_now()
     pages = tuple(snapshot.pages) if snapshot is not None else ()
     bindings = tuple(snapshot.bindings) if snapshot is not None else ()
-    metric_names = list(dependencies)[:DATA_SIGNALS_MAX_METRICS]
+    # ADR-0030 A:query.quality_view — the 64/64/128 counts and the 64 KiB view
+    # ceiling apply only when the operator set ``query.quality_view_budget_enabled``.
+    metric_names = list(dependencies)[: DATA_SIGNALS_MAX_METRICS if budget_enabled else None]
     omitted_metrics = len(dependencies) - len(metric_names)
     asset_order: list[str] = []
     for name in metric_names:
         for resource in dependencies[name]:
             if isinstance(resource, str) and resource and resource not in asset_order:
                 asset_order.append(resource)
-    omitted_assets = max(0, len(asset_order) - DATA_SIGNALS_MAX_ASSETS)
-    asset_order = asset_order[:DATA_SIGNALS_MAX_ASSETS]
+    if budget_enabled:
+        omitted_assets = max(0, len(asset_order) - DATA_SIGNALS_MAX_ASSETS)
+        asset_order = asset_order[:DATA_SIGNALS_MAX_ASSETS]
+    else:
+        omitted_assets = 0
     wanted = set(asset_order)
     # qualified metric identity through the REAL producer bindings (never a
     # bare-name cross-match), then the metric page by its exact producer identity
@@ -3473,4 +3482,5 @@ def data_signals_pinned(
         now,
         requested_period,
         period_fields,
+        budget_enabled,
     )
