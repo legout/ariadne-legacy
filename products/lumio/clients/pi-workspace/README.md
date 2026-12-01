@@ -6,7 +6,7 @@ A dependency-free Pi extension that registers the configured Streamable HTTP MCP
 
 `/workspace` shows connection guidance and whether the current provider/model is allowed by the owner’s disclosure policy; `/mcp` inspects the connection and, in Entra mode, performs OAuth sign-in. See [Shared workspace how-to](../../docs/howto-shared-workspace.md) for exact settings and the operator qualification recipe. Install this directory as a trusted Pi extension package, then reload Pi.
 
-`/workspace-query <question> [--mode basic|local|path] [--seed TITLE]... [--from TITLE --to TITLE] [--key K] [--resume] [--refine JSON] [--assess ID,ID]` (explicit `local-token` mode) calls the Workspace `plan_knowledge` tool and hands the result to the model exactly as returned. `--key` names one service request across start, resume, refine and assess; without it a key is generated and shown, and you must pass it to resume, refine or assess. A `local` start needs at least one `--seed`; a `path` start exactly two (`--from/--to` or two `--seed`); `--resume` repeats the same arguments (nothing is stored client-side). The key is shown before the first request. With Entra sign-in the command refuses: ask the agent to call the registered, already authenticated `plan_knowledge` MCP tool. `--refine` takes a complete structured understanding as JSON; `--assess` takes supporting evidence IDs. The client adds no provider hook, result count, payload clamp or deadline. With `LUMIO_WORKSPACE_DISCLOSURE_GUARD=enforce` and a non-allowlisted model the command is blocked before any request; otherwise it is not checked. Observed so far: the command's request sequence and key reuse against a synthetic local loopback server in `tests/query.test.ts`. That is a client check only; it is no claim about a live Workspace service beyond what that separate proof shows.
+`/workspace-query <question> [--mode basic|local|path|global] [--scope canonical|discovery] [--seed TITLE]... [--from TITLE --to TITLE] [--key K] [--resume] [--refine JSON] [--assess ID,ID]` (explicit `local-token` mode) calls the Workspace `plan_knowledge` tool and hands the result to the model exactly as returned. `--key` names one service request across start, resume, refine and assess; without it a key is generated and shown, and you must pass it to resume, refine or assess. A `local` start needs at least one `--seed`; a `path` start exactly two (`--from/--to` or two `--seed`); `--resume` repeats the same arguments (nothing is stored client-side). The key is shown before the first request. With Entra sign-in the command refuses: ask the agent to call the registered, already authenticated `plan_knowledge` MCP tool. `--refine` takes a complete structured understanding as JSON; `--assess` takes supporting evidence IDs. The client adds no provider hook, result count, payload clamp or deadline. With `LUMIO_WORKSPACE_DISCLOSURE_GUARD=enforce` and a non-allowlisted model the command is blocked before any request; otherwise it is not checked. Observed so far: the command's request sequence and key reuse against a synthetic local loopback server in `tests/query.test.ts`. That is a client check only; it is no claim about a live Workspace service beyond what that separate proof shows.
 
 Add `--graph-context` to a local or path query (and repeat it on `--resume`)
 for typed graph structure and its exact Claim-anchor Evidence. In a refinement,
@@ -18,6 +18,15 @@ on the same request and Published Version, use
 again, subject to current authorization and the service limits. Pi does not
 reread automatically. With Entra, use the same `plan_knowledge` action through
 the registered authenticated MCP tool.
+
+Use `--mode global --scope canonical` for thematic retrieval when the
+operator has activated reports for the shared view. Global assessment takes
+`--assess ID,ID --report-citations '[{"report_set_id":"…","report_id":"…","section_id":"…"}]'`.
+Check every report-derived statement against its member passages; keep its
+`generated-unverified` status and do not infer exhaustive counts or rankings.
+Reopen an exact section with the registered `read_report` MCP tool. Supply
+the same query's `request_key` and a deliberate `read_key`; no automatic reread
+or key reset occurs. The same disclosure rule applies to these tools.
 
 `read_knowledge` and `retrieve_knowledge` results carry every authored source attribution with a version-qualified reference action URL. That action is not a bearer link and grants nothing by itself: a human opens it in their own authenticated browser, where current membership and the separate `inspect_source` capability are re-checked before the exact admitted original is delivered as a safe attachment. There is no MCP tool that fetches originals: Pi never receives original bytes, pending-review candidates, or private availability metadata, and opening originals is outside the model surface by design.
 

@@ -182,7 +182,7 @@ test("enforced disclosure blocks a non-allowlisted model before any MCP request"
   }, "enforce");
 });
 
-test("local and path starts and resume carry complete seeds; bad counts send nothing", async () => {
+test("graph and global queries send scope, seeds and report citations without overrides", async () => {
   await exercise([result()], async ({ command, ctx, calls, output }) => {
     await command(`${question} --mode local --seed Network --key k1`, ctx);
     await command(`${question} --mode local --seed Network --key k1 --resume`, ctx);
@@ -195,7 +195,17 @@ test("local and path starts and resume carry complete seeds; bad counts send not
     assert.deepEqual(args(calls)[3].understanding, {
       question, mode: "path", seeds: ["A", "B"], projection: "graph_context",
     });
+    await command(`${question} --mode global --scope discovery --key g1`, ctx);
+    assert.deepEqual(args(calls)[4], {
+      action: "start", key: "g1", understanding: { question, mode: "global", scope: "discovery" },
+    });
+    const reportCitations = [{ report_set_id: "set-a", report_id: "ops", section_id: "summary" }];
+    await command(`--key g1 --assess evidence:restart --report-citations '${JSON.stringify(reportCitations)}'`, ctx);
+    assert.deepEqual(args(calls)[5], {
+      action: "assess", key: "g1", supporting: ["evidence:restart"], report_citations: reportCitations,
+    });
     const before = calls.length;
+    await command(`${question} --mode global --graph-context --key g2`, ctx);
     await command(`${question} --mode local --key k3`, ctx);
     await command(`${question} --mode path --seed A --key k3`, ctx);
     assert.equal(calls.length, before);

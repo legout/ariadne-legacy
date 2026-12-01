@@ -80,6 +80,18 @@ this first (`operations-notes.md`, `supplier-brief.pdf`,
    tool instead. The result is shown as returned; it was only exercised against
    a synthetic loopback server, which says nothing about a live service.
 
+   For exploratory themes, use `--mode global --scope canonical` (or
+   `discovery` when you intend to include navigation links). It needs an
+   operator-activated Community Report set and never falls back to local
+   results. Report sections are `generated-unverified`: use their cited
+   member passages to check what was proposed versus what was agreed.
+   Do not infer corpus-wide counts, absence, or “most common” from the sample.
+   Assess using both supporting Evidence IDs and exact report citations
+   (`--report-citations` takes a JSON array). Reopen a cited section with the
+   authenticated `read_report` tool and its original set/report/section IDs.
+   Use the query's request key and an explicit read key, not a fresh query
+   for the newest active reports.
+
 2. **Inspect the retained conversion** with `read_source_material`: it
    returns the actual processor (LiteParse for PDF, AnyDoc for DOCX) and any
    `incomplete` truncation signal. Never describe truncated output as
