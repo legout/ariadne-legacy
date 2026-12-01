@@ -68,7 +68,6 @@ class WorkspaceError(ToolError):
 # every ordinary workspace read, search, and Evidence path, before any lookup,
 # match, rank, count, or snippet.
 _SHARED_AUDIENCE = frozenset({"public", "internal"})
-_SHARED_AUDIENCE_IDENTITY = "shared-audience:" + ",".join(sorted(_SHARED_AUDIENCE))
 _LOG = logging.getLogger(__name__)
 
 #: Maximum returned Evidence-text characters per retrieve_knowledge call.
@@ -379,6 +378,10 @@ def _authorized_pages(resolved: Any) -> list[CompiledPage]:
     ID is indistinguishable from a missing one.
     """
     return [page for page in resolved.pages if (page.visibility or "") in _SHARED_AUDIENCE]
+
+
+def _shared_audience_identity() -> str:
+    return "shared-audience:" + ",".join(sorted(_SHARED_AUDIENCE))
 
 
 def _view_fingerprint(resolved: Any, authorized: list[CompiledPage]) -> SourceFingerprint:
@@ -947,7 +950,7 @@ def create_app(config: WorkspaceConfig, *, token_verifier: TokenVerifier | None 
             actor,
             location,
             _authorized_pages,
-            view_identity=_SHARED_AUDIENCE_IDENTITY,
+            view_identity=_shared_audience_identity(),
             report_store=config.report_store,
             report_text_limit=MAX_EVIDENCE_TEXT_CHARS if config.retrieval_budget_enabled else None,
             admit=verify_admitted_version if explicit or action != "start" else None,
@@ -1014,7 +1017,7 @@ def create_app(config: WorkspaceConfig, *, token_verifier: TokenVerifier | None 
             actor,
             read_location(published_version, verify=request_key is None),
             _authorized_pages,
-            view_identity=_SHARED_AUDIENCE_IDENTITY,
+            view_identity=_shared_audience_identity(),
             report_store=config.report_store,
             report_text_limit=MAX_EVIDENCE_TEXT_CHARS if config.retrieval_budget_enabled else None,
             budget_enabled=config.query_plan_work_budget_enabled,

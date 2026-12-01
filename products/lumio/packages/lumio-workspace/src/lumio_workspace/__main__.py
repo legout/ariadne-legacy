@@ -14,12 +14,12 @@ from lumio_wiki.location import PublishedFilesystemLocation
 from lumio_wiki.mutation import mutation_lock
 
 from .app import (
-    _SHARED_AUDIENCE_IDENTITY,
     WorkspaceConfig,
     _analytics_configured,
     _authorized_pages,
     _env_flag,
     _optional_path,
+    _shared_audience_identity,
     create_app,
 )
 from .state import CAPABILITIES, Actor, WorkspaceState, local_actor
@@ -128,7 +128,9 @@ def main(argv: list[str] | None = None) -> int:
             snapshot = PublishedFilesystemLocation(
                 config.published_path, version=config.published_version
             ).resolve()
-            return snapshot._authorized_view(_authorized_pages(snapshot), _SHARED_AUDIENCE_IDENTITY)
+            return snapshot._authorized_view(
+                _authorized_pages(snapshot), _shared_audience_identity()
+            )
 
         try:
             with mutation_lock(config.published_path, config.report_store):
