@@ -351,6 +351,10 @@ class QueryPlanner:
                     raise ValueError(
                         f"request key conflict: read key {read_key!r} already names another passage"
                     )
+                if prior.get("reservation_refused"):
+                    return self._readback(
+                        state, read_key, "replayed", prior["status"], [], binding_verified=False
+                    )
                 self._pinned_graph_snapshot(state)
                 locator = {"evidence_id": evidence_id, **state["anchors"][evidence_id]}
                 if prior["status"] == "pending":
@@ -359,15 +363,29 @@ class QueryPlanner:
                 return self._readback(state, read_key, "replayed", prior["status"], [], locator)
             if state["outcome"] not in (None, "sufficient"):
                 raise ValueError(f"{_UNAVAILABLE}: the request finished as {state['outcome']}")
+            # If we cannot verify the pin, refusal must not consult the old anchors.
+            try:
+                operation_ledger = self._available_operation_ledger(state)
+            except _BudgetExhausted as exc:
+                reads[read_key] = {
+                    "evidence_id": evidence_id,
+                    "status": "budget_exhausted",
+                    "reservation_refused": True,
+                }
+                self._save(state)
+                return self._readback(
+                    state, read_key, "budget_exhausted", str(exc), [], binding_verified=False
+                )
             anchor = state.get("anchors", {}).get(evidence_id)
             if anchor is None:
                 raise ValueError(_UNAVAILABLE)
             reads[read_key] = {"evidence_id": evidence_id, "status": "pending"}
+            if operation_ledger is not None:
+                operation_ledger["knowledge_operations"] += 1  # the pinned load and the one span
             self._save(state)
             rows: list[RetrievalResult] = []
             binding_verified = False
             try:
-                self._reserve(state)  # the pinned load and the one span
                 snapshot = self._pinned_graph_snapshot(state)
                 binding_verified = True
                 page = next((p for p in snapshot.pages if p.path == anchor["page_path"]), None)
@@ -812,17 +830,22 @@ class QueryPlanner:
 
     def _reserve(self, state: dict[str, Any]) -> None:
         """Reserve one knowledge operation before its work starts (budget on)."""
+        if (ledger := self._available_operation_ledger(state)) is not None:
+            ledger["knowledge_operations"] += 1
+            self._save(state)
+
+    def _available_operation_ledger(self, state: dict[str, Any]) -> dict[str, Any] | None:
+        """Check whether an operation fits without debiting it; None means budget off."""
         policy = state.get("budget_policy")
         if policy is None:
-            return
+            return None
         ledger = state["ledger"]
         self._check_deadline(state)
         if ledger["knowledge_operations"] >= policy["knowledge_operations"]:
             raise _BudgetExhausted(
                 f"knowledge operation limit {policy['knowledge_operations']} reached"
             )
-        ledger["knowledge_operations"] += 1
-        self._save(state)
+        return ledger
 
     def _check_deadline(self, state: dict[str, Any]) -> None:
         policy = state.get("budget_policy")

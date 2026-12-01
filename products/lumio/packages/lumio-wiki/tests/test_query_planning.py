@@ -520,7 +520,8 @@ def test_resume_against_other_root_or_content_conflicts(tmp_path, monkeypatch):
     original = planner.read_passage("label", evidence_id=OPERATOR_ID, read_key="r0")
     assert original.status == "delivered"
     metered = _planner(claims, tmp_path, enabled=True)
-    metered.start("spent-label", _TYPED_PATH)
+    delivered = metered.start("spent-label", _TYPED_PATH)
+    assert [row.evidence.id for row in delivered.evidence] == [OPERATOR_ID]
     deadline = metered.read("spent-label")["deadline"]
     shutil.rmtree(claims)
     _publish_claims(claims, operator="Team C")
@@ -532,10 +533,21 @@ def test_resume_against_other_root_or_content_conflicts(tmp_path, monkeypatch):
         planner.read_passage("label", evidence_id=OPERATOR_ID, read_key="r0")
 
     # No pinned load is allowed after expiration; report the deadline without old scope.
+    def unexpected_load(_location):
+        pytest.fail("a spent read must not load a pinned publication")
+
     qp = importlib.import_module("lumio_wiki.query_planning")
+    unknown_id = "concepts/alpha.md#L1-1"
     with monkeypatch.context() as expired:
         expired.setattr(qp.time, "time", lambda: deadline + 1)
+        expired.setattr(PublishedFilesystemLocation, "resolve", unexpected_load)
         spent = metered.read_passage("spent-label", evidence_id=OPERATOR_ID, read_key="r1")
+        unknown = metered.read_passage("spent-label", evidence_id=unknown_id, read_key="r2")
+        assert unknown == msgspec.structs.replace(spent, read_key="r2")
+        retry = metered.read_passage("spent-label", evidence_id=unknown_id, read_key="r2")
+        assert retry == msgspec.structs.replace(unknown, status="replayed", reason=unknown.status)
+        with pytest.raises(ValueError, match="(?i)conflict"):
+            metered.read_passage("spent-label", evidence_id=OPERATOR_ID, read_key="r2")
     assert (spent.status, spent.evidence) == ("budget_exhausted", [])
     assert "deadline" in spent.reason
     assert (spent.published_version, spent.visible_set, spent.budget, spent.locator) == (None,) * 4
