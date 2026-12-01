@@ -44,7 +44,9 @@ jobs:
         run: uv run --locked ruff check .
         working-directory: products/lumio
       - name: Lumio native full suite (-n 4, never auto)
-        run: uv run --locked pytest -q -n 4 -m "slow or not slow"
+        run: >-
+          uv run --locked --package lumio-wiki --extra communities
+          pytest -q -n 4 -m "slow or not slow"
         working-directory: products/lumio
       - uses: oven-sh/setup-bun@v2
       - name: Install isolated Pi disclosure-test runtime
@@ -232,6 +234,22 @@ jobs:
             products/lumio/scripts/verify_lumio_wiki_wheel.py \
             dist/lumio-wiki/lumio_wiki-*.whl \
             products/lumio/tests/fixtures/valid products/lumio/tests/fixtures/categorized_kb
+      - name: Check Community Reports wheel isolation
+        run: |
+          /tmp/lumio-wiki-venv/bin/python -I - <<'PY'
+          from importlib.util import find_spec
+          import lumio_wiki
+          assert find_spec("networkx") is None
+          PY
+          wheel=$(echo dist/lumio-wiki/lumio_wiki-*.whl)
+          uv venv --python 3.14 /tmp/lumio-wiki-communities-venv
+          uv pip install --python /tmp/lumio-wiki-communities-venv/bin/python \
+            "${wheel}[communities]"
+          /tmp/lumio-wiki-communities-venv/bin/python -I - <<'PY'
+          import lumio_wiki
+          from networkx.algorithms.community import louvain_partitions
+          assert callable(louvain_partitions)
+          PY
       - name: Smoke the lumio-wiki[mcp] wheel (entry point, binding, search)
         run: |
           wheel=$(echo dist/lumio-wiki/lumio_wiki-*.whl)

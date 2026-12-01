@@ -3524,6 +3524,95 @@ def _cmd_paths(args: argparse.Namespace) -> int:
     return 0
 
 
+def _add_communities_commands(parser: argparse.ArgumentParser, *, managed: bool = False) -> None:
+    actions = parser.add_subparsers(dest="communities_action", required=True)
+    prepare = actions.add_parser("prepare", help="prepare an authorized drafting manifest")
+    activate = actions.add_parser("activate", help="activate a complete host-authored report set")
+    delete = actions.add_parser("delete", help="preview or confirm deletion of retained reports")
+    for child in (prepare, activate, delete):
+        if not managed:
+            child.add_argument("--store", type=Path, required=True)
+    for child in (prepare, activate):
+        if not managed:
+            child.add_argument("root", type=Path)
+            child.add_argument("--preparation-budget-json", type=Path)
+        child.add_argument("--key", required=True)
+    prepare.add_argument("--scope", choices=("canonical", "discovery"), required=True)
+    prepare.add_argument("--seed", type=int, required=True)
+    prepare.add_argument("--resolution", type=float, required=True)
+    prepare.add_argument("--generator-json", required=True, type=Path)
+    activate.add_argument("--manifest-id", required=True)
+    activate.add_argument("--reports-json", required=True, type=Path)
+    activate.add_argument("--expected-active", required=True)
+    delete.add_argument("--report-set", required=True)
+    confirmation = delete.add_mutually_exclusive_group(required=True)
+    confirmation.add_argument("--preview", action="store_true")
+    confirmation.add_argument("--confirm", metavar="PREVIEW_DIGEST")
+
+
+def _communities_command(args, store, resolve, budget_path=None):
+    from lumio_wiki.community_reports import (
+        activate_community_reports,
+        delete_report_set,
+        prepare_communities,
+        preview_delete_report_set,
+    )
+
+    if args.communities_action == "delete":
+        if args.preview:
+            return preview_delete_report_set(store=store, report_set_id=args.report_set)
+        return delete_report_set(
+            store=store, report_set_id=args.report_set, expected_preview=args.confirm
+        )
+    budget = json.loads(budget_path.read_bytes()) if budget_path else None
+    snapshot = resolve()
+    if args.communities_action == "prepare":
+        return prepare_communities(
+            snapshot, store=store, scope=args.scope, request_key=args.key, seed=args.seed,
+            resolution=args.resolution, generator=json.loads(args.generator_json.read_bytes()),
+            preparation_budget=budget,
+        )
+    return activate_community_reports(
+        snapshot, store=store, request_key=args.key, manifest_id=args.manifest_id,
+        reports=json.loads(args.reports_json.read_bytes()),
+        expected_active=None if args.expected_active == "none" else args.expected_active,
+        preparation_budget=budget,
+    )
+
+
+def _cmd_communities(args: argparse.Namespace) -> int:
+    from lumio_wiki.knowledge_base import KnowledgeBaseError
+    from lumio_wiki.location import PublishedFilesystemLocation
+
+    try:
+        result = _communities_command(
+            args, args.store, lambda: PublishedFilesystemLocation(args.root).resolve(),
+            getattr(args, "preparation_budget_json", None),
+        )
+    except (ValueError, KnowledgeBaseError, OSError) as exc:
+        raise CliError(str(exc)) from exc
+    print(json.dumps(result, ensure_ascii=False))
+    return 0
+
+
+def _cmd_read_report(args: argparse.Namespace) -> int:
+    from lumio_wiki.community_reports import read_report
+    from lumio_wiki.knowledge_base import KnowledgeBaseError
+    from lumio_wiki.location import PublishedFilesystemLocation
+
+    try:
+        snapshot = PublishedFilesystemLocation(args.root, version=args.published_version).resolve()
+        report = read_report(
+            snapshot, store=args.store, report_set_id=args.report_set, report_id=args.report_id,
+            section_id=args.section_id,
+            bounds=None if args.max_characters is None else {"max_characters": args.max_characters},
+        )
+    except (ValueError, KnowledgeBaseError, OSError) as exc:
+        raise CliError(str(exc)) from exc
+    print(json.dumps(report, ensure_ascii=False))
+    return 0
+
+
 def _cmd_query_plan(args: argparse.Namespace) -> int:
     """Run one model-free Query Planner step on a local publication root.
 
@@ -3534,7 +3623,11 @@ def _cmd_query_plan(args: argparse.Namespace) -> int:
     from lumio_wiki.location import PublishedFilesystemLocation
     from lumio_wiki.query_planning import QueryPlanner
 
-    planner = QueryPlanner(PublishedFilesystemLocation(args.root), args.state_dir)
+    planner = QueryPlanner(
+        PublishedFilesystemLocation(args.root), args.state_dir, report_store=args.report_store
+    )
+    if args.report_citations is not None and args.assess_sufficient is None:
+        raise CliError("--report-citations requires --assess-sufficient")
     if args.resume and args.refine:
         raise CliError("--refine and --resume are mutually exclusive")
     if (args.read_passage is None) != (args.read_key is None):
@@ -3552,7 +3645,10 @@ def _cmd_query_plan(args: argparse.Namespace) -> int:
             print(json.dumps(msgspec.to_builtins(readback)))
             return 0
         if args.assess_sufficient is not None:
-            result = planner.assess(args.key, supporting=args.assess_sufficient.split(","))
+            citations = json.loads(args.report_citations) if args.report_citations else None
+            result = planner.assess(
+                args.key, supporting=args.assess_sufficient.split(","), report_citations=citations,
+            )
         else:
             try:
                 understanding = json.loads(args.input)
@@ -7035,12 +7131,14 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
             _detect_module(module) for module in ("liteparse", "markitdown", "anydoc")
         ),
         "llm": _detect_module("openai"),
+        "communities": _detect_module("networkx"),
         "s3": _detect_module("obstore"),
         "lancedb": _detect_module("lancedb"),
     }
     extra_hint = {
         "documents": "pip install 'lumio-wiki[documents]'",
         "llm": "pip install 'lumio-wiki[llm]'",
+        "communities": "pip install 'lumio-wiki[communities]'",
         "s3": "pip install 'lumio-wiki[s3]'",
         "lancedb": "pip install 'lumio-lancedb[s3]'",
     }
@@ -8290,6 +8388,10 @@ def _cmd_mcp(args: argparse.Namespace) -> int:
     from lumio_wiki.mcp_server import run_server
 
     try:
+        if args.report_store is not None:
+            return run_server(
+                str(args.path), args.published_version, report_store=args.report_store
+            )
         return run_server(str(args.path), getattr(args, "published_version", None))
     except KnowledgeBaseError as exc:
         raise CliError(str(exc)) from exc
@@ -8724,7 +8826,25 @@ def build_parser() -> argparse.ArgumentParser:
     query_plan_parser.add_argument(
         "--read-key", metavar="KEY", help="Idempotency key for --read-passage."
     )
+    query_plan_parser.add_argument(
+        "--report-store", type=Path, help="Retained Community Report store."
+    )
+    query_plan_parser.add_argument("--report-citations", help="Exact report citations (JSON).")
     query_plan_parser.set_defaults(func=_cmd_query_plan)
+
+    communities_parser = subparsers.add_parser("communities", help="Manage derived report sets.")
+    _add_communities_commands(communities_parser)
+    communities_parser.set_defaults(func=_cmd_communities)
+
+    report_parser = subparsers.add_parser("read-report", help="Reread an exact report section.")
+    report_parser.add_argument("root", type=Path)
+    report_parser.add_argument("--store", type=Path, required=True)
+    report_parser.add_argument("--report-set", required=True)
+    report_parser.add_argument("--report-id", required=True)
+    report_parser.add_argument("--section-id", required=True)
+    report_parser.add_argument("--published-version")
+    report_parser.add_argument("--max-characters", type=int)
+    report_parser.set_defaults(func=_cmd_read_report)
 
     # entity (deterministic entity resolution)
     entity_parser = subparsers.add_parser(
@@ -10487,6 +10607,9 @@ def build_parser() -> argparse.ArgumentParser:
     )
     _add_kb_argument(mcp_parser)
     _add_published_version_argument(mcp_parser)
+    mcp_parser.add_argument(
+        "--report-store", type=Path, help="Expose exact report readback on a pinned publication."
+    )
     mcp_parser.set_defaults(func=_cmd_mcp)
 
     # skill (nested)

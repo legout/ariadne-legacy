@@ -167,6 +167,9 @@ class KnowledgeBaseLocation(Protocol):
         ...
 
 
+FULL_PUBLICATION_AUDIENCE = "full-publication"
+
+
 class KnowledgeBaseSnapshot(msgspec.Struct, frozen=True):
     """An immutable Published Version view of a resolved Knowledge Base.
 
@@ -202,6 +205,8 @@ class KnowledgeBaseSnapshot(msgspec.Struct, frozen=True):
     """Exact Published Version, unset for a loose filesystem Knowledge Base."""
     namespace: str = ""
     """Knowledge Base Namespace captured from the verified publication manifest."""
+    audience_identity: str | None = None
+    """Trusted authorization policy, distinct from the version's actual visible pages."""
 
     # ------------------------------------------------------------------
     # Immutable Published Version identity and provenance.
@@ -221,6 +226,19 @@ class KnowledgeBaseSnapshot(msgspec.Struct, frozen=True):
         are frozen, so the returned view is fully immutable.
         """
         return tuple(self.knowledge_base.pages)
+
+    def _authorized_view(
+        self, pages: Sequence[CompiledPage], audience_identity: str | None
+    ) -> KnowledgeBaseSnapshot:
+        """Project a trusted host's audience before any lookup or graph computation."""
+        paths = {page.path for page in pages}
+        kb = msgspec.structs.replace(
+            self.knowledge_base, index_dir=None, pages=list(pages),
+            canonical_pages={
+                p: b for p, b in self.knowledge_base.canonical_pages.items() if p in paths
+            },
+        )
+        return msgspec.structs.replace(self, knowledge_base=kb, audience_identity=audience_identity)
 
     @property
     def control(self) -> KnowledgeBaseControlFile | None:
@@ -576,6 +594,7 @@ class PublishedFilesystemLocation:
             location=self,
             published_version=version,
             namespace=manifest.namespace,
+            audience_identity=FULL_PUBLICATION_AUDIENCE,
         )
 
 

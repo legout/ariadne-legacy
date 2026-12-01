@@ -206,6 +206,7 @@ def test_s3_snapshot_exposes_the_exact_resolved_published_version():
     assert snapshot.fingerprint == replacement.fingerprint
     assert snapshot.namespace == "fixture-kb"
     assert replacement.namespace == "other-kb"
+    assert snapshot.audience_identity == replacement.audience_identity == "full-publication"
     with pytest.raises(AttributeError):
         snapshot.namespace = "other-kb"  # type: ignore[misc]
 

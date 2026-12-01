@@ -317,6 +317,13 @@ from lumio_wiki.location import (
     published_pointer_path,
     published_version_path,
 )
+from lumio_wiki.community_reports import (
+    activate_community_reports,
+    delete_report_set,
+    prepare_communities,
+    preview_delete_report_set,
+    read_report,
+)
 from lumio_wiki.query_planning import QueryPlanner
 from lumio_wiki.s3_location import (
     DERIVED_DIR,
@@ -872,6 +879,11 @@ __all__ = [
     "RollbackReview",
     "PublishedFilesystemLocation",
     "QueryPlanner",
+    "activate_community_reports",
+    "delete_report_set",
+    "prepare_communities",
+    "preview_delete_report_set",
+    "read_report",
     "PassageReadback",
     "QueryPlanResult",
     "render_graph_context",

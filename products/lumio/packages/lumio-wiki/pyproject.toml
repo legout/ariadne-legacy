@@ -39,6 +39,7 @@ s3 = ["obstore>=0.11.0"]
 # lazily inside the MCP server module, so importing ``lumio-wiki`` never pulls
 # it in. Missing-extra guidance names the exact install command.
 mcp = ["mcp>=2.2.0"]
+communities = ["networkx>=3.6,<4"]
 all = [
   "liteparse>=2.4.0",
   "markitdown[docx]>=0.1.6",

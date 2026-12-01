@@ -52,7 +52,12 @@ from lumio_wiki.knowledge_base import (
     _InMemoryKbSource,
     _load_and_validate,
 )
-from lumio_wiki.location import CURRENT_POINTER_OBJECT, MANIFEST_OBJECT, KnowledgeBaseSnapshot
+from lumio_wiki.location import (
+    CURRENT_POINTER_OBJECT,
+    FULL_PUBLICATION_AUDIENCE,
+    MANIFEST_OBJECT,
+    KnowledgeBaseSnapshot,
+)
 from lumio_wiki.records import EXTRACTOR_VERSION
 
 if TYPE_CHECKING:  # pragma: no cover - typing only, never imported at runtime
@@ -665,6 +670,7 @@ class S3Location:
             location=self,
             published_version=version,
             namespace=manifest.namespace,
+            audience_identity=FULL_PUBLICATION_AUDIENCE,
             remote_derived_index=self._remote_derived_index_descriptor(version, actual_fp),
         )
 
