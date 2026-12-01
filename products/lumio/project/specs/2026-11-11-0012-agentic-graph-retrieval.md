@@ -186,12 +186,16 @@ There is no request work budget unless the administrator enables it. When enable
 | Knowledge-tool operations, including reads, graph steps, and follow-ups | 16 |
 | Product-issued query-embedding requests | 6, at most 2,000 input tokens each |
 | Selected Community Reports across all levels/rounds | 6 distinct reports |
-| Member Evidence supplied to the host | 32 distinct units / 48,000 text characters cumulatively |
+| Member Evidence supplied to the host | 32 distinct units / 48,000 text characters cumulatively; a fresh §6 reread of the same delivered unit adds no distinct unit but charges its delivered text again |
 | Deadline for product work from original request start | 90 seconds |
 
 Per-operation work caps (including graph caps, enabled by `LUMIO_RETRIEVAL_GRAPH_BUDGET_ENABLED`; the fixed maintenance-report slices (Dream duplicate/synthesis lists of 10, 8 source suggestions and ambiguity candidates), enabled by `LUMIO_MAINTENANCE_REPORT_BUDGET_ENABLED`; and #103’s text cap) apply only under their own admin switches. A caller may narrow scope but cannot raise an enabled ceiling; these fixed cutoffs are ceilings, not the SDK defaults of the omitted diagnostic samples, source-coverage sample, or impact depth/pages, which keep their values in both modes. Reserve before product work and debit retries and failures only when the request budget is on. Preparation requires separate operator authorization; only product-run jobs with their own budget enabled have input, call/token and deadline limits. Readers cannot start or borrow such jobs.
 
 With the request budget off, persist only request facts needed for scoped readback, progress, idempotency and outcome; do not reserve, count, start a clock or stop for amount or time. With it on, Core/Workspace own the service ledger and deadline across retry/resume; a new request requires a distinct user action. Neither mode measures, limits or cancels a host call.
+
+For a projected local/path step, keep G1's reservation for load, resolution and ranking, plus one per local seed walk or one for the path search. Derive structure during those walks. Reserve one additional operation before first materializing a distinct anchor span for this step (including an attempted read that fails or is later omitted); duplicate locators do not incur duplicate reads. For an explicit `read_passage` with a new read key, reserve one operation covering the pinned load and the one span; it is not a refinement. Reserve before work even if that work fails. Charge Evidence characters only for complete text supplied. Record delivery and debit before returning text. Returning stored retry metadata performs no retrieval and adds no debit. Do not start work that cannot fit the remaining allowance; check the original deadline again before delivery. No read resets the policy, ledger or clock.
+
+Apply the requested result count once. Independently, when the Workspace per-call retrieval budget is on, keep its 1–20 input limit and single 16,000-character pool for Evidence text, including anchor text; omit an indivisible span rather than truncate it under its complete citation. The graph ceiling, per-call budget and cumulative request budget retain their separate trusted switches. A per-call omission is not request exhaustion. With the request budget off there is no request ledger or clock; authorization, format checks, requested scope and omitted-argument defaults still bind.
 
 A refinement may resolve an additional Entity, narrow or expand graph context,
 reformulate retrieval, select another community, or fetch member Evidence. It
@@ -239,6 +243,14 @@ Extracted Reference into semantic Claim wording.
 
 Graph Context is not Evidence and cannot support an answer without the linked
 Compiled Page Evidence.
+
+Graph Context is opt-in on the existing keyed local or path step, not another planning mode or an independent managed walk. Resolve seeds and build the entire projection inside the same authorized Published Version and visible set as G1, before lookup, traversal, ranking, counts, omissions, traces or citations. A hidden endpoint must look missing, including in diagnostics. On an incoming hop the Claim and its anchors still belong to the subject page. Keep accepted Claim and discovery-link origins distinct even for the same pair; a link-only hop has no Claim support. Attach accepted literals to their returned node, respecting any requested Predicate filter. Do not fetch extra edges past a cutoff to fill the record: a cutoff means incomplete coverage, not “no path”. JSON and text use the same record and same page Citations.
+
+Do not change the Claim format or admission checks. An authored anchor uses `section`, `lines: [start, end]` or both on the owning Compiled Page. Lines are inclusive, 1-based in its body: file line = body start line + body line − 1. For a section alone use its unique fence-aware Markdown heading range, including the heading; with both, use exactly the lines if one matching section contains them. On an otherwise readable view, an ambiguous, invalid, empty or unavailable span yields an explicit in-view omission for that anchor and no supporting passage or Citation for it. Never substitute frontmatter, the other endpoint, a link, raw source, or a ranked hit on the same page. This is a read-time omission, not permission to serve a publication that failed validation.
+
+For the opted-in step select exact Claim-anchor Evidence first, then ordinary eligible results in their existing rank order under **one** requested Evidence limit (G1 default when omitted). Visit returned Claim edges in traversal order, then relevant literal Claims on returned nodes in stable node/Claim-ID order; within each Claim use authored anchor order. Deduplicate identical Evidence IDs before selection; ordinary planning does not redeliver text already supplied by this request. Return passage text only in the existing Evidence rows with page Citations. Distinguish an actually delivered anchor, one previously delivered, an invalid anchor and a valid unit omitted by a limit. A locator alone never makes a unit assessable. A new authorized structural fact may advance a refinement without new Evidence; repeating the same facts is not progress, and structure alone cannot set `sufficient`.
+
+The public Snapshot read uses one resolved, valid publication view for identifiers, graph and passages; a loose-directory fingerprint is not a Published Version. In managed use retain G1's workspace, authenticated actor, action/key, destination, admitted version and authorized view. On every action enforce current membership, shared audience and the configured pin; integrated workspaces still refuse this route. Never accept a caller-supplied view or file path. On fresh work check the recorded content and visible-set bindings before disclosure; advancing the current pointer does not advance this request.
 
 ## 7. Derived Communities and Global Search
 
@@ -466,6 +478,9 @@ not production semantic quality.
   basic behavior continues unchanged where that does not alter the requested
   mode's meaning.
 - Preparation keys preserve recorded report bytes. Planning retries preserve pinned inputs, outcomes and any enabled ledger, but do not promise identical host prose or replace citation targets.
+- `read_passage` reopens one exact Claim-anchor Evidence ID previously delivered as an anchor to this request, on its original Published Version and visible set. Use its recorded owning page and range, not a path parsed from the caller's ID. Unknown, omitted, ordinary-only and other-request passages are unavailable without an existence distinction. No search, new supporting ID, assessment or change of outcome results.
+- Bind a read key within the original request to one Evidence ID. A new read key requests fresh work. The same completed read key and ID return only the recorded status and locator metadata, never text or snippets; reusing the key for another ID conflicts. If work was interrupted after reservation and delivery cannot be confirmed, do not send text on that key: report indeterminate delivery and require a deliberate new key. Retain the work debit. A new read is allowed on an open or host-assessed sufficient request, not on other terminal outcomes; it remains subject to current authorization, applicable per-call bounds and the original remaining allowance. Refusal or exhaustion on a read does not overwrite the plan outcome. If an enabled per-call or cumulative character cap cannot fit the complete passage, return no text; report per-call omission or the binding request limit, respectively.
+- A completed G1 replay does not rerun retrieval. Persist/replay only scoped plan/graph and delivery facts: no passage text, snippets or literal values copied into a second channel. Mark an omitted replay value as not replayed, not as an authored null. Recheck the actor, access and enforced version/view binding before returning even metadata; refuse if that binding cannot be established. An unfinished planning step retains G1's retry semantics.
 
 ## 10. Compatibility and migration
 
@@ -476,6 +491,8 @@ does not require a canonical Markdown migration or automatic community build.
 Existing `KnowledgeBase.retrieve` behavior remains available. New planned
 results carry Query Plan and optional Graph Context alongside existing
 citation-ready Evidence rather than redefining existing results as graph truth.
+
+Without the projection, G1 keeps its existing inputs, result fields (including its title lists), ranking, citation identities, key/replay rules and outcomes. Among standalone stdio tools, only `related` and `paths` gain an optional typed projection. It requires a local published or S3 server location explicitly pinned by the operator and the caller's matching version; no unpinned server, loose directory, caller-selected history or silent latest. Resolve one fresh exact Snapshot for the whole tool call. All eight untyped v1 tool forms, including negative shapes and existing location behavior, stay unchanged.
 
 Community Report Citation is an additive aggregate citation form. Existing page
 citations remain unchanged. Evidence Bundle requirements apply only to the new

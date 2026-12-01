@@ -2,7 +2,7 @@
 
 Status: **owner-approved plan revision 1, ticketized**. Created: 2026-11-12.
 Overview editorial revision: **2**, 2026-11-12; no behavior/task-scope change.
-Execution: A concluded negatively; B awaits the #117 hold release, C follows B, D follows A+C. No G2–G4 or V execution grant.
+Execution: G1 accepted (#117). For #118 only, the owner permits tester dispatch and implementation after approval of the exact G2 interfaces and their documentation. No G3, G4 or V execution grant.
 
 Owner **“ok. ticketize”**, 2026-11-12 approved plan0012 r1 and its named epic,
 four feature issues, frozen source publication and scoped cross-reference
@@ -119,7 +119,11 @@ spec0012's behavior. Keep records additive and export through `lumio_wiki`.
 | Interface | Inputs → outputs |
 | --- | --- |
 | `start_query` / `query-step` | exact namespace/publication + authorized view + explicit mode or validated understanding + request key → plan/request ID, mode and, only when enabled, effective service limits, next permitted step/outcome |
-| `graph_context` | that plan + stable seed IDs + requested scope and any enabled graph limits → Graph Context, exact member Evidence/Citations, accounted omissions |
+| `KnowledgeBaseSnapshot.graph_context(seed_ids, *, mode, scope="canonical", direction="outgoing", max_depth=None, max_edges=None, max_results=None, relationship_type=None)` | Already authorized, resolved Published Snapshot + stable Entity IDs (two ordered endpoints for path) + existing traversal arguments → `{graph_context, evidence}`. Omitted graph bounds follow `related` (depth 1, 50 results) or `paths` (depth 5, one path); only local accepts `max_results` and `relationship_type`. G1 supplies its own mode defaults. `max_results` bounds graph neighbors, not the G1 Evidence limit. Structure names version/view, seeds, nodes, typed edges/attributes, paths/hops, scope/direction, effective bounds, freshness and omissions; anchor locators refer to exact Evidence rows. Do not invent an Entity ID for a reached legacy page: use its scoped relative page reference. |
+| G1 local/path projection | `understanding.projection="graph_context"` on existing start/refine → unchanged `QueryPlanResult` envelope with `plan.typed_graph_context` and the selected rows in `evidence`. Do not replace `plan.graph_context` or `plan.path`. Reject other projection values and basic/global projection before work. Resume takes the original start input, including its projection if present; a change is a refinement, not a replay. A non-unique or missing seed uses G1 clarification. Assess still takes only delivered Evidence IDs. |
+| `QueryPlanner.read_passage(key, *, evidence_id, read_key)` / `plan_knowledge(action="read_passage", key=K, evidence_id=E, read_key=R)` | Same keyed operation and lock; no question, version, path/range override or supporting list. Return `{key, read_key, published_version, visible_set, status, reason, evidence}` and budget facts only if enabled. A delivery has one complete existing RetrievalResult; an exact retry has `status="replayed"`, `evidence=[]` and the original disposition in `reason`. A fresh read reports `delivered`, `omitted` (per-call) or `budget_exhausted` (request); an indeterminate retry returns `status="indeterminate"` with no Evidence. No new managed tool. |
+| CLI and Pi | Keyed CLI: `query-plan ROOT --state-dir STATE --key K --input JSON` (projection in JSON); `--resume` takes the original input; `--refine --input JSON` takes complete input on the same key and is exclusive with `--resume`. For readback use `--read-passage E --read-key R` instead of input/assessment. Direct `related`/`paths`: `--graph-context` renders typed text; add `--json` for the same record as JSON. With no explicit version, direct CLI may resolve the published pointer once for this call and disclose the resulting version. Pi: `/workspace-query` accepts `--graph-context` on local/path or `--key K --read-passage E --read-key R` alone. Forward the service result through the existing disclosure path, without an automatic reread. Local-token command only; Entra uses the registered authenticated MCP tool. |
+| Standalone stdio | Only the two v1 graph tools in [plan 06](06-mcp-server.md#produced-interface-v1-tool-contract) accept the typed projection. A fresh operator-scoped read, not a G1 request, ledger or replay. |
 | report preparation / activation | operator-selected exact view/scope + explicit job authorization and any enabled product preparation budget + key → hierarchy/manifest; host-authored report bytes → structurally validated immutable report-set ID |
 | `read_report` | exact set/report/section IDs + bounds → stored generated-unverified bytes/digest, bundle references, omissions |
 | `global_context` | pinned plan/report set + question → ranked sections, deduplicated coverage, member Evidence and, only if budgeted, remaining service allowance; host supplies synthesis |
@@ -179,7 +183,7 @@ specific scenario; it cannot redefine the expected result.
 
 ## Next execution gate
 
-Ticket publication is complete; implementation is **not authorized**, except the G1 grant subject to the #117 hold.
+G1 is accepted. Before the #118 tester or builder starts, record the owner's approved §5.3/§6/§9/§10 contract, shared interface map, v1 graph-tool addendum and #118 owned-file/validation delta. The conditional grant on #118 covers that issue only, not G3/G4/V, deployment or release.
 Specific prerequisites remain: #103's accepted managed view,  compatible optional NetworkX installation, #107 baseline evaluation
 before adoption, and authority for the final named host/model/fixture journey.
 Do not silently switch runtimes, weaken Evidence Bundles or narrow the approved
