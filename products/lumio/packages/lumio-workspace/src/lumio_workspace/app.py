@@ -934,7 +934,11 @@ def create_app(config: WorkspaceConfig, *, token_verifier: TokenVerifier | None 
                 raise WorkspaceError("read_passage needs only key, evidence_id and read_key")
         elif evidence_id is not None or read_key is not None:
             raise WorkspaceError("evidence_id and read_key are accepted only for read_passage")
-        explicit = published_version is not None
+        verify_pin = (
+            published_version is not None
+            or action != "start"
+            or (understanding or {}).get("mode") == "global"
+        )
         # The admission check runs inside Core after the step's reservation (AC19).
         location = read_location(published_version, verify=False)
 
@@ -953,7 +957,7 @@ def create_app(config: WorkspaceConfig, *, token_verifier: TokenVerifier | None 
             view_identity=_shared_audience_identity(),
             report_store=config.report_store,
             report_text_limit=MAX_EVIDENCE_TEXT_CHARS if config.retrieval_budget_enabled else None,
-            admit=verify_admitted_version if explicit or action != "start" else None,
+            admit=verify_admitted_version if verify_pin else None,
             retrieve=retrieve if config.retrieval_backend == "bm25" else None,
             bound=_split_by_text_budget if config.retrieval_budget_enabled else None,
             budget_enabled=config.query_plan_work_budget_enabled,

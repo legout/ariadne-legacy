@@ -6,6 +6,7 @@ import copy
 import hashlib
 import json
 from pathlib import Path
+from types import SimpleNamespace
 
 import lumio_wiki as lw
 import msgspec
@@ -167,12 +168,15 @@ def test_community_ids_survive_merge_split_and_break_overlap_ties(tmp_path):
     assert tied["ac"] == split["ab"]
 
 
-def test_preparation_budget_is_optional_separate_and_preserves_active_set(tmp_path, monkeypatch):
+@pytest.mark.parametrize("stage", ["prepare", "activate"])
+def test_preparation_budget_is_optional_separate_and_preserves_active_set(
+    tmp_path, monkeypatch, stage
+):
     root = tmp_path / "published"
     snapshot, pages = _publication(root, cliques=("ab",))
     store = tmp_path / "reports"
     clock = [1000.0]
-    monkeypatch.setattr("time.time", lambda: clock[0])
+    monkeypatch.setattr("lumio_wiki.community_reports.time", SimpleNamespace(time=lambda: clock[0]))
     budget = {
         "enabled": True,
         "max_pages": 2,
@@ -224,10 +228,15 @@ def test_preparation_budget_is_optional_separate_and_preserves_active_set(tmp_pa
             preparation_budget=policy,
         )
 
-    off = prepare("off", {"enabled": False})
-    assert "budget" not in off
-    a = activate(off, None, None)
-    assert "budget" not in a
+    def no_clock():
+        pytest.fail("a disabled preparation budget must not consult the clock")
+
+    with monkeypatch.context() as patch:
+        patch.setattr("lumio_wiki.community_reports.time", SimpleNamespace(time=no_clock))
+        off = prepare("off", {"enabled": False})
+        assert "budget" not in off
+        a = activate(off, None, None)
+        assert "budget" not in a
     with pytest.raises(ValueError, match="max_edges"):
         prepare("invalid", {"enabled": True, "max_pages": 2})
     with pytest.raises((ValueError, lw.KnowledgeBaseError), match="max_pages"):
@@ -248,6 +257,7 @@ def test_preparation_budget_is_optional_separate_and_preserves_active_set(tmp_pa
     # Exactly two pages and one undirected edge fit. Host drafting takes much
     # longer than either operation's independent deadline.
     b = prepare("on", budget)
+    assert b["budget"]["consumed"] == {"pages": 2, "edges": 1}
     clock[0] += 100
     assert prepare("on", budget) == b
     too_large = reports(b)
@@ -270,6 +280,32 @@ def test_preparation_budget_is_optional_separate_and_preserves_active_set(tmp_pa
     accepted = activate(c, a["report_set_id"], budget)
     clock[0] += 100
     assert activate(c, a["report_set_id"], budget) == accepted
+
+    late_manifest = prepare("slow-activation", budget) if stage == "activate" else None
+    authored_page = snapshot.knowledge_base.canonical_pages["concepts/a.md"]
+    sha256 = hashlib.sha256
+    start = clock[0]
+
+    def slow_sha256(raw=b"", **kwargs):
+        if raw == authored_page:
+            clock[0] = start + 3  # whole-page binding consumes more than the two-second budget
+        return sha256(raw, **kwargs)
+
+    def operation():
+        if late_manifest is None:
+            return prepare("slow-preparation", budget)
+        return activate(late_manifest, accepted["report_set_id"], budget)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(hashlib, "sha256", slow_sha256)
+        with pytest.raises(ValueError, match="deadline"):
+            operation()
+    assert clock[0] == start + 3
+    with pytest.raises(ValueError, match="deadline"):
+        operation()  # a now-fast retry cannot obtain a fresh deadline
+    after_timeout = planner.start("after-timeout", global_query).plan["global_context"]
+    assert isinstance(after_timeout, dict)
+    assert after_timeout["report_set_id"] == accepted["report_set_id"]
 
 
 def test_named_flat_publication_discloses_authorized_idless_page(tmp_path):
@@ -319,7 +355,7 @@ def test_named_flat_publication_discloses_authorized_idless_page(tmp_path):
     assert result.evidence == context["sections"] == []
 
 
-def test_report_sets_preserve_exact_bundles_and_history(tmp_path, capsys):
+def test_report_sets_preserve_exact_bundles_and_history(tmp_path, capsys, monkeypatch):
     import anyio
     from lumio_wiki import mcp_server
     from lumio_wiki.cli import main
@@ -580,10 +616,45 @@ def test_report_sets_preserve_exact_bundles_and_history(tmp_path, capsys):
     assert frontier["report_set_id"] == activated["report_set_id"]
     assert frontier["sections"][0]["report_id"] == preferred["report_id"]
     assert frontier["coverage"]["selected_pages"] == ["entity:a", "entity:f"]
+    assert [s["coverage"]["selected_pages"] for s in frontier["sections"]] == [
+        ["entity:a"],
+        ["entity:f"],
+    ]
     assert frontier["coverage"]["omitted_pages"] == [f"entity:{name}" for name in "bcde"]
     assert not frontier["coverage"]["overlap"]
     assert len(result.evidence) == 2
     assert any(item["reason"] == "overlapping-community" for item in frontier["omitted"])
+
+    clock = [1000.0]
+
+    def cross_deadline(rows):
+        if len(rows) == 2:  # the first section already fit; processing the second takes time
+            clock[0] = 1090.0
+        return rows, []
+
+    with monkeypatch.context() as patch:
+        patch.setattr("lumio_wiki.query_planning.time", SimpleNamespace(time=lambda: clock[0]))
+        limited = lw.QueryPlanner(
+            location,
+            tmp_path / "timed-requests",
+            report_store=store,
+            config={"query_plan": {"work_budget_enabled": True}},
+            bound=cross_deadline,
+        )
+        timed = limited.start("late", {**query, "scope": "discovery"})
+    assert clock[0] == 1090.0
+    assert timed.outcome == "budget_exhausted" and "deadline" in (timed.reason or "")
+    timed_context, ledger = timed.plan["global_context"], timed.plan["budget"]
+    assert isinstance(timed_context, dict) and isinstance(ledger, dict)
+    assert timed.evidence == [] and timed_context["sections"] == []
+    assert ledger["consumed"]["evidence_characters"] == 0
+    assert ledger["consumed"]["knowledge_operations"] == 3
+    assert any(
+        item.get("report_id") == preferred["report_id"]
+        and item.get("section_id") == "summary"
+        and item["reason"] == "budget_exhausted"
+        for item in timed_context["omitted"]
+    )
     assert planner.refine("wrong-scope", {**query, "scope": "discovery"}).outcome == (
         "capability_unavailable"
     )

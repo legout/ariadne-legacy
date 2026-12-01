@@ -272,7 +272,7 @@ def test_shared_and_full_preparation_histories_do_not_cross(tmp_path, monkeypatc
 def test_global_plan_keeps_authorized_pin_and_budgets_exact_reads(
     workspace, tmp_path, capsys, monkeypatch
 ):
-    config, token, second, _v1, v2, _residue = workspace
+    config, token, second, _v1, v2, next_version = workspace
     config = replace(config, retrieval_budget_enabled=True)
     store = config.operational_root / "retained-reports"
     snapshot = lw.PublishedFilesystemLocation(config.published_path).resolve()
@@ -315,7 +315,7 @@ def test_global_plan_keeps_authorized_pin_and_budgets_exact_reads(
             ]
         }
 
-    def managed_set(key, text, previous="none"):
+    def managed_set(key, text, previous="none", extra_section=False):
         manifest = cli(
             "prepare",
             "--scope",
@@ -339,6 +339,10 @@ def test_global_plan_keeps_authorized_pin_and_budgets_exact_reads(
                         "section_id": "large",
                         "text": "x" * 16001,
                     }
+                )
+            if extra_section:
+                report["sections"].append(
+                    {**report["sections"][0], "section_id": "detail", "text": "Exact detail."}
                 )
         reports_file.write_text(json.dumps(reports))
         return cli(
@@ -415,7 +419,9 @@ def test_global_plan_keeps_authorized_pin_and_budgets_exact_reads(
         assert read(report_set_id=broad, request_key="new-broad", read_key="r", new_request=True)[
             "isError"
         ]
-        b = managed_set("prepare-b", "A replacement summary.\n", a)
+        ok(client, token, "start", "historical-a", understanding=query)
+        ok(client, token, "start", "unverifiable-a", understanding=query)
+        b = managed_set("prepare-b", "A replacement summary.\n", a, extra_section=True)
         assert (
             ok(client, token, "start", "global-b", understanding=query)["plan"]["global_context"][
                 "report_set_id"
@@ -454,10 +460,102 @@ def test_global_plan_keeps_authorized_pin_and_budgets_exact_reads(
             client, token, "assess", "global-a", supporting=[member], report_citations=[ref]
         )
         assert assessment["outcome"] == "sufficient"
+
+        detail = {**ref, "report_set_id": b, "section_id": "detail"}
+        large = {**detail, "section_id": "large"}
+        missing = {**detail, "section_id": "missing"}
+        exact = read(request_key="global-b", read_key="detail", **detail)["structuredContent"]
+        assert exact["text"] == "Exact detail."
+        assert exact["member_evidence"][0]["evidence_id"] == member
+        denied = read(request_key="global-b", read_key="missing", **missing)
+        assert denied["isError"] and "artifact_unavailable" in _text(denied)
+        missing_replay = read(request_key="global-b", read_key="missing", **missing)
+        too_large = read(request_key="global-b", read_key="large", **large)["structuredContent"]
+        assert too_large["delivery"] == "omitted"
+        assert (
+            too_large["budget"]["consumed"]["knowledge_operations"]
+            == exact["budget"]["consumed"]["knowledge_operations"] + 2
+        )  # one fresh miss and one fresh omission, no retry debit
+        ok(client, token, "start", "other-b", understanding=query)
+        for key, evidence_id, citation in (
+            ("other-b", member, detail),
+            ("global-b", follow["evidence"][0]["evidence"]["id"], detail),
+            ("global-b", member, large),
+            ("global-b", member, missing),
+        ):
+            assert call(
+                client, token, "assess", key, supporting=[evidence_id], report_citations=[citation]
+            )["isError"], citation
+        keyed_assessment = call(
+            client, token, "assess", "global-b", supporting=[member], report_citations=[detail]
+        )
+        assert (missing_replay["isError"], keyed_assessment["isError"]) == (True, False)
+        assert "artifact_unavailable" in _text(missing_replay)
+        assert "Exact detail." not in json.dumps(missing_replay)
+        assert keyed_assessment["structuredContent"]["outcome"] == "sufficient"
+
+        ok(client, token, "start", "coverage-b", understanding=query)
+        # One initial step plus one member span, then 13 exact reads: leave
+        # only one of the service's 16 operations for the refinement itself.
+        for n in range(13):
+            assert not read(request_key="coverage-b", read_key=f"spend-{n}", **detail)["isError"]
+        sample = ok(client, token, "refine", "coverage-b", understanding={**query, "limit": 5})
+        hidden_absent(sample)
+        coverage = sample["plan"]["global_context"]
+        assert coverage["sections"][0]["section_id"] == "detail"
+        assert coverage["sections"][0]["text"] == "Exact detail."
+        assert sample["evidence"] == [] and sample["outcome"] is None
+        stopped = {
+            (item.get("report_id"), item.get("section_id"))
+            for item in coverage["omitted"]
+            if item["reason"] == "budget_exhausted"
+        }
+        assert (
+            coverage["sections"][0]["coverage"]["selected_pages"],
+            coverage["coverage"]["selected_pages"],
+            stopped,
+        ) == (
+            ["entity:network-topology"],
+            ["entity:network-topology"],
+            {("entity:operations-appendix", "summary"), ("entity:operations-appendix", "detail")},
+        )
         with monkeypatch.context() as patch:
             patch.setattr(planning.time, "time", lambda: reopened["budget"]["deadline"])
             exhausted = read(request_key="global-a", read_key="expired")["structuredContent"]
         assert exhausted["delivery"] == "budget_exhausted" and "text" not in exhausted
+
+        authoring = tmp_path / "authoring-repo" / "kb"
+        review = fixture.preview_publication(authoring, next_version, config.published_path, v2)
+        assert fixture.publish_revision(
+            authoring, next_version, config.published_path, v2, review.review_digest
+        ).activated
+        assert lw.PublishedFilesystemLocation(config.published_path).read_pointer() == next_version
+        replayed = ok(client, token, "start", "historical-a", understanding=query)
+        assert replayed["plan"]["global_context"]["report_set_id"] == a
+        refined = ok(client, token, "refine", "historical-a", understanding=query)
+        assert refined["plan"]["global_context"]["report_set_id"] == a
+
+        # Recovery left exact version and report bytes in place, but not proof of admission.
+        receipts = config.published_path / ".lumio-publication" / "receipts"
+        (receipts / f"{v2}.json").unlink()
+        assert read(request_key="unverifiable-a", read_key="historical")["isError"]
+        refused = {
+            action: call(client, token, action, "unverifiable-a", understanding=query)["isError"]
+            for action in ("start", "resume", "refine")
+        }
+        assert refused == {"start": True, "resume": True, "refine": True}
+        with monkeypatch.context() as patch:
+            patch.setattr(planning, "time", SimpleNamespace(time=lambda: float("inf")))
+            spent = read(request_key="unverifiable-a", read_key="spent")
+            assert not spent["isError"], spent
+            refusal = spent["structuredContent"]
+            assert refusal == {
+                "delivery": "budget_exhausted",
+                "reason": "deadline of 90 seconds reached",
+            }
+            retry = read(request_key="unverifiable-a", read_key="spent")
+            assert not retry["isError"] and retry["structuredContent"] == refusal
+            assert call(client, token, "refine", "unverifiable-a", understanding=query)["isError"]
 
 
 @pytest.mark.parametrize("workspace", [False, True], indirect=True)

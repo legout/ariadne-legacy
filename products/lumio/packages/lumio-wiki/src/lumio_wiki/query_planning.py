@@ -140,6 +140,10 @@ class _BudgetExhausted(Exception):
     pass
 
 
+class _DeadlineExceeded(_BudgetExhausted):
+    pass
+
+
 _LIMITS = {
     "knowledge_operations": MAX_KNOWLEDGE_OPERATIONS,
     "refinements": MAX_REFINEMENTS,
@@ -174,7 +178,8 @@ class QueryPlanner:
     A pinned ``location`` version must match the request's version on every reuse.
 
     Optional trusted host hooks: ``admit(version)`` verifies a requested version
-    after the step's reservation and before any load (once per request);
+    after the step's reservation and before any load (again on global follow-ups
+    and before replaying protected graph or report metadata);
     ``retrieve(snapshot, question, limit)`` returns ``(rows, backend, fallback)``
     for basic mode; ``bound(rows)`` returns ``(delivered, omitted)`` per call;
     ``check(input)`` refuses a step's input before that step does any work (a
@@ -402,6 +407,12 @@ class QueryPlanner:
             for step in state["progress"]
             for section in step.get("report_sections", [])
         }
+        for read in state.get("report_reads", {}).values():
+            if read["status"] == "delivered":
+                section = read["result"]
+                sections[tuple(section[name] for name in names)] = {
+                    ref["evidence_id"] for ref in section["member_evidence"]
+                }
         supplied = set(supporting)
         linked = set()
         for citation in citations:
@@ -483,6 +494,10 @@ class QueryPlanner:
             if prior is not None:
                 if prior["input"] != requested:
                     raise ValueError("read key conflict: different report read inputs")
+                if prior["status"] == "refused":
+                    raise ReportUnavailable("artifact_unavailable: exact report unavailable")
+                if prior["status"] == "budget_exhausted" and "budget" not in prior["result"]:
+                    return prior["result"]  # Refused before verifying the pin; no locators.
                 self._check_projection_binding(state)
                 if prior["status"] == "pending":
                     return {"delivery": "indeterminate", "reason": "use a new read key"}
@@ -495,6 +510,7 @@ class QueryPlanner:
         self, state: dict, reads: dict, key: str, requested: list, options: dict
     ) -> dict:
         result: dict[str, Any]
+        binding_verified = False
         reads[key] = {"input": requested, "status": "pending"}
         self._save(state)
         try:
@@ -502,6 +518,7 @@ class QueryPlanner:
             snapshot = self._pinned_graph_snapshot(state)
             self._reserve_report(state, options["report_id"])
             result = read_exact_report(snapshot, **options)
+            binding_verified = True
             self._check_deadline(state)
             result["delivery"] = "delivered" if "text" in result else "omitted"
         except _BudgetExhausted as exc:
@@ -510,8 +527,7 @@ class QueryPlanner:
             reads[key].update(status="refused", result={"delivery": "artifact_unavailable"})
             self._save(state)
             raise
-        budget = self._budget_facts(state)
-        if budget is not None:
+        if binding_verified and (budget := self._budget_facts(state)) is not None:
             result["budget"] = budget
         reads[key].update(
             status=result["delivery"],
@@ -700,6 +716,7 @@ class QueryPlanner:
         evidence: list[RetrievalResult] = []
         context: list[str] = []
         policy = state.get("budget_policy")
+        snapshot = None
         try:
             if policy is not None:
                 ledger = state["ledger"]
@@ -715,13 +732,15 @@ class QueryPlanner:
             # One reservation covers loading, seed lookup and the retrieval; each
             # graph call reserves its own.
             self._reserve(state)
-            if state.get("admission") == "pending":
-                if self._admit is None:
-                    raise ValueError(
-                        f"request key conflict: {state['key']!r} awaits verification of its "
-                        "requested Published Version; resume it"
-                    )
+            pending_admission = state.get("admission") == "pending"
+            if pending_admission and self._admit is None:
+                raise ValueError(
+                    f"request key conflict: {state['key']!r} awaits verification of its "
+                    "requested Published Version; resume it"
+                )
+            if self._admit is not None and (pending_admission or mode == "global"):
                 self._admit(state["published_version"])  # after reservation, before loading
+            if pending_admission:
                 state["admission"] = "verified"
                 self._save(state)
             snapshot = self._snapshot(state)
@@ -730,6 +749,9 @@ class QueryPlanner:
             plan["visible_set"] = state["visible_set"]
             outcome, reason = self._run(state, snapshot, request, plan, evidence, context)
         except _BudgetExhausted as exc:
+            if mode == "global" and snapshot is None:
+                # A spent follow-up may still return metadata from the old binding.
+                self._check_projection_binding(state)
             outcome, reason = "budget_exhausted", str(exc)
         seen = {
             item for step in state["progress"] for item in step["evidence_ids"] + step["context"]
@@ -971,6 +993,7 @@ class QueryPlanner:
                 self._save(state)
             artifact = load_report_set(snapshot, self._report_store, state["report_set_id"])
         except ReportUnavailable as exc:
+            self._check_deadline(state)
             if "report_set_id" not in state:
                 state["report_set_unavailable"] = str(exc)
             return "capability_unavailable", (
@@ -997,70 +1020,90 @@ class QueryPlanner:
         pages = {page.path: page for page in snapshot.pages if page.id}
         span_cache: dict[str, RetrievalResult] = {}
         budget_refusal = None
-        try:
-            for members, report, candidates in ranked:
-                report_id = report["report_id"]
-                overlap = occupied & members and report_id not in prior_reports
-                if len(sections) >= limit or overlap:
-                    omissions.append(
-                        {
-                            "report_id": report_id,
-                            "reason": "overlapping-community" if overlap else "limit",
-                        }
-                    )
+        for members, report, candidates in ranked:
+            report_id = report["report_id"]
+            overlap = occupied & members and report_id not in prior_reports
+            if budget_refusal is None and (len(sections) >= limit or overlap):
+                omissions.append(
+                    {
+                        "report_id": report_id,
+                        "reason": "overlapping-community" if overlap else "limit",
+                    }
+                )
+                continue
+            for section in candidates:
+                section_id = section["section_id"]
+                if (report_id, section_id) in prior_sections:
                     continue
-                for section in candidates:
-                    if (report_id, section["section_id"]) in prior_sections:
-                        continue
+                locator = {"report_id": report_id, "section_id": section_id}
+                if budget_refusal is None:
                     if len(sections) >= limit:
-                        omissions.append(
-                            {
-                                "report_id": report_id,
-                                "section_id": section["section_id"],
-                                "reason": "limit",
-                            }
-                        )
+                        omissions.append({**locator, "reason": "limit"})
                         continue
-                    self._reserve_report(state, report_id)
-                    rows = {}
-                    for ref in section["member_evidence"]:
-                        evidence_id = ref["evidence_id"]
-                        if evidence_id in prior_evidence:
+                    try:
+                        self._reserve_report(state, report_id)
+                        rows = {}
+                        for ref in section["member_evidence"]:
+                            evidence_id = ref["evidence_id"]
+                            if evidence_id in prior_evidence:
+                                continue
+                            if evidence_id not in span_cache:
+                                self._reserve(state)
+                                span_cache[evidence_id] = member_row(snapshot, evidence_id, pages)
+                            rows[evidence_id] = span_cache[evidence_id]
+                        proposed = delivered | rows
+                        report_chars = sum(len(s["text"]) for s in sections) + len(section["text"])
+                        member_chars = sum(len(row.evidence.text) for row in proposed.values())
+                        if (
+                            self._bound is not None and self._bound(list(proposed.values()))[1]
+                        ) or (
+                            self._report_text_limit is not None
+                            and report_chars + member_chars > self._report_text_limit
+                        ):
+                            omissions.append({**locator, "reason": "per-call-bound"})
                             continue
-                        if evidence_id not in span_cache:
-                            self._reserve(state)
-                            span_cache[evidence_id] = member_row(snapshot, evidence_id, pages)
-                        rows[evidence_id] = span_cache[evidence_id]
-                    proposed = delivered | rows
-                    report_chars = sum(len(s["text"]) for s in sections) + len(section["text"])
-                    member_chars = sum(len(row.evidence.text) for row in proposed.values())
-                    if (self._bound is not None and self._bound(list(proposed.values()))[1]) or (
-                        self._report_text_limit is not None
-                        and report_chars + member_chars > self._report_text_limit
-                    ):
-                        omissions.append(
-                            {
-                                "report_id": report_id,
-                                "section_id": section["section_id"],
-                                "reason": "per-call-bound",
-                            }
-                        )
+                        self._check_global_delivery(state, proposed)
+                    except _BudgetExhausted as exc:
+                        budget_refusal = exc
+                    else:
+                        occupied.update(members)
+                        delivered.update(rows)
+                        sections.append(section)
                         continue
-                    self._check_global_delivery(state, proposed)
-                    occupied.update(members)
-                    delivered.update(rows)
-                    sections.append(section)
-                    context.append(json.dumps([report_id, section["section_id"]]))
-        except _BudgetExhausted as exc:
-            budget_refusal = str(exc)
-            omissions.append({"reason": "budget_exhausted", "detail": budget_refusal})
-        self._record_global_delivery(state, delivered)
-        evidence.extend(delivered.values())
-        selected = {pages[row.evidence.page_path].id for row in evidence}
+                omissions.append(
+                    {**locator, "reason": "budget_exhausted", "detail": str(budget_refusal)}
+                )
+        selected = set()
+        for section in sections:
+            members = {
+                pages[ref["evidence_id"].rsplit("#L", 1)[0]].id
+                for ref in section["member_evidence"]
+            }
+            section["coverage"] = report_coverage(artifact, members)
+            selected.update(members)
         plan["capabilities"].append("lexical Community Report selection")
         coverage = report_coverage(artifact, selected)
-        for section in sections:
-            section["coverage"] = coverage
+        try:
+            if isinstance(budget_refusal, _DeadlineExceeded):
+                raise budget_refusal
+            self._check_deadline(state)
+        except _DeadlineExceeded as exc:
+            budget_refusal = exc
+            omissions.extend(
+                {
+                    "report_id": section["report_id"],
+                    "section_id": section["section_id"],
+                    "reason": "budget_exhausted",
+                    "detail": str(exc),
+                }
+                for section in sections
+            )
+            sections.clear()
+            delivered.clear()
+            coverage = report_coverage(artifact, set())
+        self._record_global_delivery(state, delivered)
+        evidence.extend(delivered.values())
+        context.extend(json.dumps([s["report_id"], s["section_id"]]) for s in sections)
         plan["global_context"] = {
             "report_set_id": state["report_set_id"],
             "scope": scope,
@@ -1070,7 +1113,7 @@ class QueryPlanner:
             "bounds": {"limit": limit, "per_call_characters": self._report_text_limit},
         }
         if budget_refusal and not sections:
-            return "budget_exhausted", budget_refusal
+            return "budget_exhausted", str(budget_refusal)
         if sections:
             return "evidence_returned", "exploratory thematic sample; not exhaustive or verified"
         return "unsupported", "no complete report section and member Evidence fit the request"
@@ -1211,7 +1254,7 @@ class QueryPlanner:
     def _check_deadline(self, state: dict[str, Any]) -> None:
         policy = state.get("budget_policy")
         if policy is not None and time.time() >= state["deadline"]:
-            raise _BudgetExhausted(f"deadline of {policy['deadline_seconds']} seconds reached")
+            raise _DeadlineExceeded(f"deadline of {policy['deadline_seconds']} seconds reached")
 
     # ------------------------------------------------------------------
     # Request identity and persistence.
@@ -1255,15 +1298,17 @@ class QueryPlanner:
             load_report_set(
                 self._pinned_graph_snapshot(state), self._report_store, state["report_set_id"]
             )
-        elif (
-            any(
+        elif state["snapshot_fingerprint"] is not None and (
+            state["input"]["mode"] == "global"
+            or any(
                 step["input"].get("projection") == GRAPH_CONTEXT_PROJECTION
                 for step in state["progress"]
             )
-            and state["snapshot_fingerprint"] is not None
         ):
             # Recheck the binding, but do not traverse, rank, read a span or debit a retry.
             self._pinned_graph_snapshot(state)
+        elif state["input"]["mode"] == "global" and self._admit is not None:
+            self._admit(state["published_version"])
 
     def _snapshot(self, state: dict[str, Any]) -> KnowledgeBaseSnapshot:
         snapshot = PublishedFilesystemLocation(

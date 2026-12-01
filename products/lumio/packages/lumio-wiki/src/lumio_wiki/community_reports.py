@@ -7,7 +7,7 @@ import json
 import math
 import re
 import time
-from collections.abc import Iterator, Mapping
+from collections.abc import Callable, Iterator, Mapping
 from pathlib import Path
 from typing import Any
 
@@ -57,7 +57,9 @@ def _id(value: Any) -> bool:
     return isinstance(value, str) and re.fullmatch(r"[0-9a-f]{64}", value) is not None
 
 
-def _binding(snapshot: KnowledgeBaseSnapshot) -> dict[str, Any]:
+def _binding(
+    snapshot: KnowledgeBaseSnapshot, check: Callable[[], None] | None = None
+) -> dict[str, Any]:
     if not snapshot.published_version or not snapshot.validation_report.is_valid:
         raise ReportUnavailable(
             "artifact_unavailable: Community Reports need a valid Published Version"
@@ -69,18 +71,24 @@ def _binding(snapshot: KnowledgeBaseSnapshot) -> dict[str, Any]:
         )
     if not snapshot.audience_identity:
         raise ReportUnavailable("artifact_unavailable: no trusted Community Reports audience")
-    return {
+    pages = snapshot.pages
+    digests = {}
+    for page in pages:
+        if check is not None:
+            check()
+        digests[page.path] = _sha(snapshot.knowledge_base.canonical_pages[page.path])
+    if check is not None:
+        check()
+    binding = {
         "namespace": snapshot.namespace,
         "audience_identity": snapshot.audience_identity,
         "published_version": snapshot.published_version,
-        "visible_set": visible_set_identity(snapshot.pages),
-        "input_digest": _digest(
-            {
-                page.path: _sha(snapshot.knowledge_base.canonical_pages[page.path])
-                for page in snapshot.pages
-            }
-        ),
+        "visible_set": visible_set_identity(pages),
+        "input_digest": _digest(digests),
     }
+    if check is not None:
+        check()
+    return binding
 
 
 def _store_path(snapshot: KnowledgeBaseSnapshot, store: str | Path) -> Path:
@@ -99,9 +107,12 @@ def _state(root: Path) -> dict[str, Any]:
         return {"preparations": {}, "history": {}, "active": {}, "sets": {}}
 
 
-def _write(path: Path, value: Any) -> None:
+def _write(path: Path, value: Any, *, check: Callable[[], None] | None = None) -> None:
+    data = _json(value)
     path.parent.mkdir(parents=True, exist_ok=True)
-    atomic_write_bytes(path, _json(value))
+    if check is not None:
+        check()
+    atomic_write_bytes(path, data)
 
 
 def _selection(binding: Mapping[str, Any], scope: str) -> str:
@@ -130,25 +141,37 @@ class _PreparationAttempt:
         state: dict,
         stage: str,
         key: str,
-        descriptor: object,
         policy: dict | None,
+        deadline: float | None,
     ) -> None:
         self.root, self.state = root, state
         attempt_id = _digest([stage, key])
         self.facts = state.get("attempts", {}).get(attempt_id)
-        identity = _digest(descriptor)
         if self.facts is not None:
-            if self.facts["descriptor"] != identity or self.facts["policy"] != policy:
+            if self.facts["policy"] != policy:
                 raise ValueError("community preparation budget retry conflict")
         elif policy is not None:
             self.facts = {
                 "policy": policy,
-                "descriptor": identity,
-                "deadline": time.time() + policy["deadline_seconds"],
+                "descriptor": None,
+                "deadline": deadline,
                 "consumed": {},
             }
             state.setdefault("attempts", {})[attempt_id] = self.facts
             self._save()
+        self.check()
+
+    def bind(self, descriptor: object) -> None:
+        if self.facts is None:
+            return
+        self.check()
+        identity = _digest(descriptor)
+        old = self.facts["descriptor"]
+        if old is None:
+            self.facts["descriptor"] = identity
+            self._save()
+        elif old != identity:
+            raise ValueError("community preparation budget retry conflict")
         self.check()
 
     def _save(self) -> None:
@@ -190,6 +213,7 @@ def prepare_communities(
 ) -> dict[str, Any]:
     """Prepare the exact authorized input manifest, without generating reports."""
     policy = _policy(preparation_budget)
+    deadline = time.time() + policy["deadline_seconds"] if policy is not None else None
     _require_graph_scope(scope)
     _nonempty(request_key, "request_key")
     if type(seed) is not int:
@@ -205,25 +229,31 @@ def prepare_communities(
         generator = json.loads(_json(generator))
     except (TypeError, ValueError) as exc:
         raise ValueError("generator metadata must be valid JSON") from exc
-    binding = _binding(snapshot)
     root = _store_path(snapshot, store)
-    descriptor = {
-        **binding,
-        "scope": scope,
-        "request_key": request_key,
-        "algorithm": community_algorithm(seed, resolution),
-        "generator": generator,
-    }
     with mutation_lock(root):
         state = _state(root)
         old = state["preparations"].get(request_key)
+        attempt = (
+            _PreparationAttempt(root, state, "prepare", request_key, policy, deadline)
+            if old is None
+            else None
+        )
+        binding = _binding(snapshot, attempt.check if attempt is not None else None)
+        descriptor = {
+            **binding,
+            "scope": scope,
+            "request_key": request_key,
+            "algorithm": community_algorithm(seed, resolution),
+            "generator": generator,
+        }
         if old is not None:
             if old.get("budget", {}).get("policy") != policy or not all(
                 old[k] == v for k, v in descriptor.items()
             ):
                 raise ValueError("community preparation request key conflict")
             return old
-        attempt = _PreparationAttempt(root, state, "prepare", request_key, descriptor, policy)
+        assert attempt is not None
+        attempt.bind(descriptor)
         groups, isolates = partition(
             snapshot,
             scope,
@@ -266,7 +296,7 @@ def prepare_communities(
         attempt.check()
         state["preparations"][request_key] = manifest
         state["history"][history] = request_key
-        _write(root / "selection.json", state)
+        _write(root / "selection.json", state, check=attempt.check)
         return manifest
 
 
@@ -357,22 +387,25 @@ def activate_community_reports(
 ) -> dict[str, Any]:
     """Verify the complete submission before changing any active selection."""
     policy = _policy(preparation_budget)
-    binding = _binding(snapshot)
+    deadline = time.time() + policy["deadline_seconds"] if policy is not None else None
     root = _store_path(snapshot, store)
     _nonempty(request_key, "request_key")
     with mutation_lock(root):
         state = _state(root)
         manifest = state["preparations"].get(request_key)
-        if (
-            manifest is None
-            or manifest["manifest_id"] != manifest_id
-            or not all(manifest[k] == v for k, v in binding.items())
-        ):
+        if manifest is None or manifest["manifest_id"] != manifest_id:
+            raise ValueError("preparation does not match the authorized Published Snapshot")
+        previous = state["sets"].get(manifest_id)
+        attempt = None
+        if previous is None:
+            attempt = _PreparationAttempt(root, state, "activate", request_key, policy, deadline)
+            attempt.bind([manifest_id, expected_active])
+        binding = _binding(snapshot, attempt.check if attempt is not None else None)
+        if not all(manifest[k] == v for k, v in binding.items()):
             raise ValueError("preparation does not match the authorized Published Snapshot")
         if _digest({k: v for k, v in manifest.items() if k != "manifest_id"}) != manifest_id:
             raise ValueError("preparation manifest digest mismatch")
         selection = _selection(binding, manifest["scope"])
-        previous = state["sets"].get(manifest_id)
         if previous is not None:
             if (
                 _digest(reports) != previous["submission"]
@@ -382,14 +415,14 @@ def activate_community_reports(
             if previous.get("deleted"):
                 raise ReportUnavailable("artifact_unavailable: report set was deleted")
             return previous["receipt"]
-        attempt = _PreparationAttempt(
-            root, state, "activate", request_key, [manifest_id, expected_active], policy
-        )
+        assert attempt is not None
+        attempt.check()
         submission = _json(reports)
         attempt.reserve("report_bytes", len(submission))
         if state["active"].get(selection) != expected_active:
             raise ValueError("active Community Report set changed")
         _validate_reports(reports, manifest, snapshot)
+        attempt.check()
         candidate = {"manifest": manifest, "reports": reports["reports"]}
         report_set_id = _set_digest(candidate)
         receipt = {
@@ -412,10 +445,10 @@ def activate_community_reports(
         state["active"][selection] = report_set_id
         attempt.check()
         path = root / "sets" / f"{report_set_id}.json"
-        _write(path, candidate)
+        _write(path, candidate, check=attempt.check)
         try:
             attempt.check()
-            _write(root / "selection.json", state)
+            _write(root / "selection.json", state, check=attempt.check)
         except BaseException:
             path.unlink(missing_ok=True)
             raise
