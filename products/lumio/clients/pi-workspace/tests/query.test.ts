@@ -141,6 +141,10 @@ test("assessment sends supporting Evidence IDs with the same key", async () => {
   await exercise([result({ evidence: [], outcome: "sufficient", reason: "host assessment named supporting Evidence" })], async ({ command, ctx, calls }) => {
     await command(`${question} --key request-1 --assess evidence:restart,evidence:second`, ctx);
     assert.deepEqual(args(calls)[0], { action: "assess", key: "request-1", supporting: ["evidence:restart", "evidence:second"] });
+    await command(`--key request-1 --read-passage evidence:restart --read-key read-1`, ctx);
+    assert.deepEqual(args(calls)[1], {
+      action: "read_passage", key: "request-1", evidence_id: "evidence:restart", read_key: "read-1",
+    });
   });
 });
 
@@ -177,6 +181,10 @@ test("local and path starts and resume carry complete seeds; bad counts send not
     assert.deepEqual(sent[0].understanding, { question, mode: "local", seeds: ["Network"] });
     assert.deepEqual(sent[1].understanding, sent[0].understanding);
     assert.deepEqual(sent[2].understanding, { question, mode: "path", seeds: ["A", "B"] });
+    await command(`${question} --mode path --from A --to B --key k4 --graph-context`, ctx);
+    assert.deepEqual(args(calls)[3].understanding, {
+      question, mode: "path", seeds: ["A", "B"], projection: "graph_context",
+    });
     const before = calls.length;
     await command(`${question} --mode local --key k3`, ctx);
     await command(`${question} --mode path --seed A --key k3`, ctx);

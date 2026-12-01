@@ -125,6 +125,13 @@ def test_explicit_plans_return_scoped_compiled_page_evidence(
     assert _titles(result) == titles
     assert all(row.evidence.source_type == "compiled_markdown" for row in result.evidence)
     assert all(row.citation.page_title == row.evidence.page_title for row in result.evidence)
+    if mode == "local":
+        projected = _planner(publication, tmp_path).start(
+            "projected", _input(mode, **extra, projection="graph_context")
+        )
+        assert projected.plan["typed_graph_context"]
+        assert projected.plan["graph_context"] == result.plan["graph_context"]
+        assert all(row.evidence.source_type == "compiled_markdown" for row in projected.evidence)
 
 
 def test_structured_input_rejects_tool_script_and_request_budget_override(publication, tmp_path):
