@@ -886,14 +886,19 @@ def create_app(config: WorkspaceConfig, *, token_verifier: TokenVerifier | None 
         understanding: dict[str, Any] | None = None,
         published_version: str | None = None,
         supporting: list[str] | None = None,
+        evidence_id: str | None = None,
+        read_key: str | None = None,
     ) -> dict[str, Any]:
-        """Run, resume, refine or assess one bounded Query Plan over the visible view.
+        """Run, resume, refine, assess or read_passage on one bounded Query Plan.
 
-        ``action`` is start, resume, refine or assess; ``key`` names this actor's
-        request. ``understanding`` is the structured query (question, mode, and
-        seeds/scope/direction/depth/limit for graph modes). Start may pin an admitted
+        ``action`` is start, resume, refine, assess or read_passage; ``key`` names this
+        actor's request. ``understanding`` is the structured query (question, mode, and
+        seeds/scope/direction/depth/limit for graph modes; ``projection="graph_context"``
+        adds typed Graph Context on local/path). Start may pin an admitted
         ``published_version``; resume keeps the original version and visibility.
-        Assess names the delivered Evidence IDs in ``supporting``. Standalone only.
+        Assess names the delivered Evidence IDs in ``supporting``. read_passage rereads
+        one Claim-anchor ``evidence_id`` this request delivered, under ``read_key``.
+        Standalone only.
         """
         if _analytics_configured(config):
             raise WorkspaceError(
@@ -905,6 +910,16 @@ def create_app(config: WorkspaceConfig, *, token_verifier: TokenVerifier | None 
             raise WorkspaceError("workspace access is not available")
         if action != "start" and published_version is not None:
             raise WorkspaceError("published_version is accepted only when a request starts")
+        if action == "read_passage":
+            if (
+                evidence_id is None
+                or read_key is None
+                or understanding is not None
+                or supporting is not None
+            ):
+                raise WorkspaceError("read_passage needs only key, evidence_id and read_key")
+        elif evidence_id is not None or read_key is not None:
+            raise WorkspaceError("evidence_id and read_key are accepted only for read_passage")
         explicit = published_version is not None
         # The admission check runs inside Core after the step's reservation (AC19).
         location = read_location(published_version, verify=False)
@@ -932,10 +947,18 @@ def create_app(config: WorkspaceConfig, *, token_verifier: TokenVerifier | None 
         try:
             if action == "assess":
                 result = plans.assess(key, supporting=supporting)  # type: ignore[arg-type]
+            elif action == "read_passage":
+                result = plans.read_passage(
+                    key,
+                    evidence_id=evidence_id,  # type: ignore[arg-type]
+                    read_key=read_key,  # type: ignore[arg-type]
+                )
             elif action in ("start", "resume", "refine"):
                 result = getattr(plans, action)(key, understanding)
             else:
-                raise ValueError("action must be one of start, resume, refine, assess")
+                raise ValueError(
+                    "action must be one of start, resume, refine, assess, read_passage"
+                )
         except (KnowledgeBaseError, OSError) as exc:
             # Storage detail can name a restricted file; it stays in the server log.
             _LOG.warning("plan_knowledge publication unavailable: %s", exc)

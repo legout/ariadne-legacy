@@ -38,6 +38,7 @@ def _publish(root: Path, version: str, pages: dict[str, str]) -> None:
     target = published_version_path(root, version)
     target.mkdir(parents=True)
     for name, body in pages.items():
+        (target / name).parent.mkdir(parents=True, exist_ok=True)
         (target / name).write_text(body, encoding="utf-8")
     content = canonical_content(_FilesystemKbSource(target))
     manifest = build_published_manifest(version, lw.fingerprint_sources(target).digest, content)
@@ -55,6 +56,74 @@ def _page(title: str, entity: str, body: str, *, alias: str = "") -> str:
     )
 
 
+# Graph Context fixture (spec 0012 §6): an accepted operated-by Claim A -> B and a typed
+# literal on A, each anchored to one body line, beside an independent body link A -> B.
+# Hand-counted: the closing fence is file line 26 (body line 1), so body line 5 is
+# file line 30 and body line 6 is file line 31.
+_CLAIM_CONTROL = (
+    "version: 2\nmode: categorized\ncategories:\n  - name: concepts\n"
+    "ontology:\n  entity_types:\n    concept: {}\n  predicates:\n"
+    "    operated-by:\n      subject_types: [concept]\n      object_types: [concept]\n"
+    "    capacity:\n      subject_types: [concept]\n      literal_kind: string\n"
+)
+
+
+def _claim_alpha(operator: str = "Team B") -> str:
+    return (
+        '---\nid: "entity:a"\ntitle: "A"\nentity_types: [concept]\ntags: [test]\n'
+        'summary: "A summary"\nlifecycle: approved\nvisibility: public\n'
+        "sources:\n  - id: fixture\n    title: Fixture\nclaims:\n"
+        "  - id: claim:a-operated-by-b\n    predicate: operated-by\n"
+        '    object: "entity:b"\n    status: accepted\n    evidence:\n      - lines: [5, 5]\n'
+        "  - id: claim:a-capacity\n    predicate: capacity\n"
+        '    value: "large"\n    value_type: string\n    status: accepted\n'
+        "    evidence:\n      - lines: [6, 6]\n"
+        f"---\n# A\n\nbeacon A. See [B](beta.md).\n{operator} operates A.\nCapacity is large.\n"
+    )
+
+
+assert _claim_alpha().splitlines()[25] == "---"
+assert _claim_alpha().splitlines()[29] == "Team B operates A."
+assert _claim_alpha().splitlines()[30] == "Capacity is large."
+OPERATOR_ID = "concepts/alpha.md#L30-30"
+CAPACITY_ID = "concepts/alpha.md#L31-31"
+OPERATOR_TEXT = "Team B operates A."  # 18 characters
+
+
+def _publish_claims(
+    root: Path, version: str = "v1", operator: str = "Team B", *, empty_anchor: bool = False
+) -> Path:
+    beta = (
+        '---\nid: "entity:b"\ntitle: "B"\nentity_types: [concept]\ntags: [test]\n'
+        'summary: "B summary"\nlifecycle: approved\nvisibility: public\n'
+        "sources:\n  - id: fixture\n    title: Fixture\n---\n# B\n\nbeacon B.\n"
+    )
+    alpha = _claim_alpha(operator)
+    if empty_anchor:
+        # Body line 3 is blank. The added frontmatter line moves the passage to file line 31.
+        alpha = alpha.replace(
+            "      - lines: [5, 5]\n", "      - lines: [3, 3]\n      - lines: [5, 5]\n"
+        )
+    pages = {
+        "lumio.yaml": _CLAIM_CONTROL,
+        "concepts/alpha.md": alpha,
+        "concepts/beta.md": beta,
+    }
+    _publish(root, version, pages)
+    return root
+
+
+# One path search, anchor first at limit one (spec 0012 §6).
+_TYPED_PATH = {
+    "question": "beacon",
+    "mode": "path",
+    "seeds": ["A", "B"],
+    "scope": "discovery",
+    "limit": 1,
+    "projection": "graph_context",
+}
+
+
 @pytest.fixture
 def publication(tmp_path: Path) -> Path:
     root = tmp_path / "published"
@@ -70,6 +139,28 @@ def publication(tmp_path: Path) -> Path:
             "delta.md": _page("Delta", "delta", "beacon Delta."),
         },
     )
+    return root
+
+
+@pytest.fixture
+def valid_publication(publication: Path, tmp_path: Path) -> Path:
+    source = published_version_path(publication, "v1")
+    pages = {
+        "lumio.yaml": (
+            "version: 2\nmode: categorized\ncategories:\n  - name: concepts\n"
+            "ontology:\n  entity_types:\n    concept: {}\n"
+        ),
+        **{
+            f"concepts/{path.name}": path.read_text(encoding="utf-8")
+            .replace('aliases: ["shared"]\n', "aliases: []\n", 1)
+            .replace("tags: []\n", "entity_types: [concept]\ntags: [test]\n", 1)
+            for path in source.glob("*.md")
+        },
+    }
+    root = tmp_path / "valid-published"
+    _publish(root, "v1", pages)
+    report = PublishedFilesystemLocation(root, version="v1").resolve().validation_report
+    assert report.is_valid, str(report)
     return root
 
 
@@ -112,8 +203,10 @@ def _titles(result):
     ],
 )
 def test_explicit_plans_return_scoped_compiled_page_evidence(
-    publication, tmp_path, mode, extra, titles, ids
+    publication, tmp_path, request, mode, extra, titles, ids
 ):
+    if mode == "local":
+        publication = request.getfixturevalue("valid_publication")
     result = _planner(publication, tmp_path).start("plan", _input(mode, **extra))
     assert result.plan["published_version"] == "v1"
     assert result.plan["visible_set"]
@@ -312,6 +405,43 @@ def test_cli_resumes_pinned_local_publication_not_current(publication, tmp_path,
         "Delta",
     }
 
+    # Graph Context: anchor first at limit one; an exact reread stays on pinned v1.
+    claims = _publish_claims(tmp_path / "claims")
+    typed_args = ["query-plan", str(claims), "--state-dir", str(state), "--key", "typed"]
+    assert main([*typed_args, "--input", json.dumps(_TYPED_PATH)]) == 0
+    typed = json.loads(capsys.readouterr().out)
+    assert typed["plan"]["path"] == ["A", "B"]
+    assert typed["plan"]["typed_graph_context"]
+    assert [row["evidence"]["id"] for row in typed["evidence"]] == [OPERATOR_ID]
+    assert typed["evidence"][0]["evidence"]["text"] == OPERATOR_TEXT
+    _publish(claims, "v2", {"other.md": _page("Other", "other", "beacon other")})
+    read = [*typed_args, "--read-passage", OPERATOR_ID, "--read-key", "r1"]
+    assert main(read) == 0
+    passage = json.loads(capsys.readouterr().out)
+    assert (passage["key"], passage["read_key"]) == ("typed", "r1")
+    assert (passage["status"], passage["published_version"]) == ("delivered", "v1")
+    assert passage["visible_set"] == typed["plan"]["visible_set"]
+    (row,) = passage["evidence"]
+    assert row["evidence"]["text"] == OPERATOR_TEXT
+    assert row["citation"]["relative_path"] == "concepts/alpha.md"
+    assert (row["citation"]["line_start"], row["citation"]["line_end"]) == (30, 30)
+    assert "budget" not in passage
+    assert main(read) == 0
+    retry = json.loads(capsys.readouterr().out)
+    assert (retry["status"], retry["reason"], retry["evidence"]) == ("replayed", "delivered", [])
+    retry_metadata = json.dumps(retry)
+    assert OPERATOR_ID in retry_metadata and OPERATOR_TEXT not in retry_metadata
+    assert main([*typed_args, "--input", json.dumps(_TYPED_PATH), "--resume"]) == 0
+    replay = json.loads(capsys.readouterr().out)
+    assert OPERATOR_TEXT not in json.dumps(replay)
+    assert main([*typed_args, "--input", json.dumps({**_TYPED_PATH, "limit": 2}), "--refine"]) == 0
+    refined = json.loads(capsys.readouterr().out)
+    # Anchors first, then ordinary rows, under one limit; delivered units are not resent.
+    refined_ids = [row["evidence"]["id"] for row in refined["evidence"]]
+    assert refined_ids[0] == CAPACITY_ID and len(refined_ids) == 2
+    assert OPERATOR_ID not in refined_ids
+    assert main([*typed_args, "--input", json.dumps(_TYPED_PATH), "--resume", "--refine"]) == 2
+
 
 def test_existing_retrieve_and_stdio_tool_surface_unchanged(publication):
     pytest.importorskip("mcp")
@@ -373,6 +503,20 @@ def test_resume_against_other_root_or_content_conflicts(tmp_path, monkeypatch):
     _publish(first, "v1", {"runbook.md": _page("Runbook", "runbook", "beacon swapped")})
     with pytest.raises(ValueError, match="(?i)conflict"):
         _planner(first, tmp_path).resume("swap", request)
+    # Same label, replaced content: a fresh exact reread refuses rather than serve new bytes.
+    claims = _publish_claims(tmp_path / "claims")
+    planner = _planner(claims, tmp_path)
+    planner.start("label", _TYPED_PATH)
+    original = planner.read_passage("label", evidence_id=OPERATOR_ID, read_key="r0")
+    assert original.status == "delivered"
+    shutil.rmtree(claims)
+    _publish_claims(claims, operator="Team C")
+    with pytest.raises(ValueError, match="(?i)conflict"):
+        planner.read_passage("label", evidence_id=OPERATOR_ID, read_key="r1")
+    with pytest.raises(ValueError, match="(?i)conflict"):
+        planner.resume("label", _TYPED_PATH)
+    with pytest.raises(ValueError, match="(?i)conflict"):
+        planner.read_passage("label", evidence_id=OPERATOR_ID, read_key="r0")
 
 
 def test_same_key_requests_are_serialized_across_writers(publication, tmp_path, monkeypatch):
@@ -442,7 +586,7 @@ def test_enabled_budget_policy_is_pinned_to_the_request(publication, tmp_path):
     assert "budget" in result.plan
 
 
-def test_enabled_evidence_accounting_is_cumulative_per_distinct_unit(tmp_path):
+def test_enabled_evidence_accounting_is_cumulative_per_distinct_unit(tmp_path, monkeypatch):
     big = tmp_path / "big"
     _publish(big, "v1", {"big.md": _page("Big", "big", "beacon " + "x" * 25_000)})
     planner = _planner(big, tmp_path, enabled=True)
@@ -462,6 +606,91 @@ def test_enabled_evidence_accounting_is_cumulative_per_distinct_unit(tmp_path):
     result = planner.refine("fits", {**request, "limit": 32})
     assert result.outcome != "budget_exhausted"
     assert len(planner.read("fits")["ledger"]["evidence_ids"]) == 32
+
+    # §5.3: load/rank + path search + one new anchor = 3 operations, 1 unit, 18 chars.
+    claims = _publish_claims(tmp_path / "claims")
+    planner = _planner(claims, tmp_path, enabled=True)
+
+    def ledger(key):
+        facts = planner.read(key)["ledger"]
+        counts = facts["knowledge_operations"], len(facts["evidence_ids"])
+        return (*counts, facts["evidence_characters"])
+
+    typed = planner.start("typed", _TYPED_PATH)
+    assert [row.evidence.id for row in typed.evidence] == [OPERATOR_ID]
+    assert ledger("typed") == (3, 1, 18)
+    # A fresh reread: +1 operation, no distinct unit, its text charged again.
+    read = planner.read_passage("typed", evidence_id=OPERATOR_ID, read_key="r1")
+    assert read.status == "delivered"
+    assert [row.evidence.text for row in read.evidence] == [OPERATOR_TEXT]
+    assert read.budget["consumed"]["knowledge_operations"] == 4
+    assert ledger("typed") == (4, 1, 36)
+    retry = planner.read_passage("typed", evidence_id=OPERATOR_ID, read_key="r1")
+    assert (retry.status, retry.evidence) == ("replayed", [])
+    assert ledger("typed") == (4, 1, 36)
+    with pytest.raises(ValueError, match="(?i)conflict"):
+        planner.read_passage("typed", evidence_id=CAPACITY_ID, read_key="r1")
+    # The capacity anchor fell beyond the limit: a locator, never readable or assessable.
+    with pytest.raises(ValueError, match="(?i)unavailable") as omitted:
+        planner.read_passage("typed", evidence_id=CAPACITY_ID, read_key="r2")
+    with pytest.raises(ValueError, match="(?i)unavailable") as unknown:
+        planner.read_passage("typed", evidence_id="concepts/alpha.md#L1-1", read_key="r3")
+    assert str(omitted.value) == str(unknown.value)
+    with pytest.raises(ValueError):
+        planner.assess("typed", supporting=[CAPACITY_ID])
+    assert ledger("typed") == (4, 1, 36)
+    # Off: no ledger at all, the reread still delivers.
+    off = _planner(claims, tmp_path)
+    off.start("off", _TYPED_PATH)
+    unmetered = off.read_passage("off", evidence_id=OPERATOR_ID, read_key="r1")
+    assert (unmetered.status, unmetered.budget) == ("delivered", None)
+    assert "ledger" not in off.read("off")
+    # Per-call omission: the indivisible anchor is omitted, disclosed, never delivered.
+    hook = importlib.import_module("lumio_wiki.query_planning").QueryPlanner
+
+    def omit_all(rows):
+        return [], [{"reason": "per-call cap", "evidence_id": r.evidence.id} for r in rows]
+
+    capped = hook(PublishedFilesystemLocation(claims), tmp_path / "requests", bound=omit_all)
+    result = capped.start("capped", _TYPED_PATH)
+    assert result.evidence == []
+    graph = result.plan["typed_graph_context"]
+    assert {"reason": "per_call_text_limit", "evidence_id": OPERATOR_ID} in graph["omitted"]
+    with pytest.raises(ValueError, match="(?i)unavailable"):
+        capped.read_passage("capped", evidence_id=OPERATOR_ID, read_key="r1")
+    late = capped.read_passage("off", evidence_id=OPERATOR_ID, read_key="r2")
+    assert (late.status, late.evidence) == ("omitted", [])
+
+    # An attempted empty span still consumes work, not an Evidence slot or character.
+    empty = _publish_claims(tmp_path / "empty-anchor", operator="  Team B", empty_anchor=True)
+    planner = _planner(empty, tmp_path, enabled=True)
+    result = planner.start("empty-anchor", _TYPED_PATH)
+    assert [row.evidence.id for row in result.evidence] == ["concepts/alpha.md#L31-31"]
+    assert {"reason": "anchor_unavailable", "claim_id": "claim:a-operated-by-b"} in (
+        result.plan["typed_graph_context"]["omitted"]
+    )
+    assert result.evidence[0].evidence.text == "  Team B operates A."
+    assert ledger("empty-anchor") == (4, 1, 20)  # includes the authored indentation
+
+    # A failed load occurs after reservation. Retry reports indeterminate instead of resending.
+    planner = _planner(claims, tmp_path, enabled=True)
+    planner.start("interrupted-anchor", _TYPED_PATH)
+
+    def interrupted(_location):
+        raise OSError("fixture interruption after admission")
+
+    with monkeypatch.context() as broken:
+        broken.setattr(PublishedFilesystemLocation, "resolve", interrupted)
+        with pytest.raises(OSError, match="fixture interruption"):
+            planner.read_passage("interrupted-anchor", evidence_id=OPERATOR_ID, read_key="lost")
+    indeterminate = planner.read_passage(
+        "interrupted-anchor", evidence_id=OPERATOR_ID, read_key="lost"
+    )
+    assert (indeterminate.status, indeterminate.evidence) == ("indeterminate", [])
+    assert ledger("interrupted-anchor") == (4, 1, 18)
+    fresh = planner.read_passage("interrupted-anchor", evidence_id=OPERATOR_ID, read_key="new")
+    assert [row.evidence.text for row in fresh.evidence] == [OPERATOR_TEXT]
+    assert ledger("interrupted-anchor") == (5, 1, 36)
 
 
 def test_resume_replays_completed_outcome_and_local_context_counts_as_progress(tmp_path):
@@ -486,6 +715,20 @@ def test_resume_replays_completed_outcome_and_local_context_counts_as_progress(t
     planner.start("context", local)
     deeper = planner.refine("context", {**local, "depth": 1})
     assert deeper.reason != "no-progress"
+
+    claims = _publish_claims(tmp_path / "claims")
+    planner = _planner(claims, tmp_path)
+    canonical = {**_TYPED_PATH, "scope": "canonical", "limit": 20}
+    discovery = {**canonical, "scope": "discovery"}
+    first = planner.start("structure", canonical)
+    assert {row.evidence.id for row in first.evidence} >= {OPERATOR_ID, CAPACITY_ID}
+    navigation = planner.refine("structure", discovery)
+    assert not navigation.evidence and navigation.outcome is None
+    assert {edge["origin"] for edge in navigation.plan["typed_graph_context"]["edges"]} == {
+        "claim",
+        "extracted-reference",
+    }
+    assert planner.refine("structure", discovery).reason == "no-progress"
 
 
 def test_stable_entity_id_seed_resolves_and_legacy_title_does_not(tmp_path):
@@ -625,6 +868,25 @@ def test_enabled_budget_reserves_each_graph_call_and_checks_deadline_before_retr
     assert "deadline" in slow.reason
     assert not retrieve_calls
 
+    # The per-call boundary can finish after the deadline, even after the anchor was read.
+    monkeypatch.setattr(qp, "_visible_set", original_visible)
+    claims = _publish_claims(tmp_path / "claims")
+
+    def slow_bound(rows):
+        clock[0] += qp.DEADLINE_SECONDS + 1
+        return rows, []
+
+    typed = qp.QueryPlanner(
+        PublishedFilesystemLocation(claims),
+        tmp_path / "requests",
+        config={"query_plan": {"work_budget_enabled": True}},
+        bound=slow_bound,
+    ).start("late-typed", _TYPED_PATH)
+    assert typed.outcome == "budget_exhausted" and "deadline" in typed.reason
+    assert not typed.evidence
+    consumed = typed.plan["budget"]["consumed"]
+    assert (consumed["knowledge_operations"], consumed["evidence_characters"]) == (3, 0)
+
 
 def test_enabled_replay_does_not_redeliver_evidence_text(tmp_path, capsys):
     big = tmp_path / "big"
@@ -641,6 +903,35 @@ def test_enabled_replay_does_not_redeliver_evidence_text(tmp_path, capsys):
     ]
     assert all(not row["evidence"]["text"] and not row["snippet"] for row in replayed["evidence"])
     assert _planner(big, tmp_path).read("big")["ledger"]["evidence_characters"] == supplied
+
+    # Graph replay keeps locators, never literal payloads or passage text.
+    claims = _publish_claims(tmp_path / "claims")
+    planner = _planner(claims, tmp_path)
+    local = {
+        "question": "beacon",
+        "mode": "local",
+        "seeds": ["A"],
+        "depth": 0,
+        "limit": 40,
+        "projection": "graph_context",
+    }
+    live = planner.start("literal", local)
+    assert live.evidence[0].evidence.id == CAPACITY_ID  # the only anchor at depth 0
+    assert "large" in json.dumps(live.plan["typed_graph_context"])
+    replay = planner.resume("literal", local)
+    stored = json.dumps(replay.plan["typed_graph_context"])
+    assert "large" not in stored and "claim:a-capacity" in stored
+    assert "literal_value_not_replayed" in stored
+    # Terminal outcomes: unsupported refuses a new read, a sufficient assessment allows it.
+    stalled = planner.refine("literal", local)
+    assert (stalled.outcome, stalled.reason) == ("unsupported", "no-progress")
+    with pytest.raises(ValueError):
+        planner.read_passage("literal", evidence_id=CAPACITY_ID, read_key="r1")
+    planner.start("assessed", local)
+    planner.assess("assessed", supporting=[CAPACITY_ID])
+    after = planner.read_passage("assessed", evidence_id=CAPACITY_ID, read_key="r1")
+    assert [row.evidence.text for row in after.evidence] == ["Capacity is large."]
+    assert planner.resume("assessed", local).outcome == "sufficient"
 
 
 def test_resume_retries_unfinished_refinement_with_its_own_input(

@@ -57,6 +57,7 @@ from lumio_wiki.records import (
 from lumio_wiki.source_inspection import validate_published_version
 
 if TYPE_CHECKING:  # pragma: no cover - typing only, never imported at runtime
+    from lumio_wiki.graph_context import GraphContextResult
     from lumio_wiki.s3_location import S3Manifest
 
 # Stable identifier for the filesystem Location implementation. Future
@@ -363,6 +364,33 @@ class KnowledgeBaseSnapshot(msgspec.Struct, frozen=True):
             candidate_titles=candidate_titles,
             max_depth=max_depth,
             max_edges=max_edges,
+        )
+
+    def graph_context(
+        self,
+        seed_ids: Sequence[str],
+        *,
+        mode: str,
+        scope: str = GRAPH_SCOPE_CANONICAL,
+        direction: str = GRAPH_DIRECTION_OUTGOING,
+        max_depth: int | None = None,
+        max_edges: int | None = None,
+        max_results: int | None = None,
+        relationship_type: str | None = None,
+    ) -> GraphContextResult:
+        """Project stable Entity IDs and their exact Claim passages in this authorized view."""
+        from lumio_wiki.graph_context import snapshot_graph_context
+
+        return snapshot_graph_context(
+            self,
+            seed_ids,
+            mode=mode,
+            scope=scope,
+            direction=direction,
+            max_depth=max_depth,
+            max_edges=max_edges,
+            max_results=max_results,
+            relationship_type=relationship_type,
         )
 
     def extracted_references(self, title: str) -> list[ExtractedReference]:

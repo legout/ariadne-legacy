@@ -2,7 +2,8 @@ import { randomUUID } from "node:crypto";
 
 export const QUERY_USAGE =
   "Usage: /workspace-query <question> [--mode basic|local|path] [--key K] [--resume] " +
-  "[--seed TITLE]... [--from TITLE --to TITLE] [--refine JSON] [--assess ID,ID]";
+  "[--seed TITLE]... [--from TITLE --to TITLE] [--graph-context] [--refine JSON] [--assess ID,ID] | " +
+  "/workspace-query --key K --read-passage EVIDENCE_ID --read-key R";
 const MODES = ["basic", "local", "path"];
 
 // Split like a shell: whitespace separates, single or double quotes group.
@@ -15,11 +16,14 @@ function tokens(input: string): string[] {
 /** Build the plan_knowledge arguments; the key is reused verbatim across actions. */
 export function parseQuery(input: string): { arguments: Record<string, unknown>; generatedKey: boolean } {
   const words: string[] = [];
-  let mode = "basic";
+  let mode: string | undefined;
   let key: string | undefined;
   let resume = false;
   let refine: string | undefined;
   let assess: string | undefined;
+  let graphContext = false;
+  let readPassage: string | undefined;
+  let readKey: string | undefined;
   const seeds: string[] = [];
   let from: string | undefined;
   let to: string | undefined;
@@ -39,7 +43,20 @@ export function parseQuery(input: string): { arguments: Record<string, unknown>;
     else if (part === "--seed") seeds.push(value());
     else if (part === "--from") from = value();
     else if (part === "--to") to = value();
+    else if (part === "--graph-context") graphContext = true;
+    else if (part === "--read-passage") readPassage = value();
+    else if (part === "--read-key") readKey = value();
     else words.push(part);
+  }
+  if (readPassage !== undefined || readKey !== undefined) {
+    // An explicit reread of one delivered passage: nothing else goes with it.
+    if (readPassage === undefined || readKey === undefined || !key) {
+      throw new Error(`--read-passage needs --key and --read-key. ${QUERY_USAGE}`);
+    }
+    if (words.length || resume || refine !== undefined || assess !== undefined || graphContext || seeds.length || from !== undefined || to !== undefined || mode !== undefined) {
+      throw new Error(`--read-passage takes only --key and --read-key. ${QUERY_USAGE}`);
+    }
+    return { arguments: { action: "read_passage", key, evidence_id: readPassage, read_key: readKey }, generatedKey: false };
   }
   if ([resume, refine !== undefined, assess !== undefined].filter(Boolean).length > 1) {
     throw new Error(`Use only one of --resume, --refine or --assess. ${QUERY_USAGE}`);
@@ -70,6 +87,7 @@ export function parseQuery(input: string): { arguments: Record<string, unknown>;
     return { arguments: { action: "refine", key, understanding }, generatedKey: false };
   }
   const question = words.join(" ");
+  mode ??= "basic";
   if (!question) throw new Error(QUERY_USAGE);
   if (!MODES.includes(mode)) throw new Error(`--mode must be basic, local or path. ${QUERY_USAGE}`);
   if (from !== undefined || to !== undefined) {
@@ -80,7 +98,9 @@ export function parseQuery(input: string): { arguments: Record<string, unknown>;
   if (mode === "basic" && seeds.length) throw new Error(`--mode basic takes no seeds. ${QUERY_USAGE}`);
   if (mode === "local" && !seeds.length) throw new Error(`--mode local needs at least one --seed. ${QUERY_USAGE}`);
   if (mode === "path" && seeds.length !== 2) throw new Error(`--mode path needs exactly two seeds (--from/--to or two --seed). ${QUERY_USAGE}`);
-  const understanding = seeds.length ? { question, mode, seeds } : { question, mode };
+  if (graphContext && mode === "basic") throw new Error(`--graph-context needs --mode local or path. ${QUERY_USAGE}`);
+  const understanding: Record<string, unknown> = seeds.length ? { question, mode, seeds } : { question, mode };
+  if (graphContext) understanding.projection = "graph_context";
   return {
     arguments: { action: resume ? "resume" : "start", key: key ?? randomUUID(), understanding },
     generatedKey: !key,

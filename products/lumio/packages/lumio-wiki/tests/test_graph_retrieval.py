@@ -26,7 +26,9 @@ import json
 import re
 from pathlib import Path
 
+import lumio_wiki as lw
 import msgspec
+import pytest
 from lumio_wiki import fingerprint_sources
 from lumio_wiki.cli import main
 from lumio_wiki.knowledge_base import (
@@ -383,13 +385,24 @@ def test_trace_distinguishes_claim_and_extracted_origins(tmp_path, capsys):
         "  - id: claim:a-capacity\n    predicate: capacity\n"
         '    value: "large"\n    value_type: string\n    status: accepted\n    evidence:\n'
         "      - lines: [5, 5]\n"
-        "---\n# A\n\nSee [B](beta.md).\nTeam B operates A.\n"
+        "---\n# A\n\nSee [B](beta.md).\nTeam B operates A.\nAlso see [AA](extra.md).\n"
     )
     (pages / "alpha.md").write_text(alpha, encoding="utf-8")
     (pages / "beta.md").write_text(
         '---\nid: "entity:b"\ntitle: "B"\nentity_types: [concept]\ntags: [test]\n'
         'summary: "B summary"\nlifecycle: approved\nvisibility: public\n'
-        "sources:\n  - id: fixture\n    title: Fixture\n---\n# B\n",
+        "sources:\n  - id: fixture\n    title: Fixture\nclaims:\n"
+        "  - id: claim:b-disputed\n    predicate: operated-by\n"
+        '    object: "entity:a"\n    status: disputed\n    evidence:\n      - lines: [3, 3]\n'
+        "  - id: claim:b-superseded\n    predicate: operated-by\n"
+        '    object: "entity:a"\n    status: superseded\n    evidence:\n      - lines: [3, 3]\n'
+        "---\n# B\nSee [A](alpha.md) and [AA](extra.md).\n",
+        encoding="utf-8",
+    )
+    (pages / "extra.md").write_text(
+        '---\nid: "entity:c"\ntitle: "AA"\nentity_types: [concept]\ntags: [test]\n'
+        'summary: "AA summary"\nlifecycle: approved\nvisibility: public\n'
+        "sources:\n  - id: fixture\n    title: Fixture\n---\n# AA\n",
         encoding="utf-8",
     )
     content = canonical_content(_FilesystemKbSource(version))
@@ -418,7 +431,14 @@ def test_trace_distinguishes_claim_and_extracted_origins(tmp_path, capsys):
         assert fact in graph
     assert "claim" in graph.lower()
     assert "extract" in graph.lower() or "markdown-link" in graph.lower()
-    assert "omitted" in payload["graph_context"]
+    typed_graph = payload["graph_context"]
+    assert typed_graph["paths"] == [["entity:a", "entity:b"]]
+    assert {(node["entity_id"], node["hops"]) for node in typed_graph["nodes"]} == {
+        ("entity:a", 0),
+        ("entity:b", 1),
+    }
+    assert {edge["origin"] for edge in typed_graph["edges"]} == {"claim", "extracted-reference"}
+    assert "omitted" in typed_graph
     evidence = payload["evidence"]
     assert len(evidence) == 1
     assert evidence[0]["evidence"]["text"] == "Team B operates A."
@@ -426,6 +446,31 @@ def test_trace_distinguishes_claim_and_extracted_origins(tmp_path, capsys):
     assert evidence[0]["citation"]["relative_path"] == "concepts/alpha.md"
     assert evidence[0]["citation"]["line_start"] == 30
     assert evidence[0]["citation"]["line_end"] == 30
+
+    sdk = snapshot.graph_context(["entity:a", "entity:b"], mode="path", scope="discovery")
+    assert isinstance(sdk, lw.GraphContextResult)
+    assert isinstance(sdk.graph_context, lw.GraphContext)
+    assert json.loads(lw.render_graph_context(sdk, format="json")) == {
+        "graph_context": payload["graph_context"],
+        "evidence": evidence,
+    }
+    self_path = snapshot.graph_context(["entity:a", "entity:a"], mode="path").graph_context
+    assert self_path.paths == [["entity:a"]]
+    assert [node["hops"] for node in self_path.nodes] == [0]
+    # A keeps AA (before B); B keeps A (before AA). The later walk cannot drop A's neighbor.
+    local = snapshot.graph_context(
+        ["entity:a", "entity:b"], mode="local", scope="discovery", max_results=1
+    ).graph_context
+    assert {node["key"]: node["hops"] for node in local.nodes} == {
+        "entity:a": 0,
+        "entity:b": 0,
+        "entity:c": 1,
+    }
+    with pytest.raises(lw.KnowledgeBaseError, match="Entity ID"):
+        snapshot.graph_context(["A", "B"], mode="path")
+    loose = lw.open_filesystem_knowledge_base(version)
+    with pytest.raises(lw.KnowledgeBaseError, match="Published Version"):
+        loose.graph_context(["entity:a", "entity:b"], mode="path")
 
     assert main(args) == 0
     rendered = capsys.readouterr().out
@@ -442,6 +487,56 @@ def test_trace_distinguishes_claim_and_extracted_origins(tmp_path, capsys):
         assert fact in rendered
     assert "claim" in rendered.lower() and "navigation" in rendered.lower()
     assert "omit" in rendered.lower()
+    assert "entity:a -> entity:b" in rendered and "scope=discovery" in rendered
+    assert "string" in rendered and "fixture" in rendered
+
+    # The independent B -> A link finds a path without supporting the disputed/superseded Claims.
+    assert main([args[0], args[1], "B", "A", *args[4:], "--json"]) == 0
+    link = json.loads(capsys.readouterr().out)
+    assert link["graph_context"]["paths"] == [["entity:b", "entity:a"]]
+    (navigation,) = link["graph_context"]["edges"]
+    assert navigation["role"] == "navigation-only" and not navigation.get("anchors")
+    assert "claim:b-disputed" not in json.dumps(link)
+    assert "claim:b-superseded" not in json.dumps(link)
+
+    # Incoming traversal: the Claim and its anchor still belong to the subject page A.
+    incoming = ["paths", str(root), "B", "A", "--published-version", "v1", "--graph-context"]
+    assert main([*incoming, "--direction", "incoming", "--json"]) == 0
+    back = json.loads(capsys.readouterr().out)
+    assert [row["citation"]["relative_path"] for row in back["evidence"]] == ["concepts/alpha.md"]
+    assert back["evidence"][0]["citation"]["line_start"] == 30
+    # A complete search with no path in depth is not a cutoff; an edge cutoff is disclosed.
+    assert main([*args, "--max-depth", "0", "--json"]) == 1
+    miss = json.loads(capsys.readouterr().out)
+    assert (miss["evidence"], miss["graph_context"]["paths"]) == ([], [])
+    assert miss["graph_context"]["omitted"] == []
+    assert main([*args, "--max-edges", "0", "--json"]) == 1
+    cut = json.loads(capsys.readouterr().out)
+    assert (cut["evidence"], cut["graph_context"]["paths"]) == ([], [])
+    assert {"reason": "edge_limit"} in cut["graph_context"]["omitted"]
+    # The first eligible edge finds B, but the parallel edge is beyond the ceiling.
+    assert main([*args, "--max-edges", "1", "--json"]) == 0
+    partial = json.loads(capsys.readouterr().out)["graph_context"]
+    assert partial["paths"] == [["entity:a", "entity:b"]]
+    assert len(partial["edges"]) == 1
+    assert {"reason": "edge_limit"} in partial["omitted"]
+    capsys.readouterr()
+    # The untyped command keeps its exact output.
+    assert main(args[:-1]) == 0
+    assert capsys.readouterr().out == "A (entity:a) -> B (entity:b)\n"
+
+    # An internally consistent manifest does not authorize an invalid publication.
+    (pages / "alpha.md").write_text(alpha.replace("[5, 5]", "[99, 99]"), encoding="utf-8")
+    invalid_content = canonical_content(_FilesystemKbSource(version))
+    invalid = build_published_manifest("v1", fingerprint_sources(version).digest, invalid_content)
+    (version / MANIFEST_OBJECT).write_bytes(msgspec.json.encode(invalid))
+    assert main([*args, "--json"]) != 0
+    invalid_output = json.loads(capsys.readouterr().out)
+    assert invalid_output["ok"] is False and "graph_context" not in invalid_output
+    assert "evidence" not in invalid_output
+    assert main(args) != 0
+    invalid_text = capsys.readouterr()
+    assert not invalid_text.out and "valid Published Version" in invalid_text.err
 
 
 def test_trace_discloses_lifecycle_filter_and_excludes_disputed_claims():

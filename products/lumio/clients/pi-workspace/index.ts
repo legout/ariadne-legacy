@@ -214,7 +214,8 @@ export default function (pi: ExtensionAPI) {
   pi.registerCommand("workspace-query", {
     description:
       "Planned retrieval: /workspace-query <question> [--mode basic|local|path] [--key K] " +
-      "[--seed TITLE]... [--from TITLE --to TITLE] [--resume] [--refine JSON] [--assess ID,ID]",
+      "[--seed TITLE]... [--from TITLE --to TITLE] [--graph-context] [--resume] [--refine JSON] " +
+      "[--assess ID,ID], or /workspace-query --key K --read-passage EVIDENCE_ID --read-key R",
     handler: async (args, ctx) => {
       applyModelPolicy(ctx);
       if (missing || !url) {

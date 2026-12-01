@@ -20,7 +20,10 @@ from types import SimpleNamespace
 
 import lumio_wiki as lw
 import lumio_wiki.query_planning as planning
+import msgspec
 import pytest
+from lumio_wiki.location import published_pointer_path
+from lumio_wiki.s3_location import S3Pointer
 from lumio_workspace import Actor, WorkspaceConfig, WorkspaceState, create_app
 from starlette.testclient import TestClient
 
@@ -35,6 +38,9 @@ spec.loader.exec_module(fixture)
 @pytest.fixture
 def workspace(tmp_path, monkeypatch, request):
     enabled = getattr(request, "param", False)
+    large = isinstance(enabled, tuple)
+    if large:
+        enabled, _ = enabled
     # One visible alias collides with a restricted alias, and the visible page
     # links to both a visible and a restricted target.
     monkeypatch.setattr(
@@ -46,12 +52,29 @@ def workspace(tmp_path, monkeypatch, request):
         ),
     )
     for name in ("RUNBOOK_V1", "RUNBOOK_V2", "RUNBOOK_V3"):
+        runbook = getattr(fixture, name).replace("claims: []\n", RUNBOOK_CLAIMS)
+        if large:
+            runbook = runbook.replace("Quiesce the worker before stopping it.", LONG_ANCHOR)
         monkeypatch.setattr(
             fixture,
             name,
-            getattr(fixture, name)
-            + "\nSee [Network](network_topology.md) and [secret](escalation_runbook.md).\n",
+            runbook + "\nSee [Network](network_topology.md) and [secret](escalation_runbook.md).\n",
         )
+    monkeypatch.setattr(
+        fixture,
+        "RUNBOOK_V1",
+        fixture.RUNBOOK_V1.replace("Quiesce the worker before", "Quiesce the worker fully before"),
+    )
+    # The runbook's accepted Claims need a declared Predicate (Graph Context, spec 0012 §6).
+    document_first = fixture.document_first_control_file
+
+    def with_predicate(control):
+        control = document_first(control)
+        predicate = lw.PredicateDefinition(description="Operated by.")
+        ontology = msgspec.structs.replace(control.ontology, predicates={"operated-by": predicate})
+        return msgspec.structs.replace(control, ontology=ontology)
+
+    monkeypatch.setattr(fixture, "document_first_control_file", with_predicate)
     config, v1, v2, residue = fixture._published_fixture(tmp_path, monkeypatch)
     env = {
         "LUMIO_WORKSPACE_AUTH_MODE": "local-token",
@@ -72,6 +95,27 @@ def workspace(tmp_path, monkeypatch, request):
     state.grant(config.workspace_id, Actor(tenant_id="local", object_id="second"))
     second = state.issue_local_credential("second", "api", expires_at=int(time.time()) + 3600)[1]
     return config, token, second, v1, v2, residue
+
+
+# Two accepted Claims on the visible runbook, both anchored to body line 9. One targets
+# the visible Network page, the other the restricted page, which the view must drop.
+RUNBOOK_CLAIMS = (
+    "claims:\n"
+    "  - id: claim:runbook-network\n    predicate: operated-by\n"
+    '    object: "entity:network-topology"\n    status: accepted\n'
+    "    evidence:\n      - lines: [9, 9]\n"
+    "  - id: claim:runbook-secret\n    predicate: operated-by\n"
+    '    object: "entity:escalation-secrets"\n    status: accepted\n'
+    "    evidence:\n      - lines: [9, 9]\n"
+)
+# Hand-counted: 12 added frontmatter lines move the closing fence (body line 1) to file
+# line 30, so body line 9, "Quiesce the worker before stopping it.", is file line 38.
+assert fixture.RUNBOOK_V1.replace("claims: []\n", RUNBOOK_CLAIMS).splitlines()[29] == "---"
+assert fixture.RUNBOOK_V1.replace("claims: []\n", RUNBOOK_CLAIMS).splitlines()[37] == (
+    "Quiesce the worker before stopping it."
+)
+RUNBOOK_ANCHOR = "restart_runbook.md#L38-38"
+LONG_ANCHOR = "Quiesce " + "x" * 15_993  # 16,001 authored characters
 
 
 def call(client, token, action, key, **arguments):
@@ -162,6 +206,68 @@ def test_budgeted_plan_preserves_scope_and_resume(workspace):
             ok(client, token, "resume", "old", understanding=query)["plan"]["published_version"]
             == v1
         )
+
+        # Typed Graph Context on the same authorized view (spec 0012 §6, §9).
+        typed = {
+            "question": "quiesce",
+            "mode": "path",
+            "seeds": ["Restart Runbook", "Network Topology"],
+            "scope": "discovery",
+            "limit": 1,
+            "projection": "graph_context",
+        }
+        path = ok(client, token, "start", "typed", understanding=typed)
+        assert path["plan"]["path"] == ["Restart Runbook", "Network Topology"]
+        assert path["plan"]["published_version"] == v2
+        assert path["plan"]["typed_graph_context"]
+        assert [row["evidence"]["id"] for row in path["evidence"]] == [RUNBOOK_ANCHOR]
+        assert path["evidence"][0]["evidence"]["text"] == "Quiesce the worker before stopping it."
+        hidden_absent(path)
+        assert "claim:runbook-secret" not in json.dumps(path)
+        read = {"evidence_id": RUNBOOK_ANCHOR, "read_key": "r1"}
+        for extra in ({"understanding": typed}, {"supporting": [RUNBOOK_ANCHOR]}):
+            forbidden = call(client, token, "read_passage", "typed", **read, **extra)
+            assert forbidden["isError"]
+        fresh = ok(client, token, "read_passage", "typed", **read)
+        assert fresh["status"] == "delivered"
+        assert [row["evidence"]["text"] for row in fresh["evidence"]] == [
+            "Quiesce the worker before stopping it."
+        ]
+        assert ("budget" in fresh) is (config.query_plan_work_budget_enabled is True)
+        retry = ok(client, token, "read_passage", "typed", **read)
+        assert (retry["status"], retry["evidence"]) == ("replayed", [])
+        foreign = call(client, second, "read_passage", "typed", **read)
+        assert foreign["isError"]
+        hidden_absent(foreign)
+        # A hidden endpoint looks exactly like a missing one, apart from the caller's echo.
+        seen = []
+        for target in ("entity:escalation-secrets", "entity:never-authored"):
+            seeds = ["Restart Runbook", target]
+            result = ok(client, token, "start", target, understanding={**typed, "seeds": seeds})
+            assert result["outcome"] == "needs_clarification" and not result["evidence"]
+            result["plan"].pop("budget", None)
+            seen.append(json.dumps(result, sort_keys=True).replace(target, "<seed>"))
+        assert seen[0] == seen[1]
+
+        # Open at A while it is current; advance the real fixture pointer to B before rereading.
+        pointer = published_pointer_path(config.published_path)
+        pointer.write_bytes(msgspec.json.encode(S3Pointer(version=v1)))
+        a = ok(client, token, "start", "typed-before-advance", understanding=typed)
+        assert a["plan"]["published_version"] == v1
+        pointer.write_bytes(msgspec.json.encode(S3Pointer(version=v2)))
+        b = ok(client, token, "start", "typed-after-advance", understanding=typed)
+        assert b["plan"]["published_version"] == v2
+        same = ok(client, token, "read_passage", "typed-before-advance", **read)
+        assert same["published_version"] == v1
+        assert same["visible_set"] == a["plan"]["visible_set"]
+        assert [row["evidence"]["text"] for row in same["evidence"]] == [
+            "Quiesce the worker fully before stopping it."
+        ]
+        assert same["evidence"][0]["citation"]["line_start"] == 38
+    pinned = replace(config, published_version=v2)
+    with TestClient(create_app(pinned), base_url="https://workspace.test") as client:
+        refused = call(client, token, "read_passage", "typed-before-advance", **read)
+        assert refused["isError"] and "conflict" in _text(refused)
 
 
 @pytest.mark.parametrize("workspace", [False, True], indirect=True)
@@ -392,10 +498,18 @@ def test_explicit_version_is_verified_after_reservation_and_not_for_a_spent_key(
         assert reserved_at_verification == [1]
 
 
-@pytest.mark.parametrize("workspace", [False, True], indirect=True)
+@pytest.mark.parametrize("workspace", [(False, "large"), (True, "large")], indirect=True)
 def test_per_call_retrieval_budget_bounds_plan_deliveries(workspace):
     config, token, _, _, _, _ = workspace
     query = {"question": "appendix", "mode": "basic", "limit": 20}
+    typed = {
+        "question": "quiesce",
+        "mode": "path",
+        "seeds": ["Restart Runbook", "Network Topology"],
+        "projection": "graph_context",
+        "limit": 1,
+    }
+    anchor = {"evidence_id": RUNBOOK_ANCHOR}
     with TestClient(create_app(config), base_url="https://workspace.test") as client:
         unbounded = ok(client, token, "start", "unbounded", understanding=query)
         (full_id,) = [
@@ -403,6 +517,8 @@ def test_per_call_retrieval_budget_bounds_plan_deliveries(workspace):
             for row in unbounded["evidence"]
             if row["evidence"]["text"] == fixture.APPENDIX_FULL_TEXT
         ]
+        full = ok(client, token, "start", "anchor-full", understanding=typed)
+        assert [row["evidence"]["text"] for row in full["evidence"]] == [LONG_ANCHOR]
     bounded = replace(config, retrieval_budget_enabled=True)
     with TestClient(create_app(bounded), base_url="https://workspace.test") as client:
         too_many = {**query, "limit": 21}
@@ -417,6 +533,30 @@ def test_per_call_retrieval_budget_bounds_plan_deliveries(workspace):
         assert (omitted["line_start"], omitted["line_end"]) == fixture.APPENDIX_FULL_SPAN
         assert fixture.APPENDIX_FILLER.strip() not in json.dumps(result)
         assert call(client, token, "assess", "bounded", supporting=[full_id])["isError"]
+        capped = ok(client, token, "start", "anchor-capped", understanding=typed)
+        assert capped["evidence"] == [] and capped["outcome"] != "budget_exhausted"
+        assert {
+            "reason": "per_call_text_limit",
+            **anchor,
+        } in capped["plan"]["typed_graph_context"]["omitted"]
+        omitted = ok(client, token, "read_passage", "anchor-full", **anchor, read_key="omit")
+        assert (omitted["status"], omitted["evidence"]) == ("omitted", [])
+        if config.query_plan_work_budget_enabled:
+            ledger = omitted["budget"]["consumed"]
+            assert (ledger["knowledge_operations"], ledger["evidence_characters"]) == (4, 16_001)
+    with TestClient(create_app(config), base_url="https://workspace.test") as client:
+        reread = ok(client, token, "read_passage", "anchor-full", **anchor, read_key="fresh")
+        assert [row["evidence"]["text"] for row in reread["evidence"]] == [LONG_ANCHOR]
+        final = ok(client, token, "read_passage", "anchor-full", **anchor, read_key="last")
+        if config.query_plan_work_budget_enabled:
+            assert final["status"] == "budget_exhausted" and final["evidence"] == []
+            assert "48000" in final["reason"]
+            ledger = final["budget"]["consumed"]
+            assert (ledger["knowledge_operations"], ledger["evidence_characters"]) == (6, 32_002)
+            assert ledger["evidence_ids"] == [RUNBOOK_ANCHOR]
+        else:
+            assert "budget" not in final and final["status"] == "delivered"
+        assert ok(client, token, "resume", "anchor-full", understanding=typed)["outcome"] is None
 
 
 def test_basic_plan_uses_the_configured_retrieval_backend(workspace, monkeypatch):

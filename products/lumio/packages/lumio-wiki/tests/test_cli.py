@@ -1025,6 +1025,11 @@ def test_paths_trace_reports_not_found(kb_root: Path, capsys: pytest.CaptureFixt
     assert rc == 1
     out = capsys.readouterr().out
     assert "found=false" in out
+    # Typed Graph Context needs a Published Version; a loose directory is refused.
+    typed = ["paths", str(kb_root), "Lumio Overview", "Architecture", "--graph-context"]
+    assert main(typed) == 2
+    assert "published" in capsys.readouterr().err.lower()
+    assert main(["related", str(kb_root), "Lumio Overview", "--graph-context"]) == 2
 
 
 # --- Hot Index + Navigation Index ladder entry points (AC2) ---

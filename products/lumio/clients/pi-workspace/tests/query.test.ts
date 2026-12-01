@@ -138,13 +138,23 @@ test("displays exhaustion and expiry only as returned by the service", async () 
 });
 
 test("assessment sends supporting Evidence IDs with the same key", async () => {
-  await exercise([result({ evidence: [], outcome: "sufficient", reason: "host assessment named supporting Evidence" })], async ({ command, ctx, calls }) => {
+  const assessment = result({ evidence: [], outcome: "sufficient", reason: "host assessment named supporting Evidence" });
+  const delivered = { key: "request-1", read_key: "read-1", status: "delivered", evidence: [evidence] };
+  const replayed = { ...delivered, status: "replayed", evidence: [] };
+  await exercise([assessment, delivered, replayed], async ({ command, ctx, calls, output }) => {
     await command(`${question} --key request-1 --assess evidence:restart,evidence:second`, ctx);
     assert.deepEqual(args(calls)[0], { action: "assess", key: "request-1", supporting: ["evidence:restart", "evidence:second"] });
     await command(`--key request-1 --read-passage evidence:restart --read-key read-1`, ctx);
     assert.deepEqual(args(calls)[1], {
       action: "read_passage", key: "request-1", evidence_id: "evidence:restart", read_key: "read-1",
     });
+    assert.match(output.at(-1)!, /Restart the worker/);
+    assert.equal(calls.length, 2);
+    await command(`--key request-1 --read-passage evidence:restart --read-key read-1`, ctx);
+    assert.deepEqual(args(calls)[2], args(calls)[1]);
+    assert.match(output.at(-1)!, /replayed/);
+    assert.doesNotMatch(output.at(-1)!, /Restart the worker/);
+    assert.equal(calls.length, 3);
   });
 });
 
@@ -193,11 +203,12 @@ test("local and path starts and resume carry complete seeds; bad counts send not
   });
 });
 
-test("malformed --refine and --assess are rejected with zero requests", async () => {
+test("malformed follow-ups are rejected with zero requests", async () => {
   await exercise([result()], async ({ command, ctx, calls, requests }) => {
     for (const bad of [`--refine null`, `--refine '{}'`, `--refine '{"question":"q","mode":"x"}'`, `--assess A, B`, `--assess A,,B`, `--assess 'A,'`]) {
       await command(`${question} --key k ${bad}`, ctx);
     }
+    await command(`--key k --read-passage evidence:restart --read-key r --mode basic`, ctx);
     assert.deepEqual(calls, []);
     assert.deepEqual(requests, []);
   });

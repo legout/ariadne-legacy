@@ -345,6 +345,18 @@ def _add_published_version_argument(parser: argparse.ArgumentParser) -> None:
     )
 
 
+def _add_graph_context_arguments(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument(
+        "--graph-context",
+        action="store_true",
+        help="Print the typed Graph Context (Claims, navigation-only links, exact anchor "
+        "passages) from one Published Version.",
+    )
+    parser.add_argument(
+        "--json", action="store_true", help="With --graph-context: emit the same record as JSON."
+    )
+
+
 def _add_private_profile_argument(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
         "--private-profile",
@@ -3368,7 +3380,76 @@ def _trace_limit(value: int | None) -> str:
     return "unbounded" if value is None else str(value)
 
 
+def _graph_context_snapshot(args: argparse.Namespace):
+    """One resolved Published Snapshot for ``--graph-context`` (never a loose directory)."""
+    value = str(args.path)
+    version = getattr(args, "published_version", None)
+    if _is_object_store_uri(value):
+        return _resolve_s3_snapshot(value, version=_checked_pin(version))
+    if _is_local_published_layout(args.path):
+        return _open_local_published_snapshot(args.path, version)
+    raise CliError(
+        "--graph-context needs a Published Version: an S3 Knowledge Base or a local "
+        "publication root, not a loose directory"
+    )
+
+
+def _emit_graph_context(args: argparse.Namespace, result: Any, extra: dict[str, Any]) -> None:
+    from lumio_wiki.graph_context import render_graph_context
+
+    if args.json:
+        print(json.dumps({**extra, **msgspec.to_builtins(result)}))
+    else:
+        print(render_graph_context(result))
+
+
+def _cmd_graph_context(args: argparse.Namespace, mode: str) -> int:
+    from lumio_wiki.graph_context import project, resolve_seed
+
+    snapshot = _graph_context_snapshot(args)
+    if not snapshot.validation_report.is_valid:
+        raise CliError("Graph Context needs a valid Published Version")
+    kb = snapshot.knowledge_base
+    names = [args.title] if mode == "local" else [args.source, args.target]
+    seeds = [resolve_seed(kb, name) for name in names]
+    try:
+        if mode == "local":
+            result, titles = project(
+                snapshot,
+                seeds,
+                mode="local",
+                scope=args.scope,
+                direction=args.direction,
+                max_depth=args.depth,
+                max_edges=args.max_edges,
+                max_results=args.max_results,
+                relationship_type=args.relationship_type,
+            )
+            _emit_graph_context(
+                args, result, {"results": titles, "scope": args.scope, "direction": args.direction}
+            )
+            return 0
+        result, path = project(
+            snapshot,
+            seeds,
+            mode="path",
+            scope=args.scope,
+            direction=args.direction,
+            max_depth=args.max_depth,
+            max_edges=args.max_edges,
+        )
+    except ValueError as exc:
+        raise CliError(str(exc)) from exc
+    extra: dict[str, Any] = {"found": path is not None}
+    if path is not None:
+        extra["path"] = path
+    _emit_graph_context(args, result, {**extra, "scope": args.scope, "direction": args.direction})
+    return 0 if path is not None else 1
+
+
 def _cmd_related(args: argparse.Namespace) -> int:
+    if getattr(args, "graph_context", False):
+        return _cmd_graph_context(args, "local")
     kb = _open_read_kb(args.path, getattr(args, "published_version", None))
     titles = kb.related_pages(
         args.title,
@@ -3403,6 +3484,8 @@ def _cmd_related(args: argparse.Namespace) -> int:
 
 
 def _cmd_paths(args: argparse.Namespace) -> int:
+    if getattr(args, "graph_context", False):
+        return _cmd_graph_context(args, "path")
     kb = _open_read_kb(args.path, getattr(args, "published_version", None))
     path = kb.shortest_path(
         args.source,
@@ -3452,9 +3535,22 @@ def _cmd_query_plan(args: argparse.Namespace) -> int:
     from lumio_wiki.query_planning import QueryPlanner
 
     planner = QueryPlanner(PublishedFilesystemLocation(args.root), args.state_dir)
-    if (args.input is None) == (args.assess_sufficient is None):
-        raise CliError("give exactly one of --input or --assess-sufficient")
+    if args.resume and args.refine:
+        raise CliError("--refine and --resume are mutually exclusive")
+    if (args.read_passage is None) != (args.read_key is None):
+        raise CliError("--read-passage and --read-key go together")
+    chosen = [args.input, args.assess_sufficient, args.read_passage]
+    if sum(value is not None for value in chosen) != 1:
+        raise CliError("give exactly one of --input, --assess-sufficient or --read-passage")
+    if args.read_passage is not None and (args.resume or args.refine):
+        raise CliError("--read-passage takes no --resume or --refine")
     try:
+        if args.read_passage is not None:
+            readback = planner.read_passage(
+                args.key, evidence_id=args.read_passage, read_key=args.read_key
+            )
+            print(json.dumps(msgspec.to_builtins(readback)))
+            return 0
         if args.assess_sufficient is not None:
             result = planner.assess(args.key, supporting=args.assess_sufficient.split(","))
         else:
@@ -3463,6 +3559,8 @@ def _cmd_query_plan(args: argparse.Namespace) -> int:
             except json.JSONDecodeError as exc:
                 raise CliError(f"--input is not valid JSON: {exc}") from exc
             run = planner.resume if args.resume else planner.start
+            if args.refine:
+                run = planner.refine
             result = run(args.key, understanding)
     except (ValueError, KnowledgeBaseError) as exc:
         raise CliError(str(exc)) from exc
@@ -8550,6 +8648,7 @@ def build_parser() -> argparse.ArgumentParser:
         help="Print a truthful diagnostic line (scope/direction/bounds/outcome).",
     )
     _add_published_version_argument(related_parser)
+    _add_graph_context_arguments(related_parser)
     related_parser.set_defaults(func=_cmd_related)
 
     # paths
@@ -8581,6 +8680,7 @@ def build_parser() -> argparse.ArgumentParser:
         help="Print a truthful diagnostic line (scope/direction/bounds/found/hops).",
     )
     _add_published_version_argument(paths_parser)
+    _add_graph_context_arguments(paths_parser)
     paths_parser.set_defaults(func=_cmd_paths)
 
     # query-plan
@@ -8610,6 +8710,19 @@ def build_parser() -> argparse.ArgumentParser:
     )
     query_plan_parser.add_argument(
         "--resume", action="store_true", help="Resume the pinned request for --key."
+    )
+    query_plan_parser.add_argument(
+        "--refine",
+        action="store_true",
+        help="Run --input as a refinement of --key (same question); exclusive with --resume.",
+    )
+    query_plan_parser.add_argument(
+        "--read-passage",
+        metavar="EVIDENCE_ID",
+        help="Reread one Claim-anchor passage this request delivered (needs --read-key).",
+    )
+    query_plan_parser.add_argument(
+        "--read-key", metavar="KEY", help="Idempotency key for --read-passage."
     )
     query_plan_parser.set_defaults(func=_cmd_query_plan)
 
