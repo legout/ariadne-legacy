@@ -687,6 +687,26 @@ def test_restore_and_revocation_preserve_admitted_only_access(
         assert deleted["isError"] and "artifact_unavailable" in json.dumps(deleted)
         assert reopen(b_set)["structuredContent"]["text"] == "A second generation.\n"
 
+        def start_global(key):
+            plan = _call_tool(contributor2, fixture.contributor_api, "plan_knowledge", {
+                "action": "start", "key": key,
+                "understanding": {"question": "restore", "mode": "global"},
+            }, 101).json()["result"]
+            assert not plan["isError"], plan
+            return plan["structuredContent"]
+
+        assert start_global("before-delete")["plan"]["global_context"]["report_set_id"] == b_set
+        active = community_command("delete", "--report-set", b_set, "--preview")
+        assert active["active"]
+        with pytest.raises(SystemExit) as wrong_preview:
+            workspace_main(["communities", "delete", "--report-set", b_set,
+                            "--confirm", preview["preview_digest"]])
+        assert wrong_preview.value.code == 2
+        assert reopen(b_set)["structuredContent"]["text"] == "A second generation.\n"
+        community_command("delete", "--report-set", b_set, "--confirm", active["preview_digest"])
+        assert start_global("after-delete")["outcome"] == "capability_unavailable"
+        assert reopen(b_set)["isError"]
+
         hidden_b = _call_tool(
             contributor2, fixture.contributor_api, "read_knowledge", {"title": TITLE_B}, 11
         ).json()["result"]
