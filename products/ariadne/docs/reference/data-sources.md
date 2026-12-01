@@ -132,6 +132,10 @@ The optional `query:` section of `ariadne.yaml` tightens the host's query limits
 
 Only with `authoring.validation_round_budget_enabled: true` in the operator's `ariadne.yaml` does a proposal get three bounded validation/repair rounds; a third failed round then stays `review_needed` and needs human resolution. The default is `false`: no round is counted, so an explicit repair may pass round three (never an implicit retry, and a passing validation is not an admission). A stored `review_needed` state still refuses validation and is never erased by the switch. The switch must be a boolean, is read only from the operator's `ariadne.yaml` (never a request or draft) and a candidate's own `authoring:` section is inert.
 
+## Authoring document responses
+
+Only with `authoring.document_response_budget_enabled: true` in the operator's `ariadne.yaml` does `authoring_inputs` refuse more than 16 documents per call. The default is `false`: any number may be requested, and each document still comes in stable numbered 20,000-character parts with its sha256 digest and an honest completeness flag, inside the permitted input roots. The switch must be a boolean and is read only from the operator's `ariadne.yaml` (never a request or draft).
+
 ## Profiling limits
 
 The optional `profiling:` section of `ariadne.yaml` sets the host's work ceilings for agent-facing `inputs`, schema refresh, `ariadne approve` live checks and `ariadne profile`: `execution_seconds` (20 s), `sample_rows` (1,000, for an explicit requested sample only) and `response_bytes` (64 KiB, the complete serialized profile). They apply only when `profiling.work_budget_enabled: true` is set; the default is `false`, so no clock, row ceiling or byte ceiling runs, an explicit `sample_rows` of any size is honoured, an omitted one still profiles every row, and the numeric keys are only validated. When on, a request may lower but not raise the ceilings. The switch must be a boolean, is read only from the operator's `ariadne.yaml` (never a request or draft) and a candidate's own `profiling:` section is inert.

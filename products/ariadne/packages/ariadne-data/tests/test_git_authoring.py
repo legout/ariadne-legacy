@@ -935,6 +935,7 @@ def test_validation_round_switch_must_be_a_boolean_from_the_operator_config(tmp_
     project = complete_bundle_project(tmp_path)
     for body, match in (
         ("authoring:\n  validation_round_budget_enabled: 1\n", "must be true or false"),
+        ("authoring:\n  document_response_budget_enabled: 1\n", "must be true or false"),
         ("authoring:\n  rounds: 9\n", "unsupported key"),
     ):
         (project / "ariadne.yaml").write_text(body, encoding="utf-8")

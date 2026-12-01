@@ -87,8 +87,14 @@ _PROFILING_LIMIT_KEYS = frozenset(
 
 # ADR-0030 A:authoring.validation_round — the three bounded validation/repair
 # rounds per proposal apply only when the trusted operator sets
-# ``authoring.validation_round_budget_enabled: true`` in ariadne.yaml.
-DEFAULT_AUTHORING_LIMITS = {"validation_round_budget_enabled": False}
+# ``authoring.validation_round_budget_enabled: true`` in ariadne.yaml. A:authoring.
+# document_response — the 16-document per-call ceiling likewise applies only with
+# ``authoring.document_response_budget_enabled: true`` (stable 20,000-char parts,
+# roots, digest and completeness hold in both modes).
+DEFAULT_AUTHORING_LIMITS = {
+    "validation_round_budget_enabled": False,
+    "document_response_budget_enabled": False,
+}
 
 
 def _finite_positive(value: object, where: str) -> None:
@@ -321,8 +327,10 @@ def project_profiling_limits(project: str | Path) -> dict:
 
 def project_authoring_limits(project: str | Path) -> dict:
     """The operator's authoring switches (ADR-0030 A:authoring.validation_round):
-    the optional ``authoring.validation_round_budget_enabled`` boolean (default
-    false) of the HOST ``ariadne.yaml``. A candidate's committed file is inert,
+    the optional ``authoring.validation_round_budget_enabled`` and
+    ``authoring.document_response_budget_enabled`` booleans (default false)
+    of the HOST ``ariadne.yaml``.
+    A candidate's committed file is inert,
     no request can set it, and an invalid section is an explicit error."""
     registry_path = Path(project) / "ariadne.yaml"
     limits = dict(DEFAULT_AUTHORING_LIMITS)
@@ -348,13 +356,13 @@ def project_authoring_limits(project: str | Path) -> dict:
             f"{registry_path}: 'authoring' carries unsupported key(s) {unknown}; "
             f"allowed: {sorted(limits)}"
         )
-    flag = section.get("validation_round_budget_enabled", False)
-    if not isinstance(flag, bool):
-        raise ValueError(
-            f"{registry_path}: authoring.validation_round_budget_enabled must be true or "
-            f"false, got {flag!r}"
-        )
-    limits["validation_round_budget_enabled"] = flag
+    for key in limits:
+        flag = section.get(key, False)
+        if not isinstance(flag, bool):
+            raise ValueError(
+                f"{registry_path}: authoring.{key} must be true or false, got {flag!r}"
+            )
+        limits[key] = flag
     return limits
 
 

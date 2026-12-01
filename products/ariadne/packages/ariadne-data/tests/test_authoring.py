@@ -276,21 +276,36 @@ def test_document_reference_refuses_symlinks_outside_the_input_root(tmp_path, da
     assert secret.read_text() == "server-side secret"  # the existing file untouched
 
 
-def test_proposal_inputs_bound_the_document_batch(tmp_path):
-    """The documents batch is explicitly bounded against repeated conversion."""
+@pytest.mark.parametrize("enabled", [None, False, True])
+def test_proposal_inputs_document_batch_ceiling_is_opt_in(tmp_path, enabled):
+    """ADR-0030 A:authoring.document_response: the 16-document per-call ceiling
+    applies only with authoring.document_response_budget_enabled: true in the
+    operator's ariadne.yaml; stable parts, digest and completeness hold in both."""
     project = scaffold_project(tmp_path)
     docs = project / "data" / "docs"
     docs.mkdir(parents=True)
-    (docs / "a.md").write_text("# a\n", encoding="utf-8")
+    (docs / "a.md").write_text(
+        "# a\n" + "x" * 20_005, encoding="utf-8"
+    )
+    if enabled is not None:
+        with (project / "ariadne.yaml").open("a", encoding="utf-8") as f:
+            f.write(f"authoring:\n  document_response_budget_enabled: {str(enabled).lower()}\n")
     api = AuthoringProject(project)
     started = api.start_proposal()
-    limit = authoring.MAX_DOCUMENTS_PER_CALL
+    ok = api.inputs(started["proposal"], documents=["a.md"] * 16)
+    assert len(ok["documents"]) == 16
 
-    ok = api.inputs(started["proposal"], documents=["a.md"] * limit)
-    assert len(ok["documents"]) == limit
-
-    with pytest.raises(ValueError, match="bound"):
-        api.inputs(started["proposal"], documents=["a.md"] * (limit + 1))
+    seventeen = ["a.md"] * 17
+    if enabled:
+        with pytest.raises(ValueError, match="bound"):
+            api.inputs(started["proposal"], documents=seventeen)
+        return
+    result = api.inputs(started["proposal"], documents=seventeen)
+    assert len(result["documents"]) == 17
+    for doc in result["documents"]:  # same stable part/digest/completeness as ever
+        assert doc["part"] == 1 and doc["parts"] == 2 and doc["complete"] is False
+        assert len(doc["text"]) == 20_000
+        assert doc["digest"] == ok["documents"][0]["digest"]
 
 
 def test_document_evidence_digest_and_text_come_from_one_stable_snapshot(tmp_path, monkeypatch):

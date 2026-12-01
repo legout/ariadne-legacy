@@ -285,7 +285,9 @@ staged artifacts: there is no staged route or automatic artifact import.
    converted document evidence (exact resource, sha256 digest, bounded text
    parts) and the draft's Seed Notes. Local documents live inside the
    operator-configured input roots (default `data/docs/`) or are exact
-   operator-approved S3 URIs; ≤16 documents per call, big documents part by part.
+   operator-approved S3 URIs; ≤16 documents per call only when the operator sets
+   `authoring.document_response_budget_enabled: true`; 20,000 characters per
+   document part either way, big documents part by part.
 4. **refresh the physical schema (context-only is fine)** —
    `authoring_refresh_schema` with explicit `{source, catalog, schema, table}`
    tuples regenerates the core-owned schema facts and Dataset Overview pages in
