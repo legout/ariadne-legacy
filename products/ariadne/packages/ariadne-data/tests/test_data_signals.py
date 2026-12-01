@@ -1700,7 +1700,7 @@ def test_quality_view_bounds_follow_the_operator_switch(tmp_path):
     complete; on, the same input is elided and disclosed under ``omitted``."""
     snapshot, dependencies, resources = _bounds_project(tmp_path, with_reports=True)
     ta = resources["ta"]
-    many = {f"m{i}::m{i}.m{i}": [ta] for i in range(65)}
+    many: dict[str, list[str | None]] = {f"m{i}::m{i}.m{i}": [ta] for i in range(65)}
     off = context.data_signals_pinned(snapshot, many)
     assert len(off["metrics"]) == 65 and off["omitted"]["metrics"] == 0
     assert off["truncated"] is False
@@ -1708,7 +1708,7 @@ def test_quality_view_bounds_follow_the_operator_switch(tmp_path):
     assert len(on["metrics"]) == 64 and on["omitted"]["metrics"] == 1
     assert on["truncated"] is True
     # assets: 65 distinct (unpinned) resources
-    assets = {"x::x.x": [f"ariadne://table/s/{i}" for i in range(65)]}
+    assets: dict[str, list[str | None]] = {"x::x.x": [f"ariadne://table/s/{i}" for i in range(65)]}
     assert len(context.data_signals_pinned(snapshot, assets)["assets"]) == 65
     capped = context.data_signals_pinned(snapshot, assets, budget_enabled=True)
     assert len(capped["assets"]) == 64 and capped["omitted"]["assets"] == 1
