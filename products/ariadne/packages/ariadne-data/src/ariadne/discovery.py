@@ -716,6 +716,13 @@ class _DiscoverySession:
                     if self._project is not None
                     else None
                 ),
+                result_budget_enabled=(
+                    authoring_inputs.project_discovery_limits(self._project)[
+                        "result_budget_enabled"
+                    ]
+                    if self._project is not None
+                    else False
+                ),
             )
             # the COMPLETE final
             # response — admission provenance included — is what the host

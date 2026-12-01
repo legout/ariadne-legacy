@@ -84,7 +84,7 @@ The map contains pointers, not copied formulas, SQL, Policy bodies, observed-val
 
 ## Term resolution
 
-Term resolution returns bounded matches with concept/representation identifiers, aliases, exact bindings, required scope, ambiguity, claim/confirmation status, evidence freshness, and citations. Matches are whole aliases/phrases (case-insensitive), not substrings; physical field identity is exact. Results are limited to 20 matches per part and 64 KiB serialized.
+Term resolution returns bounded matches with concept/representation identifiers, aliases, exact bindings, required scope, ambiguity, claim/confirmation status, evidence freshness, and citations. Matches are whole aliases/phrases (case-insensitive), not substrings; physical field identity is exact. Results come in stable parts of at most 20 matches with explicit continuation (`part`). Only with `discovery.result_budget_enabled: true` in the operator's `ariadne.yaml` is each part also held to 64 KiB serialized, with an oversized match disclosed bounded and marked `elided`; the default is `false` (no byte ceiling, nothing elided). The switch must be a boolean, is read only from the operator's `ariadne.yaml` (never a request or draft), and the part size and an explicit `limit` are unchanged in both modes.
 
 An unconfirmed mapping remains a labeled lead even if its page is admitted. Confirmation requires recorded human admission evidence bound to the exact reviewed assertion. Term resolution is read-only guidance and never grants join authority.
 
