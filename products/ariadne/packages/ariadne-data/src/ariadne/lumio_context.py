@@ -61,7 +61,7 @@ def digest(value):
 # join revision 3's frozen table only; the SUPPORT default and the frozen
 # revision-1/2 tables never change, so older matching admissions keep their
 # own contracts and never silently gain operations.
-IMPLEMENTED_PROFILE_REVISIONS = (1, 2, 3, 4)
+IMPLEMENTED_PROFILE_REVISIONS = (1, 2, 3, 4, 5)
 _INTEGRATED_OPERATIONS = (
     "get_metric",
     "query_metrics",
@@ -78,6 +78,10 @@ _REVISION3_OPERATIONS = ("query_detail", "query_records", "define_metric")
 #: their own contracts and never silently gain them.
 _REVISION4_PROFILES = ("answer_example",)
 _REVISION4_OPERATIONS = ("save_example", "search_examples")
+#: Spec 0040 §4.2.1: revision 5 adds sql and context and removes the two
+#: ad-hoc operations; revisions 1-4 keep their frozen tables.
+_REVISION5_OPERATIONS = ("sql", "context")
+_REVISION5_REMOVED = ("query_records", "define_metric")
 #: The §10.2 existing-check catalog: each id names the check that actually
 #: executes, with exactly the operations it executes for (the current-source
 #: symbol is binding; implementations add no entries). Response/transport
@@ -89,6 +93,18 @@ EXISTING_CHECK_CATALOG = {
     "graph.relationship_audit": ("query_metrics",),
     "detail.path_proof": ("query_detail",),
 }
+
+
+def existing_check_catalog(revision: int) -> dict:
+    """The §10.2 catalog of ONE support revision: revision 5 drops the adhoc.*
+    checks together with the operations they executed for."""
+    if revision >= 5:
+        return {
+            check: ops
+            for check, ops in EXISTING_CHECK_CATALOG.items()
+            if not set(ops) <= set(_REVISION5_REMOVED)
+        }
+    return dict(EXISTING_CHECK_CATALOG)
 
 
 def capability_table(revision: int) -> dict:
@@ -121,6 +137,12 @@ def capability_table(revision: int) -> dict:
         profiles = [*profiles, *_REVISION4_PROFILES]
         operations = [*operations, *_REVISION4_OPERATIONS]
         unsupported = [op for op in unsupported if op not in _REVISION4_OPERATIONS]
+    if revision >= 5:
+        operations = [
+            *(op for op in operations if op not in _REVISION5_REMOVED),
+            *_REVISION5_OPERATIONS,
+        ]
+        unsupported = [*unsupported, *_REVISION5_REMOVED]
     return {
         "storage": SUPPORT["storage"],
         "profiles": profiles,
@@ -423,13 +445,14 @@ def _policy_binding_errors(root: Path, selected: dict, captured) -> list[str]:
                 )
                 continue
             check = enforcement["check"]
-            if check not in EXISTING_CHECK_CATALOG:
+            catalog = existing_check_catalog(revision)
+            if check not in catalog:
                 errors.append(
                     f"{where} enforcement check {check!r} is not a spec0032 §10.2 catalog "
-                    f"id (catalog: {', '.join(sorted(EXISTING_CHECK_CATALOG))})"
+                    f"id (catalog: {', '.join(sorted(catalog))})"
                 )
                 continue
-            executed_for = EXISTING_CHECK_CATALOG[check]
+            executed_for = catalog[check]
             for operation in operations:
                 if operation in _INTEGRATED_OPERATIONS and operation not in executed_for:
                     errors.append(
