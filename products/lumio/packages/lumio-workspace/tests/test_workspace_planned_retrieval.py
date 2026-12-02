@@ -748,8 +748,11 @@ def test_plan_entity_resolution_opt_in_respects_visibility_and_global(workspace)
         assert trace["outcome"] == "seeded_exact"
         assert trace["reason"] == "alias"
         hidden_absent(result)
-        forbidden = {"question": "quiesce", "mode": "global",
-                     "entity_resolution": {"mode": "lexical"}}
+        forbidden = {
+            "question": "quiesce",
+            "mode": "global",
+            "entity_resolution": {"mode": "lexical"},
+        }
         assert call(client, token, "start", "global-entity", understanding=forbidden)["isError"]
 
 

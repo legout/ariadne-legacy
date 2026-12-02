@@ -405,28 +405,39 @@ def test_entity_resolution_query_embedding_budget(valid_publication, tmp_path):
             return [[1.0, 0.0] if "Alpha" in text else [0.0, 1.0] for text in texts]
 
     embedder = Embedder()
-    encoding = EntityEncoding(embedder.model_info, "document:encode", "query:encode",
-                              "entity-title-alias-summary-v1")
-    policy = EntityPolicy(encoding, .6, .1, allow_query_encoding=True)
+    encoding = EntityEncoding(
+        embedder.model_info, "document:encode", "query:encode", "entity-title-alias-summary-v1"
+    )
+    policy = EntityPolicy(encoding, 0.6, 0.1, allow_query_encoding=True)
     location = PublishedFilesystemLocation(valid_publication)
     store = tmp_path / "entity-vectors"
     prepare_entity_vectors(location.resolve(), store=store, encoding=encoding, embedder=embedder)
-    kwargs: Any = dict(config={"query_plan": {"work_budget_enabled": True}}, entity_store=store,
-                       entity_policy=policy, entity_embedder=embedder)
+    kwargs: Any = dict(
+        config={"query_plan": {"work_budget_enabled": True}},
+        entity_store=store,
+        entity_policy=policy,
+        entity_embedder=embedder,
+    )
     planner_class: Any = lw.QueryPlanner
-    planner = planner_class(location, tmp_path / "metered", entity_token_count=lambda _: 10,
-                              **kwargs)
+    planner = planner_class(
+        location, tmp_path / "metered", entity_token_count=lambda _: 10, **kwargs
+    )
     embedder.planner = planner
     req = _input("local", seeds=["new wording"], entity_resolution={"mode": "semantic"})
     planner.start("query", req)
     assert embedder.calls == [1]
     assert planner.read("query")["ledger"]["query_embedding_requests"] == 1
-    planner.start("exact", _input("local", seeds=["Alpha"],
-                                 entity_resolution={"mode": "semantic"}))
+    planner.start("exact", _input("local", seeds=["Alpha"], entity_resolution={"mode": "semantic"}))
     assert planner.read("exact")["ledger"].get("query_embedding_requests", 0) == 0
     vector = msgspec.to_builtins(EntityQueryVector(encoding, [1.0, 0.0]))
-    planner.start("supplied", _input("local", seeds=["new wording"],
-        entity_resolution={"mode": "semantic", "query_vectors": [vector]}))
+    planner.start(
+        "supplied",
+        _input(
+            "local",
+            seeds=["new wording"],
+            entity_resolution={"mode": "semantic", "query_vectors": [vector]},
+        ),
+    )
     assert planner.read("supplied")["ledger"].get("query_embedding_requests", 0) == 0
     assert embedder.calls == [1]
     over = planner_class(location, tmp_path / "over", entity_token_count=lambda _: 2001, **kwargs)
@@ -446,15 +457,26 @@ def test_entity_resolution_opt_in_and_cli_trace(publication, tmp_path, capsys):
     resolved = planner.start("opt-in", request)
     (trace,) = resolved.plan["entity_resolution"]
     assert (trace["outcome"], trace["reason"], trace["seeded_entity_id"]) == (
-        "seeded_exact", "canonical-title", "entity:alpha"
+        "seeded_exact",
+        "canonical-title",
+        "entity:alpha",
     )
     assert resolved.plan["resolved_entity_ids"] == ["entity:alpha"]
-    args = ["query-plan", str(publication), "--state-dir", str(tmp_path / "cli"),
-            "--key", "one", "--input", json.dumps(request)]
+    args = [
+        "query-plan",
+        str(publication),
+        "--state-dir",
+        str(tmp_path / "cli"),
+        "--key",
+        "one",
+        "--input",
+        json.dumps(request),
+    ]
     assert main(args) == 0
-    assert json.loads(capsys.readouterr().out)["plan"]["entity_resolution"][0][
-        "seeded_entity_id"
-    ] == "entity:alpha"
+    assert (
+        json.loads(capsys.readouterr().out)["plan"]["entity_resolution"][0]["seeded_entity_id"]
+        == "entity:alpha"
+    )
 
 
 def test_cli_resumes_pinned_local_publication_not_current(publication, tmp_path, capsys):

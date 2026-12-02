@@ -560,10 +560,25 @@ def test_entity_resolution_gold_is_independent_and_authorized():
     authorized = {page.id for page in kb.pages if page.visibility == "public"}
     assert gold["version"] == 1 and gold["name"]
     assert {row["kind"] for row in gold["queries"]} == {
-        "exact", "alias", "paraphrase", "similar_name", "ambiguous", "negative", "hidden"
+        "exact",
+        "alias",
+        "paraphrase",
+        "similar_name",
+        "ambiguous",
+        "negative",
+        "hidden",
     }
-    required = {"query", "mention", "kind", "critical", "expected_entity_id", "expected_outcome",
-                "relevant_entity_ids", "relevant", "passages"}
+    required = {
+        "query",
+        "mention",
+        "kind",
+        "critical",
+        "expected_entity_id",
+        "expected_outcome",
+        "relevant_entity_ids",
+        "relevant",
+        "passages",
+    }
     for row in gold["queries"]:
         assert set(row) == required  # no scores, embeddings, or model outputs
         assert set(row["relevant_entity_ids"]) <= authorized
@@ -597,9 +612,7 @@ def test_semantic_entity_resolution_preserves_model_scope_and_margin(tmp_path):
     version = published_version_path(root, "v1")
     version.mkdir(parents=True)
     files = {
-        "lumio.yaml": _CONTROL_V2.replace(
-            "  redirects:\n    entity:old-lumio: entity:lumio\n", ""
-        ),
+        "lumio.yaml": _CONTROL_V2.replace("  redirects:\n    entity:old-lumio: entity:lumio\n", ""),
         "concepts/a.md": _entity_page("Alpha", "entity:a", ["library"], aliases=["First"]),
         "concepts/b.md": _entity_page("Beta", "entity:b", ["library"]),
         "concepts/h.md": _entity_page("Hidden", "entity:h", ["library"]),
@@ -635,19 +648,23 @@ def test_semantic_entity_resolution_preserves_model_scope_and_margin(tmp_path):
             return [vectors[text] for text in texts]
 
     embedder = FixtureEmbedder()
-    encoding = EntityEncoding(embedder.model_info, "document:encode", "query:encode",
-                              "entity-title-alias-summary-v1")
+    encoding = EntityEncoding(
+        embedder.model_info, "document:encode", "query:encode", "entity-title-alias-summary-v1"
+    )
     policy = EntityPolicy(encoding, 0.60, 0.10, allow_query_encoding=True)
     store = tmp_path / "vectors"
     prepare_entity_vectors(snapshot, store=store, encoding=encoding, embedder=embedder)
     assert sorted(text for call in embedder.calls for text in call) == [
-        "Alpha\nFirst\nAlpha summary.", "Beta\nBeta summary."
+        "Alpha\nFirst\nAlpha summary.",
+        "Beta\nBeta summary.",
     ]
     embedder.calls.clear()
     args = dict(store=store, mode="semantic", policy=policy, embedder=embedder)
     exact = entity_candidates(snapshot, "First", **args)
     assert (exact.outcome, exact.reason, exact.seeded_entity_id) == (
-        "seeded_exact", "alias", "entity:a"
+        "seeded_exact",
+        "alias",
+        "entity:a",
     )
     assert not embedder.calls
 
@@ -658,43 +675,75 @@ def test_semantic_entity_resolution_preserves_model_scope_and_margin(tmp_path):
 
     result = supplied([4.0, 3.0])
     assert (result.outcome, result.reason, result.seeded_entity_id) == (
-        "seeded_semantic", "score_and_margin", "entity:a"
+        "seeded_semantic",
+        "score_and_margin",
+        "entity:a",
     )
     assert result.top_score == pytest.approx(0.8)
     assert result.runner_up_score == pytest.approx(0.6)
     assert result.margin == pytest.approx(0.2)
     ambiguous = supplied([12.0, 11.0])
     assert (ambiguous.outcome, ambiguous.reason, ambiguous.seeded_entity_id) == (
-        "needs_clarification", "margin_not_above_threshold", None
+        "needs_clarification",
+        "margin_not_above_threshold",
+        None,
     )
     assert ambiguous.top_score == pytest.approx(12 / 16.278820596, abs=1e-5)
     assert ambiguous.runner_up_score == pytest.approx(11 / 16.278820596, abs=1e-5)
     negative = supplied([-1.0, -1.0])
     assert (negative.outcome, negative.reason, negative.seeded_entity_id) == (
-        "needs_clarification", "score_not_above_threshold", None
+        "needs_clarification",
+        "score_not_above_threshold",
+        None,
     )
     assert not embedder.calls
     for descriptor, reason in [
-        (EntityEncoding(EmbeddingModelInfo("other", 2), encoding.document_role,
-                        encoding.query_role, encoding.preprocessing), "model_mismatch"),
-        (EntityEncoding(encoding.model, "other", encoding.query_role,
-                        encoding.preprocessing), "role_mismatch"),
-        (EntityEncoding(encoding.model, encoding.document_role, encoding.query_role,
-                        "other"), "preprocessing_mismatch"),
+        (
+            EntityEncoding(
+                EmbeddingModelInfo("other", 2),
+                encoding.document_role,
+                encoding.query_role,
+                encoding.preprocessing,
+            ),
+            "model_mismatch",
+        ),
+        (
+            EntityEncoding(encoding.model, "other", encoding.query_role, encoding.preprocessing),
+            "role_mismatch",
+        ),
+        (
+            EntityEncoding(encoding.model, encoding.document_role, encoding.query_role, "other"),
+            "preprocessing_mismatch",
+        ),
     ]:
         mismatch = supplied([4.0, 3.0], descriptor)
         assert (mismatch.outcome, mismatch.reason, mismatch.seeded_entity_id) == (
-            "capability_unavailable", reason, None
+            "capability_unavailable",
+            reason,
+            None,
         )
-    denied = entity_candidates(snapshot, "novel wording", store=store, mode="semantic",
-                               policy=EntityPolicy(encoding, .6, .1), embedder=embedder)
-    assert (denied.outcome, denied.reason, denied.seeded_entity_id) == (
-        "capability_unavailable", "query_encoding_denied", None
+    denied = entity_candidates(
+        snapshot,
+        "novel wording",
+        store=store,
+        mode="semantic",
+        policy=EntityPolicy(encoding, 0.6, 0.1),
+        embedder=embedder,
     )
-    missing = entity_candidates(snapshot, query_vector=EntityQueryVector(encoding, [4.0, 3.0]),
-                                **{**args, "store": tmp_path / "missing"})
+    assert (denied.outcome, denied.reason, denied.seeded_entity_id) == (
+        "capability_unavailable",
+        "query_encoding_denied",
+        None,
+    )
+    missing = entity_candidates(
+        snapshot,
+        query_vector=EntityQueryVector(encoding, [4.0, 3.0]),
+        **{**args, "store": tmp_path / "missing"},
+    )
     assert (missing.outcome, missing.reason, missing.seeded_entity_id) == (
-        "capability_unavailable", "corpus_vectors_unavailable", None
+        "capability_unavailable",
+        "corpus_vectors_unavailable",
+        None,
     )
     assert not embedder.calls
     before = {p: p.read_bytes() for p in version.rglob("*") if p.is_file()}
