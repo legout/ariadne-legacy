@@ -331,6 +331,14 @@ def _environment_file_line(name: str, value: Path) -> str:
     return f'{name}="{escaped}"'
 
 
+def _report_inventory(root: Path) -> dict[str, str]:
+    return {
+        path.relative_to(root).as_posix(): hashlib.sha256(path.read_bytes()).hexdigest()
+        for path in sorted(root.rglob("*"))
+        if path.is_file()
+    }
+
+
 def quiesced_backup(config: WorkspaceConfig, backup_root: Path) -> Path:
     """Copy the whole data root under the activation mutation locks.
 
@@ -346,6 +354,7 @@ def quiesced_backup(config: WorkspaceConfig, backup_root: Path) -> Path:
     staging.mkdir(parents=True)
     lock_resources: list[Path] = [
         layout.private_root / "activation",
+        config.report_store,
         layout.published_path,
         layout.registry_root,
     ]
@@ -379,6 +388,9 @@ def quiesced_backup(config: WorkspaceConfig, backup_root: Path) -> Path:
             "authoring_subtree": layout.authoring_subtree,
             **inventory,
         }
+        reports = _report_inventory(staging / _PRIVATE / config.report_store.name)
+        if reports:
+            manifest["retained_community_reports"] = reports
         if layout.shared_analytics_root:
             manifest["shared_analytics_root"] = True
         (staging / _MANIFEST).write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
@@ -546,6 +558,9 @@ def restore(backup_root: Path, target_root: Path, config: WorkspaceConfig) -> Wo
     if target_root.exists() and any(target_root.iterdir()):
         raise OperationsError("the restore target must be a new or empty data root")
     _refuse_unfinished_backup_activation(backup_root)
+    reports = manifest.get("retained_community_reports", {})
+    if reports != _report_inventory(backup_root / _PRIVATE / config.report_store.name):
+        raise OperationsError("retained Community Reports backup digest mismatch")
     target_root.mkdir(parents=True, exist_ok=True)
 
     _copy_file(backup_root / _STATE, target_root / _STATE)

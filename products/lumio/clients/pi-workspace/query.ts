@@ -1,10 +1,11 @@
 import { randomUUID } from "node:crypto";
 
 export const QUERY_USAGE =
-  "Usage: /workspace-query <question> [--mode basic|local|path] [--key K] [--resume] " +
-  "[--seed TITLE]... [--from TITLE --to TITLE] [--graph-context] [--refine JSON] [--assess ID,ID] | " +
+  "Usage: /workspace-query <question> [--mode basic|local|path|global] [--key K] [--resume] " +
+  "[--scope canonical|discovery] [--seed TITLE]... [--from TITLE --to TITLE] [--graph-context] " +
+  "[--refine JSON] [--assess ID,ID [--report-citations JSON]] | " +
   "/workspace-query --key K --read-passage EVIDENCE_ID --read-key R";
-const MODES = ["basic", "local", "path"];
+const MODES = ["basic", "local", "path", "global"];
 
 // Split like a shell: whitespace separates, single or double quotes group.
 function tokens(input: string): string[] {
@@ -17,6 +18,8 @@ function tokens(input: string): string[] {
 export function parseQuery(input: string): { arguments: Record<string, unknown>; generatedKey: boolean } {
   const words: string[] = [];
   let mode: string | undefined;
+  let scope: string | undefined;
+  let reportCitations: string | undefined;
   let key: string | undefined;
   let resume = false;
   let refine: string | undefined;
@@ -36,6 +39,8 @@ export function parseQuery(input: string): { arguments: Record<string, unknown>;
       return next;
     };
     if (part === "--mode") mode = value();
+    else if (part === "--scope") scope = value();
+    else if (part === "--report-citations") reportCitations = value();
     else if (part === "--key") key = value();
     else if (part === "--resume") resume = true;
     else if (part === "--refine") refine = value();
@@ -48,12 +53,15 @@ export function parseQuery(input: string): { arguments: Record<string, unknown>;
     else if (part === "--read-key") readKey = value();
     else words.push(part);
   }
+  if (reportCitations !== undefined && assess === undefined) {
+    throw new Error(`--report-citations requires --assess. ${QUERY_USAGE}`);
+  }
   if (readPassage !== undefined || readKey !== undefined) {
     // An explicit reread of one delivered passage: nothing else goes with it.
     if (readPassage === undefined || readKey === undefined || !key) {
       throw new Error(`--read-passage needs --key and --read-key. ${QUERY_USAGE}`);
     }
-    if (words.length || resume || refine !== undefined || assess !== undefined || graphContext || seeds.length || from !== undefined || to !== undefined || mode !== undefined) {
+    if (words.length || resume || refine !== undefined || assess !== undefined || graphContext || seeds.length || from !== undefined || to !== undefined || mode !== undefined || scope !== undefined) {
       throw new Error(`--read-passage takes only --key and --read-key. ${QUERY_USAGE}`);
     }
     return { arguments: { action: "read_passage", key, evidence_id: readPassage, read_key: readKey }, generatedKey: false };
@@ -67,7 +75,20 @@ export function parseQuery(input: string): { arguments: Record<string, unknown>;
   if (assess !== undefined) {
     const supporting = assess.split(",").map((id) => id.trim());
     if (supporting.some((id) => !id)) throw new Error(`--assess needs comma-separated IDs with no empty field. ${QUERY_USAGE}`);
-    return { arguments: { action: "assess", key, supporting }, generatedKey: false };
+    const arguments_: Record<string, unknown> = { action: "assess", key, supporting };
+    if (reportCitations !== undefined) {
+      let citations: unknown;
+      try {
+        citations = JSON.parse(reportCitations);
+      } catch {
+        throw new Error(`--report-citations needs a JSON array. ${QUERY_USAGE}`);
+      }
+      if (!Array.isArray(citations) || !citations.length) {
+        throw new Error(`--report-citations needs a nonempty JSON array. ${QUERY_USAGE}`);
+      }
+      arguments_.report_citations = citations;
+    }
+    return { arguments: arguments_, generatedKey: false };
   }
   if (refine !== undefined) {
     let understanding: unknown;
@@ -82,24 +103,30 @@ export function parseQuery(input: string): { arguments: Record<string, unknown>;
       typeof object.question !== "string" || !object.question.trim() ||
       typeof object.mode !== "string" || !MODES.includes(object.mode)
     ) {
-      throw new Error(`--refine needs an object with a non-empty question and mode basic|local|path. ${QUERY_USAGE}`);
+      throw new Error(`--refine needs an object with a non-empty question and mode basic|local|path|global. ${QUERY_USAGE}`);
     }
     return { arguments: { action: "refine", key, understanding }, generatedKey: false };
   }
   const question = words.join(" ");
   mode ??= "basic";
   if (!question) throw new Error(QUERY_USAGE);
-  if (!MODES.includes(mode)) throw new Error(`--mode must be basic, local or path. ${QUERY_USAGE}`);
+  if (!MODES.includes(mode)) throw new Error(`--mode must be basic, local, path or global. ${QUERY_USAGE}`);
   if (from !== undefined || to !== undefined) {
     if (from === undefined || to === undefined) throw new Error(`--from and --to go together. ${QUERY_USAGE}`);
     seeds.push(from, to);
   }
   if (seeds.some((seed) => !seed.trim())) throw new Error(`Seeds must not be empty. ${QUERY_USAGE}`);
-  if (mode === "basic" && seeds.length) throw new Error(`--mode basic takes no seeds. ${QUERY_USAGE}`);
+  if ((mode === "basic" || mode === "global") && seeds.length) throw new Error(`--mode ${mode} takes no seeds. ${QUERY_USAGE}`);
   if (mode === "local" && !seeds.length) throw new Error(`--mode local needs at least one --seed. ${QUERY_USAGE}`);
   if (mode === "path" && seeds.length !== 2) throw new Error(`--mode path needs exactly two seeds (--from/--to or two --seed). ${QUERY_USAGE}`);
-  if (graphContext && mode === "basic") throw new Error(`--graph-context needs --mode local or path. ${QUERY_USAGE}`);
+  if (graphContext && mode !== "local" && mode !== "path") throw new Error(`--graph-context needs --mode local or path. ${QUERY_USAGE}`);
   const understanding: Record<string, unknown> = seeds.length ? { question, mode, seeds } : { question, mode };
+  if (scope !== undefined) {
+    if (mode === "basic" || !["canonical", "discovery"].includes(scope)) {
+      throw new Error(`--scope canonical|discovery needs local, path or global mode. ${QUERY_USAGE}`);
+    }
+    understanding.scope = scope;
+  }
   if (graphContext) understanding.projection = "graph_context";
   return {
     arguments: { action: resume ? "resume" : "start", key: key ?? randomUUID(), understanding },

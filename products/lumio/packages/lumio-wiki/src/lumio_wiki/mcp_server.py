@@ -29,6 +29,7 @@ and ``[mcp]`` packaging are unchanged.
 
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Any, Literal
 
 import msgspec
@@ -373,6 +374,12 @@ def _typed_snapshot(
             "typed Graph Context needs a server started with --published-version on a "
             "published or S3 location"
         )
+    return _pinned_snapshot(location, startup, published_version)
+
+
+def _pinned_snapshot(
+    location: KnowledgeBaseLocation, startup: tuple[str, str], published_version: str
+) -> KnowledgeBaseSnapshot:
     if published_version != startup[0]:
         raise _tool_error("published_version does not match this server's pinned version")
     try:
@@ -446,7 +453,10 @@ def typed_path_rows(
 
 
 def build_server(
-    location: KnowledgeBaseLocation, *, startup: KnowledgeBaseSnapshot | None = None
+    location: KnowledgeBaseLocation,
+    *,
+    startup: KnowledgeBaseSnapshot | None = None,
+    report_store: Path | None = None,
 ) -> Any:
     """Build the stdio MCP server bound to ONE Knowledge Base Location.
 
@@ -455,7 +465,15 @@ def build_server(
     """
     server_factory = _import_server()
     server = server_factory("lumio-wiki")
+    if report_store is not None and startup is None:
+        startup = _fresh_typed_snapshot(location)
     pin = _startup_pin(location, startup)
+    if report_store is not None:
+        if pin is None or startup is None or not startup.namespace:
+            raise KnowledgeBaseError(
+                "--report-store needs --published-version on a named Published Version"
+            )
+        _register_report_tool(server, location, pin, startup.namespace, report_store)
 
     @server.tool()
     def search(query: str, limit: int = 20) -> dict[str, Any]:
@@ -567,6 +585,34 @@ def build_server(
     return server
 
 
+def _register_report_tool(server, location, pin, namespace, store):
+    from lumio_wiki.community_reports import read_report as read_exact_report
+
+    @server.tool()
+    def read_report(
+        report_set_id: str,
+        report_id: str,
+        section_id: str,
+        published_version: str,
+        bounds: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """Read an exact generated-unverified report on the operator's pinned version."""
+        snapshot = _pinned_snapshot(location, pin, published_version)
+        if snapshot.namespace != namespace:
+            raise _tool_error("the pinned publication namespace no longer matches startup")
+        try:
+            return read_exact_report(
+                snapshot,
+                store=store,
+                report_set_id=report_set_id,
+                report_id=report_id,
+                section_id=section_id,
+                bounds=bounds,
+            )
+        except (ValueError, KnowledgeBaseError, OSError) as exc:
+            raise _tool_error("artifact_unavailable: exact authorized report unavailable") from exc
+
+
 def _reject_invalid_snapshot(snapshot: KnowledgeBaseSnapshot) -> None:
     """Refuse to serve a Snapshot whose validation report has errors."""
     if not snapshot.validation_report.is_valid:
@@ -576,7 +622,9 @@ def _reject_invalid_snapshot(snapshot: KnowledgeBaseSnapshot) -> None:
         )
 
 
-def run_server(argument: str, published_version: str | None = None) -> int:
+def run_server(
+    argument: str, published_version: str | None = None, *, report_store: Path | None = None
+) -> int:
     """Bind ONE Knowledge Base Location, prove it resolves, serve MCP over stdio.
 
     Filesystem arguments construct a :class:`FilesystemLocation`; ``s3://``
@@ -612,10 +660,11 @@ def run_server(argument: str, published_version: str | None = None) -> int:
         location = FilesystemLocation(argument)
         snapshot = open_knowledge_base(location)
     _reject_invalid_snapshot(snapshot)
-    server = (
-        build_server(location, startup=snapshot)
-        if published_version is not None
-        else build_server(location)
-    )
+    if report_store is not None:
+        server = build_server(location, startup=snapshot, report_store=report_store)
+    elif published_version is not None:
+        server = build_server(location, startup=snapshot)
+    else:
+        server = build_server(location)
     server.run()  # stdio is the SDK default transport
     return 0

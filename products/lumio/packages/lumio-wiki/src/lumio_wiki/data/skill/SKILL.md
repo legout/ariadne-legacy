@@ -149,6 +149,17 @@ what a link is:
 
 Use these labels verbatim when telling the user how to open a cited page.
 
+### Optional thematic Global Search
+
+Use an operator-prepared Community Report set only on its pinned named
+Published Version and authorized view. Read the selected sections and their
+exact member Evidence. Reports remain `generated-unverified`, even when every
+bundle validates: a proposal is not an adopted policy. Check each claim
+against its member passages, cite the exact report section and supporting
+member Evidence together, and disclose omitted pages. A ranked sample cannot
+establish exhaustive counts, absence, or “most common.” Never substitute a
+local plan or newer report when the requested capability or section is missing.
+
 ## Authoring prerequisites
 
 Before any write, explicitly select a registered Git branch/worktree and its KB

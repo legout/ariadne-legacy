@@ -1081,6 +1081,9 @@ all = [
     { name = "obstore" },
     { name = "openai" },
 ]
+communities = [
+    { name = "networkx" },
+]
 documents = [
     { name = "firecrawl-anydoc" },
     { name = "liteparse" },
@@ -1111,12 +1114,13 @@ requires-dist = [
     { name = "mcp", marker = "extra == 'mcp'", specifier = ">=2.2.0" },
     { name = "msgpack", specifier = ">=1.0" },
     { name = "msgspec", extras = ["yaml"], specifier = ">=0.21.1" },
+    { name = "networkx", marker = "extra == 'communities'", specifier = ">=3.6,<4" },
     { name = "obstore", marker = "extra == 'all'", specifier = ">=0.11.0" },
     { name = "obstore", marker = "extra == 's3'", specifier = ">=0.11.0" },
     { name = "openai", marker = "extra == 'all'", specifier = ">=1.40.0" },
     { name = "openai", marker = "extra == 'llm'", specifier = ">=1.40.0" },
 ]
-provides-extras = ["documents", "llm", "s3", "mcp", "all"]
+provides-extras = ["documents", "llm", "s3", "mcp", "communities", "all"]
 
 [[package]]
 name = "lumio-workspace"

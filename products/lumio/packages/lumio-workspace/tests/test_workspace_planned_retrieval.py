@@ -11,6 +11,7 @@ original version and visibility. Assessments name only delivered Evidence.
 
 from __future__ import annotations
 
+import hashlib
 import importlib.util
 import json
 import time
@@ -22,9 +23,10 @@ import lumio_wiki as lw
 import lumio_wiki.query_planning as planning
 import msgspec
 import pytest
-from lumio_wiki.location import published_pointer_path
-from lumio_wiki.s3_location import S3Pointer
+from lumio_wiki.location import MANIFEST_OBJECT, published_pointer_path, published_version_path
+from lumio_wiki.s3_location import S3Pointer, build_published_manifest
 from lumio_workspace import Actor, WorkspaceConfig, WorkspaceState, create_app
+from lumio_workspace.__main__ import main as workspace_main
 from starlette.testclient import TestClient
 
 spec = importlib.util.spec_from_file_location(
@@ -146,6 +148,466 @@ def hidden_absent(value):
         row["evidence"]["text"] = ""
         row["snippet"] = ""
     assert "escalation_runbook.md" not in json.dumps(without_evidence_text).lower()
+
+
+def test_shared_and_full_preparation_histories_do_not_cross(tmp_path, monkeypatch, capsys):
+    root = tmp_path / "published"
+    private = tmp_path / "private"
+    store = private / "retained-reports"
+    for key, value in {
+        "AUTH_MODE": "local-token",
+        "ID": "audience-fixture",
+        "EXTERNAL_URL": "https://workspace.test",
+        "PUBLISHED_PATH": str(root),
+        "STATE_PATH": str(tmp_path / "state.sqlite3"),
+        "PRIVATE_ROOT": str(private),
+    }.items():
+        monkeypatch.setenv(f"LUMIO_WORKSPACE_{key}", value)
+    monkeypatch.delenv("LUMIO_WORKSPACE_PUBLISHED_VERSION", raising=False)
+    generator = {"host": "fixture", "model": "synthetic", "parameters": {}}
+    generator_file = tmp_path / "generator.json"
+    generator_file.write_text(json.dumps(generator))
+
+    def publish(version, groups, hidden=""):
+        target = published_version_path(root, version)
+        content = {
+            "lumio.yaml": b"version: 2\nmode: categorized\ncategories:\n  - name: concepts\n"
+            b"ontology:\n  entity_types:\n    concept: {}\n  predicates:\n"
+            b"    related-to:\n      subject_types: [concept]\n"
+            b"      object_types: [concept]\n",
+        }
+        for group in groups:
+            for name in group:
+                visibility = "restricted" if name in hidden else "public"
+                neighbors = [other for other in group if other > name]
+                claims = (
+                    "claims:\n"
+                    + "".join(
+                        f"  - id: claim:{name}-{other}\n    predicate: related-to\n"
+                        f'    object: "entity:{other}"\n    status: accepted\n'
+                        "    evidence:\n      - lines: [3, 3]\n"
+                        for other in neighbors
+                    )
+                    if neighbors
+                    else ""
+                )
+                content[f"concepts/{name}.md"] = (
+                    f'---\nid: "entity:{name}"\ntitle: "{name.upper()}"\n'
+                    'entity_types: [concept]\ntags: [test]\nsummary: "Fixture"\n'
+                    "lifecycle: approved\n"
+                    f"visibility: {visibility}\nsources:\n  - id: fixture\n    title: Fixture\n"
+                    f"{claims}---\n# {name.upper()}\n\nApproved fixture.\n"
+                ).encode()
+        for path, raw in content.items():
+            target.joinpath(path).parent.mkdir(parents=True, exist_ok=True)
+            target.joinpath(path).write_bytes(raw)
+        manifest = build_published_manifest(
+            version, lw.fingerprint_sources(target).digest, content, namespace="audience-fixture"
+        )
+        target.joinpath(MANIFEST_OBJECT).write_bytes(msgspec.json.encode(manifest))
+        published_pointer_path(root).write_bytes(msgspec.json.encode(S3Pointer(version=version)))
+        resolved = lw.PublishedFilesystemLocation(root).resolve()
+        assert resolved.validation_report.is_valid, str(resolved.validation_report)
+        return resolved
+
+    def membership(manifest):
+        return {
+            "".join(m["entity_id"].removeprefix("entity:") for m in c["members"]): c["community_id"]
+            for c in manifest["communities"]
+            if c["level"] == 0
+        }
+
+    def shared(key):
+        assert (
+            workspace_main(
+                [
+                    "communities",
+                    "prepare",
+                    "--scope",
+                    "canonical",
+                    "--key",
+                    key,
+                    "--seed",
+                    "17",
+                    "--resolution",
+                    "1.0",
+                    "--generator-json",
+                    str(generator_file),
+                ]
+            )
+            == 0
+        )
+        return json.loads(capsys.readouterr().out)
+
+    def full(snapshot, key):
+        return lw.prepare_communities(
+            snapshot,
+            store=store,
+            scope="canonical",
+            request_key=key,
+            seed=17,
+            resolution=1.0,
+            generator=generator,
+        )
+
+    v1 = publish("v1", ("ab",))
+    shared1, full1 = shared("shared-1"), full(v1, "full-1")
+    assert shared1["visible_set"] == full1["visible_set"]
+    assert shared1["audience_identity"] == "shared-audience:internal,public"
+    assert full1["audience_identity"] != shared1["audience_identity"]
+    ab = membership(shared1)["ab"]
+    v2 = publish("v2", ("abcde",), hidden="cde")
+    assert membership(shared("shared-2")) == {"ab": ab}
+    assert membership(full(v2, "full-2"))["abcde"] == membership(full1)["ab"]
+    publish("v3", ("ab", "cde"))
+    shared3 = membership(shared("shared-3"))
+    # The broader history would give AB's old ID to CDE (3 vs. 2). The
+    # shared policy never saw that merge and retains AB's original ID.
+    assert shared3["ab"] == ab and shared3["cde"] != ab
+    publish("v4", ("abf", "cde"))
+    assert membership(shared("shared-4"))["abf"] == ab
+
+
+@pytest.mark.parametrize("workspace", [True], indirect=True)
+def test_global_plan_keeps_authorized_pin_and_budgets_exact_reads(
+    workspace, tmp_path, capsys, monkeypatch
+):
+    config, token, second, _v1, v2, next_version = workspace
+    config = replace(config, retrieval_budget_enabled=True)
+    store = config.operational_root / "retained-reports"
+    snapshot = lw.PublishedFilesystemLocation(config.published_path).resolve()
+    generator = tmp_path / "generator.json"
+    generator.write_text('{"host":"fixture","model":"synthetic","parameters":{}}')
+    reports_file = tmp_path / "reports.json"
+
+    def cli(*args):
+        assert workspace_main(["communities", *args]) == 0
+        return json.loads(capsys.readouterr().out)
+
+    def submission(manifest, text):
+        by_id = {page.id: page for page in snapshot.pages}
+        return {
+            "reports": [
+                {
+                    "report_id": community["members"][0]["entity_id"],
+                    "community_id": community["community_id"],
+                    "sections": [
+                        {
+                            "section_id": "summary",
+                            "text": text,
+                            "member_evidence": [
+                                {
+                                    "evidence_id": f"{page.path}#L{line}-{line}",
+                                    "sha256": hashlib.sha256(
+                                        snapshot.knowledge_base.canonical_pages[page.path]
+                                    ).hexdigest(),
+                                }
+                            ],
+                        }
+                    ],
+                }
+                for community in manifest["communities"]
+                for page in [by_id[community["members"][0]["entity_id"]]]
+                for line in [
+                    page.body_start_line
+                    + next(i for i, text in enumerate(page.body.splitlines()) if text.strip())
+                ]
+            ]
+        }
+
+    def managed_set(key, text, previous="none", extra_section=False):
+        manifest = cli(
+            "prepare",
+            "--scope",
+            "canonical",
+            "--key",
+            key,
+            "--seed",
+            "17",
+            "--resolution",
+            "1.0",
+            "--generator-json",
+            str(generator),
+        )
+        hidden_absent(manifest)
+        reports = submission(manifest, text)
+        for report in reports["reports"]:
+            if report["report_id"] == "entity:network-topology":
+                report["sections"].append(
+                    {
+                        **report["sections"][0],
+                        "section_id": "large",
+                        "text": "x" * 16001,
+                    }
+                )
+            if extra_section:
+                report["sections"].append(
+                    {**report["sections"][0], "section_id": "detail", "text": "Exact detail."}
+                )
+        reports_file.write_text(json.dumps(reports))
+        return cli(
+            "activate",
+            "--key",
+            key,
+            "--manifest-id",
+            manifest["manifest_id"],
+            "--reports-json",
+            str(reports_file),
+            "--expected-active",
+            previous,
+        )["report_set_id"]
+
+    text = "Quiesce exactly, then restart.\r\n"
+    a = managed_set("prepare-a", text)
+    full = lw.prepare_communities(
+        snapshot,
+        store=store,
+        scope="canonical",
+        request_key="standalone",
+        seed=17,
+        resolution=1.0,
+        generator={"host": "fixture", "model": "synthetic", "parameters": {}},
+    )
+    broad = lw.activate_community_reports(
+        snapshot,
+        store=store,
+        request_key="standalone",
+        manifest_id=full["manifest_id"],
+        reports=submission(full, fixture.RESTRICTED_MARKER),
+        expected_active=None,
+    )["report_set_id"]
+    query = {"question": "quiesce", "mode": "global", "scope": "canonical", "limit": 1}
+    with TestClient(create_app(config), base_url="https://workspace.test") as client:
+        first = ok(client, token, "start", "global-a", understanding=query)
+        hidden_absent(first)
+        override = call(
+            client,
+            token,
+            "start",
+            "reader-override",
+            understanding={**query, "audience_identity": full["audience_identity"]},
+        )
+        assert override["isError"]
+        probe = ok(client, token, "start", "global-refine", understanding=query)
+        follow = ok(client, token, "refine", "global-refine", understanding=query)
+        assert (
+            follow["plan"]["global_context"]["sections"][0]["report_id"]
+            != probe["plan"]["global_context"]["sections"][0]["report_id"]
+        )
+        text_chars = sum(len(row["evidence"]["text"]) for row in follow["evidence"])
+        assert text_chars > 0
+        assert (
+            follow["plan"]["budget"]["consumed"]["evidence_characters"]
+            - probe["plan"]["budget"]["consumed"]["evidence_characters"]
+        ) == text_chars
+        context = first["plan"]["global_context"]
+        assert context["report_set_id"] == a
+        first_section = context["sections"][0]
+        assert first_section["text"] == text
+        assert first_section["status"] == "generated-unverified"
+        assert first["evidence"][0]["evidence"]["text"] == "# Network Topology"
+        ref = {k: first_section[k] for k in ("report_set_id", "report_id", "section_id")}
+
+        def read(actor=token, **overrides):
+            return fixture._call_tool(client, actor, "read_report", {**ref, **overrides}, 1).json()[
+                "result"
+            ]
+
+        assert read()["isError"]  # enabled request policy cannot be bypassed
+        assert read(request_key="global-a")["isError"]
+        assert read(second, request_key="global-a", read_key="r")["isError"]
+        assert read(report_set_id=broad, request_key="new-broad", read_key="r", new_request=True)[
+            "isError"
+        ]
+        ok(client, token, "start", "historical-a", understanding=query)
+        ok(client, token, "start", "unverifiable-a", understanding=query)
+        b = managed_set("prepare-b", "A replacement summary.\n", a, extra_section=True)
+        assert (
+            ok(client, token, "start", "global-b", understanding=query)["plan"]["global_context"][
+                "report_set_id"
+            ]
+            == b
+        )
+        resumed = ok(client, token, "resume", "global-a", understanding=query)
+        assert resumed["plan"]["global_context"]["report_set_id"] == a
+        assert text.strip() not in json.dumps(resumed)
+        reopened = read(request_key="global-a", read_key="r")["structuredContent"]
+        assert reopened["text"] == text
+        replay = read(request_key="global-a", read_key="r")["structuredContent"]
+        assert replay["delivery"] == "replayed" and "text" not in replay
+        assert replay["budget"] == reopened["budget"]
+        assert reopened["budget"]["consumed"]["knowledge_operations"] == (
+            first["plan"]["budget"]["consumed"]["knowledge_operations"] + 1
+        )
+        assert read(request_key="global-a", read_key="r", bounds={"max_characters": 2})["isError"]
+        omitted = read(
+            request_key="global-a",
+            read_key="large",
+            report_id="entity:network-topology",
+            section_id="large",
+        )["structuredContent"]
+        assert "text" not in omitted and omitted["delivery"] == "omitted"
+        historical = read(
+            published_version=v2, request_key="explicit", read_key="open", new_request=True
+        )["structuredContent"]
+        assert historical["text"] == text
+        assert historical["budget"]["remaining"]["community_reports"] == 5
+        assert read(
+            published_version=v2, request_key="explicit", read_key="open", new_request=True
+        )["isError"]
+        member = first_section["member_evidence"][0]["evidence_id"]
+        assessment = ok(
+            client, token, "assess", "global-a", supporting=[member], report_citations=[ref]
+        )
+        assert assessment["outcome"] == "sufficient"
+
+        detail = {**ref, "report_set_id": b, "section_id": "detail"}
+        large = {**detail, "section_id": "large"}
+        missing = {**detail, "section_id": "missing"}
+        exact = read(request_key="global-b", read_key="detail", **detail)["structuredContent"]
+        assert exact["text"] == "Exact detail."
+        assert exact["member_evidence"][0]["evidence_id"] == member
+        denied = read(request_key="global-b", read_key="missing", **missing)
+        assert denied["isError"] and "artifact_unavailable" in _text(denied)
+        missing_replay = read(request_key="global-b", read_key="missing", **missing)
+        too_large = read(request_key="global-b", read_key="large", **large)["structuredContent"]
+        assert too_large["delivery"] == "omitted"
+        assert (
+            too_large["budget"]["consumed"]["knowledge_operations"]
+            == exact["budget"]["consumed"]["knowledge_operations"] + 2
+        )  # one fresh miss and one fresh omission, no retry debit
+        ok(client, token, "start", "other-b", understanding=query)
+        for key, evidence_id, citation in (
+            ("other-b", member, detail),
+            ("global-b", follow["evidence"][0]["evidence"]["id"], detail),
+            ("global-b", member, large),
+            ("global-b", member, missing),
+        ):
+            assert call(
+                client, token, "assess", key, supporting=[evidence_id], report_citations=[citation]
+            )["isError"], citation
+        keyed_assessment = call(
+            client, token, "assess", "global-b", supporting=[member], report_citations=[detail]
+        )
+        assert (missing_replay["isError"], keyed_assessment["isError"]) == (True, False)
+        assert "artifact_unavailable" in _text(missing_replay)
+        assert "Exact detail." not in json.dumps(missing_replay)
+        assert keyed_assessment["structuredContent"]["outcome"] == "sufficient"
+
+        ok(client, token, "start", "coverage-b", understanding=query)
+        # One initial step plus one member span, then 13 exact reads: leave
+        # only one of the service's 16 operations for the refinement itself.
+        for n in range(13):
+            assert not read(request_key="coverage-b", read_key=f"spend-{n}", **detail)["isError"]
+        sample = ok(client, token, "refine", "coverage-b", understanding={**query, "limit": 5})
+        hidden_absent(sample)
+        coverage = sample["plan"]["global_context"]
+        assert coverage["sections"][0]["section_id"] == "detail"
+        assert coverage["sections"][0]["text"] == "Exact detail."
+        assert sample["evidence"] == [] and sample["outcome"] is None
+        stopped = {
+            (item.get("report_id"), item.get("section_id"))
+            for item in coverage["omitted"]
+            if item["reason"] == "budget_exhausted"
+        }
+        assert (
+            coverage["sections"][0]["coverage"]["selected_pages"],
+            coverage["coverage"]["selected_pages"],
+            stopped,
+        ) == (
+            ["entity:network-topology"],
+            ["entity:network-topology"],
+            {("entity:operations-appendix", "summary"), ("entity:operations-appendix", "detail")},
+        )
+        with monkeypatch.context() as patch:
+            patch.setattr(planning.time, "time", lambda: reopened["budget"]["deadline"])
+            exhausted = read(request_key="global-a", read_key="expired")["structuredContent"]
+        assert exhausted["delivery"] == "budget_exhausted" and "text" not in exhausted
+
+        authoring = tmp_path / "authoring-repo" / "kb"
+        review = fixture.preview_publication(authoring, next_version, config.published_path, v2)
+        assert fixture.publish_revision(
+            authoring, next_version, config.published_path, v2, review.review_digest
+        ).activated
+        assert lw.PublishedFilesystemLocation(config.published_path).read_pointer() == next_version
+        replayed = ok(client, token, "start", "historical-a", understanding=query)
+        assert replayed["plan"]["global_context"]["report_set_id"] == a
+        refined = ok(client, token, "refine", "historical-a", understanding=query)
+        assert refined["plan"]["global_context"]["report_set_id"] == a
+
+        def spent_refinement(key, request, reason):
+            reads = []
+            read_bytes = Path.read_bytes
+
+            def observe_read(path):
+                if path.is_relative_to(config.published_path) or path.is_relative_to(store):
+                    reads.append(path)
+                return read_bytes(path)
+
+            with monkeypatch.context() as patch:
+                patch.setattr(Path, "read_bytes", observe_read)
+                for action, understanding in (
+                    ("refine", request),
+                    ("refine", request),
+                    ("resume", query),
+                    ("start", query),
+                ):
+                    response = call(client, token, action, key, understanding=understanding)
+                    assert not reads, f"{action} read publication or report files: {reads}"
+                    assert not response["isError"], response
+                    result = response["structuredContent"]
+                    assert result == {
+                        "plan": {
+                            "key": key,
+                            "question": query["question"],
+                            "mode": "global",
+                            "outcome": "budget_exhausted",
+                            "reason": reason,
+                        },
+                        "evidence": [],
+                        "outcome": "budget_exhausted",
+                        "reason": reason,
+                    }
+                assert call(client, second, "refine", key, understanding=request)["isError"]
+
+        # coverage-b has used 16 operations; historical-a still has admitted A pinned.
+        spent_refinement(
+            "coverage-b", {**query, "limit": 5}, "knowledge operation limit 16 reached"
+        )
+        ok(client, token, "refine", "global-refine", understanding=query)  # second refinement
+        spent_refinement("global-refine", query, "refinement limit 2 reached")
+        deadline_reason = "deadline of 90 seconds reached"
+        with monkeypatch.context() as patch:
+            patch.setattr(planning, "time", SimpleNamespace(time=lambda: float("inf")))
+            spent_refinement("historical-a", query, deadline_reason)
+
+        # Recovery left exact version and report bytes in place, but not proof of admission.
+        receipt = config.published_path / ".lumio-publication" / "receipts" / f"{v2}.json"
+        receipt_bytes = receipt.read_bytes()
+        receipt.unlink()
+        assert read(request_key="unverifiable-a", read_key="historical")["isError"]
+        refused = {
+            action: call(client, token, action, "unverifiable-a", understanding=query)["isError"]
+            for action in ("start", "resume", "refine")
+        }
+        assert refused == {"start": True, "resume": True, "refine": True}
+        with monkeypatch.context() as patch:
+            patch.setattr(planning, "time", SimpleNamespace(time=lambda: float("inf")))
+            spent = read(request_key="unverifiable-a", read_key="spent")
+            assert not spent["isError"], spent
+            refusal = spent["structuredContent"]
+            assert refusal == {"delivery": "budget_exhausted", "reason": deadline_reason}
+            retry = read(request_key="unverifiable-a", read_key="spent")
+            assert not retry["isError"] and retry["structuredContent"] == refusal
+            spent_refinement("unverifiable-a", query, deadline_reason)
+
+        receipt.write_bytes(receipt_bytes)
+        preview = lw.preview_delete_report_set(store=store, report_set_id=a)
+        lw.delete_report_set(
+            store=store, report_set_id=a, expected_preview=preview["preview_digest"]
+        )
+        assert read(request_key="global-a", read_key="r")["isError"]
+        spent_refinement("historical-a", query, deadline_reason)
 
 
 @pytest.mark.parametrize("workspace", [False, True], indirect=True)
@@ -321,6 +783,18 @@ def test_integrated_mode_refuses_planned_retrieval(workspace):
         )
         assert result["isError"]
         assert "integrated" in json.dumps(result).lower()
+        report = fixture._call_tool(
+            client,
+            token,
+            "read_report",
+            {
+                "report_set_id": "not-a-set",
+                "report_id": "a",
+                "section_id": "summary",
+            },
+            1,
+        ).json()["result"]
+        assert report["isError"] and "integrated" in json.dumps(report).lower()
 
 
 def test_request_state_uses_existing_workspace_store(workspace, tmp_path):

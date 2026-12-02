@@ -3,12 +3,25 @@
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import sys
 
 import uvicorn
+from lumio_wiki.cli import _add_communities_commands, _communities_command
+from lumio_wiki.knowledge_base import KnowledgeBaseError
+from lumio_wiki.location import PublishedFilesystemLocation
+from lumio_wiki.mutation import mutation_lock
 
-from .app import WorkspaceConfig, _env_flag, create_app
+from .app import (
+    WorkspaceConfig,
+    _analytics_configured,
+    _authorized_pages,
+    _env_flag,
+    _optional_path,
+    _shared_audience_identity,
+    create_app,
+)
 from .state import CAPABILITIES, Actor, WorkspaceState, local_actor
 
 
@@ -51,6 +64,8 @@ def main(argv: list[str] | None = None) -> int:
         "prepare-retrieval",
         help="build the optional authorized BM25 retrieval cache for the configured publication",
     )
+    communities = commands.add_parser("communities", help="manage retained Community Reports")
+    _add_communities_commands(communities, managed=True)
     for name in ("grant", "revoke"):
         command = commands.add_parser(name, help=f"{name} an explicit workspace capability")
         command.add_argument("--object-id", required=True, help="Entra object ID, never an email")
@@ -103,6 +118,31 @@ def main(argv: list[str] | None = None) -> int:
         from .app import prepare_retrieval_cache
 
         print(prepare_retrieval_cache(WorkspaceConfig.from_env()))
+        return 0
+    if args.command == "communities":
+        config = WorkspaceConfig.from_env()
+        if _analytics_configured(config):
+            parser.error("standalone communities are unavailable in an integrated workspace")
+
+        def resolve():
+            snapshot = PublishedFilesystemLocation(
+                config.published_path, version=config.published_version
+            ).resolve()
+            return snapshot._authorized_view(
+                _authorized_pages(snapshot), _shared_audience_identity()
+            )
+
+        try:
+            with mutation_lock(config.published_path, config.report_store):
+                result = _communities_command(
+                    args,
+                    config.report_store,
+                    resolve,
+                    _optional_path("LUMIO_WORKSPACE_COMMUNITIES_BUDGET_PATH"),
+                )
+        except (ValueError, KnowledgeBaseError, OSError) as exc:
+            parser.error(str(exc))
+        print(json.dumps(result, ensure_ascii=False))
         return 0
     if args.command in {"grant", "revoke"}:
         workspace_id, state, tenant_id = _state(entra=True)

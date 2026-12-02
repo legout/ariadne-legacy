@@ -39,6 +39,7 @@ tooling in `lumio_workspace.operations` treats it as these roles:
 | --- | --- | --- |
 | Operational state | `state.sqlite3` (+ `operation-locks/`) | memberships, local users/credentials, task operations, review actions, setup records, browser sessions |
 | Private operational tree | `private/` | uploads, task worktrees, authored pages, controls, activation locks |
+| Retained Community Reports | `private/retained-reports/` | exact reports, bundles, preparation manifests, active selections |
 | Authoring repository | `authoring-repo/` | the Git authoring truth, including task branches and worktree metadata |
 | Private profile | `profile.json` | source registry and artifact store references, retention |
 | Source registry | `registry/` | private source history and bindings |
@@ -270,7 +271,50 @@ tool). It takes the exact `source_id` and `content_hash` pair and:
   Report truthfully what remains; never claim compliant erasure of every
   immutable copy.
 
-## 9. Limits
+## 9. Prepare and retain Community Reports
+
+Install `lumio-wiki[communities]` alongside Workspace for operator-side
+clustering. Reports are derived from the exact published, named Knowledge Base
+and the Workspace shared audience. Standalone full-publication reports do not
+substitute for Workspace reports, even when both currently see the same pages.
+
+```sh
+lumio-workspace communities prepare --scope canonical --key generation-a \
+  --seed 17 --resolution 1.0 --generator-json generator.json
+lumio-workspace communities activate --key generation-a --manifest-id "$MANIFEST_ID" \
+  --reports-json reports.json --expected-active none
+```
+
+The generator JSON names `host`, `model` and `parameters` (no credentials).
+Draft outside Workspace using only the manifest's authorized members. Submit
+one report per community, at least one section per report, and one or more
+member references per section. Each reference names the exact `page.md#L1-2`
+coordinates and SHA-256 of the entire captured published page file, not just
+the passage. See the [report format in spec0012 §7.6](../project/specs/2026-11-11-0012-agentic-graph-retrieval.md#76-g3-interface-contract-owner-approved-2026-12-01).
+The operator approves derived activation, not factual truth. Retry with the
+same input and key; use a new key and the prior active set ID for regeneration.
+
+Preparation budgeting is off unless the operator points
+`LUMIO_WORKSPACE_COMMUNITIES_BUDGET_PATH` at a JSON file with `enabled: true`
+and explicit positive `max_pages`, `max_edges`, `max_report_bytes`,
+`deadline_seconds`. Page, edge and byte limits are integers. Preparation and
+activation have separate deadlines; drafting time is not charged. This switch
+is independent of the Reader request and per-call retrieval budgets.
+
+Backup locks and copies the retained subtree with the private tree and verifies
+its digests on restore. Disposable `private/retrieval-cache/` cleanup does not
+remove it. Preview exact affected citations before deleting:
+
+```sh
+lumio-workspace communities delete --report-set "$REPORT_SET_ID" --preview
+lumio-workspace communities delete --report-set "$REPORT_SET_ID" --confirm "$PREVIEW_DIGEST"
+```
+
+Deletion removes the exact set and any active selection of it; old citations
+then report `artifact_unavailable`, not replacement text. Existing backups
+remain copies. No Reader tool can prepare, activate or delete.
+
+## 10. Limits
 
 Single-writer, single-process, owner-operated. No cloud provisioning, no
 distributed queue, no scheduled jobs, and no cross-workspace operations are
