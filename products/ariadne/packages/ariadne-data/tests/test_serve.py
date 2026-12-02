@@ -346,8 +346,14 @@ def test_context_mcp_returns_pack_without_sql_by_default(tmp_path):
     assert pack["governed"] is False
     assert pack["served_revision"]
     for key in (
-        "datasets", "observed_values", "relationships", "filter_rules",
-        "required_policies", "near_metrics", "examples", "omissions",
+        "datasets",
+        "observed_values",
+        "relationships",
+        "filter_rules",
+        "required_policies",
+        "near_metrics",
+        "examples",
+        "omissions",
     ):
         assert isinstance(pack[key], list)
     assert all("sql" not in example["provenance"] for example in pack["examples"])
