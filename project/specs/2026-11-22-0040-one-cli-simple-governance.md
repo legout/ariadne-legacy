@@ -1,7 +1,9 @@
 # Specification 0040: One CLI, simple governance, guarded ad-hoc SQL (B1 + B2)
 
-**Status:** revision 4 **proposed** 2026-12-02; revision 3 stays the approved text until
-the owner approves r4 as written. r4 changes only B2 (§4.1.3.2, §4.2.3, §4.6, new §4.7,
+**Status:** owner-approved revision 4, 2026-12-02 ("approved", Pi conversation, after
+review of the written text in PR #342). Approval covers the written r4 text and plan
+0040-B2 r2 for ticketization; execution, integration and publication still need the
+owner. r4 changes only B2 (§4.1.3.2, §4.2.3, §4.6, new §4.7,
 §5, §6, §7, §8, §9) and leaves B1 untouched.
 
 **Owner decisions 2026-12-02** (Pi conversation; recorded on
