@@ -382,6 +382,81 @@ def test_enabled_budget_refuses_excess_before_retrieval(tmp_path):
     assert "evidence" in result.reason.lower()
 
 
+def test_entity_resolution_query_embedding_budget(valid_publication, tmp_path):
+    from typing import Any
+
+    from lumio_wiki import (
+        EntityEncoding,  # type: ignore[attr-defined]
+        EntityPolicy,  # type: ignore[attr-defined]
+        EntityQueryVector,  # type: ignore[attr-defined]
+        prepare_entity_vectors,  # type: ignore[attr-defined]
+    )
+
+    class Embedder:
+        model_info = lw.EmbeddingModelInfo("fixture-v1", 2)
+
+        def __init__(self):
+            self.calls = []
+            self.planner: Any = None
+
+        def embed(self, texts):
+            if self.planner is not None:
+                self.calls.append(self.planner.read("query")["ledger"]["query_embedding_requests"])
+            return [[1.0, 0.0] if "Alpha" in text else [0.0, 1.0] for text in texts]
+
+    embedder = Embedder()
+    encoding = EntityEncoding(embedder.model_info, "document:encode", "query:encode",
+                              "entity-title-alias-summary-v1")
+    policy = EntityPolicy(encoding, .6, .1, allow_query_encoding=True)
+    location = PublishedFilesystemLocation(valid_publication)
+    store = tmp_path / "entity-vectors"
+    prepare_entity_vectors(location.resolve(), store=store, encoding=encoding, embedder=embedder)
+    kwargs: Any = dict(config={"query_plan": {"work_budget_enabled": True}}, entity_store=store,
+                       entity_policy=policy, entity_embedder=embedder)
+    planner_class: Any = lw.QueryPlanner
+    planner = planner_class(location, tmp_path / "metered", entity_token_count=lambda _: 10,
+                              **kwargs)
+    embedder.planner = planner
+    req = _input("local", seeds=["new wording"], entity_resolution={"mode": "semantic"})
+    planner.start("query", req)
+    assert embedder.calls == [1]
+    assert planner.read("query")["ledger"]["query_embedding_requests"] == 1
+    planner.start("exact", _input("local", seeds=["Alpha"],
+                                 entity_resolution={"mode": "semantic"}))
+    assert planner.read("exact")["ledger"].get("query_embedding_requests", 0) == 0
+    vector = msgspec.to_builtins(EntityQueryVector(encoding, [1.0, 0.0]))
+    planner.start("supplied", _input("local", seeds=["new wording"],
+        entity_resolution={"mode": "semantic", "query_vectors": [vector]}))
+    assert planner.read("supplied")["ledger"].get("query_embedding_requests", 0) == 0
+    assert embedder.calls == [1]
+    over = planner_class(location, tmp_path / "over", entity_token_count=lambda _: 2001, **kwargs)
+    assert over.start("over", req).outcome == "budget_exhausted"
+    no_tokenizer = planner_class(location, tmp_path / "no-tokenizer", **kwargs)
+    unavailable = no_tokenizer.start("unavailable", req)
+    assert unavailable.outcome == "capability_unavailable"
+    assert unavailable.reason == "tokenizer_unavailable"
+    assert embedder.calls == [1]
+
+
+def test_entity_resolution_opt_in_and_cli_trace(publication, tmp_path, capsys):
+    planner = _planner(publication, tmp_path)
+    unchanged = planner.start("plain", _input("local", seeds=["Alpha"]))
+    assert "entity_resolution" not in unchanged.plan
+    request = _input("local", seeds=["Alpha"], entity_resolution={"mode": "lexical"})
+    resolved = planner.start("opt-in", request)
+    (trace,) = resolved.plan["entity_resolution"]
+    assert (trace["outcome"], trace["reason"], trace["seeded_entity_id"]) == (
+        "seeded_exact", "canonical-title", "entity:alpha"
+    )
+    assert resolved.plan["resolved_entity_ids"] == ["entity:alpha"]
+    args = ["query-plan", str(publication), "--state-dir", str(tmp_path / "cli"),
+            "--key", "one", "--input", json.dumps(request)]
+    assert main(args) == 0
+    assert json.loads(capsys.readouterr().out)["plan"]["entity_resolution"][0][
+        "seeded_entity_id"
+    ] == "entity:alpha"
+
+
 def test_cli_resumes_pinned_local_publication_not_current(publication, tmp_path, capsys):
     state = tmp_path / "requests"
     request = json.dumps(_input("basic"))

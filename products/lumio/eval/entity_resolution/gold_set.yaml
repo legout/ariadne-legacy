@@ -1,0 +1,66 @@
+version: 1
+name: synthetic-entity-resolution
+queries:
+  - query: What does Beacon Service route?
+    mention: Beacon Service
+    kind: exact
+    critical: true
+    expected_entity_id: entity:beacon
+    expected_outcome: seeded_exact
+    relevant_entity_ids: [entity:beacon]
+    relevant: [Beacon Service]
+    passages: ["Beacon Service#Overview"]
+  - query: Where are emergency messages archived?
+    mention: Beacon Store
+    kind: similar_name
+    critical: true
+    expected_entity_id: entity:beacon-store
+    expected_outcome: seeded_exact
+    relevant_entity_ids: [entity:beacon-store]
+    relevant: [Beacon Store]
+    passages: ["Beacon Store#Overview"]
+  - query: Which system routes emergency alerts to operators?
+    mention: emergency alert router
+    kind: paraphrase
+    critical: true
+    expected_entity_id: entity:beacon
+    expected_outcome: seeded_semantic
+    relevant_entity_ids: [entity:beacon]
+    relevant: [Beacon Service]
+    passages: ["Beacon Service#Overview"]
+  - query: What does Emergency Beacon route?
+    mention: Emergency Beacon
+    kind: alias
+    critical: true
+    expected_entity_id: entity:beacon
+    expected_outcome: seeded_exact
+    relevant_entity_ids: [entity:beacon]
+    relevant: [Beacon Service]
+    passages: ["Beacon Service#Overview"]
+  - query: What is the Beacon system?
+    mention: Beacon
+    kind: ambiguous
+    critical: true
+    expected_entity_id: null
+    expected_outcome: needs_clarification
+    relevant_entity_ids: [entity:beacon, entity:beacon-store]
+    relevant: [Beacon Service, Beacon Store]
+    passages: ["Beacon Service#Overview", "Beacon Store#Overview"]
+  - query: What is the unrelated windmill?
+    mention: windmill
+    kind: negative
+    critical: true
+    expected_entity_id: null
+    expected_outcome: needs_clarification
+    relevant_entity_ids: []
+    relevant: []
+    passages: []
+  - query: What is Secret Relay?
+    mention: Secret Relay
+    kind: hidden
+    critical: true
+    expected_entity_id: null
+    expected_outcome: needs_clarification
+    relevant_entity_ids: []
+    relevant: []
+    passages: []

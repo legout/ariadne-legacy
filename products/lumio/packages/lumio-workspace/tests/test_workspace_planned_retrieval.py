@@ -736,6 +736,24 @@ def test_budgeted_plan_preserves_scope_and_resume(workspace):
 
 
 @pytest.mark.parametrize("workspace", [False, True], indirect=True)
+def test_plan_entity_resolution_opt_in_respects_visibility_and_global(workspace):
+    config, token, _, _, _, _ = workspace
+    with TestClient(create_app(config), base_url="https://workspace.test") as client:
+        plain = {"question": "quiesce", "mode": "local", "seeds": ["Restart Runbook"]}
+        old = ok(client, token, "start", "old-entity", understanding=plain)
+        assert "entity_resolution" not in old["plan"]
+        query = {**plain, "entity_resolution": {"mode": "lexical"}}
+        result = ok(client, token, "start", "new-entity", understanding=query)
+        (trace,) = result["plan"]["entity_resolution"]
+        assert trace["outcome"] == "seeded_exact"
+        assert trace["reason"] == "alias"
+        hidden_absent(result)
+        forbidden = {"question": "quiesce", "mode": "global",
+                     "entity_resolution": {"mode": "lexical"}}
+        assert call(client, token, "start", "global-entity", understanding=forbidden)["isError"]
+
+
+@pytest.mark.parametrize("workspace", [False, True], indirect=True)
 def test_visible_ranking_counts_snippets_and_citations(workspace):
     config, token, _, _, _, _ = workspace
     query = {"question": "gateway", "mode": "basic", "limit": 20}

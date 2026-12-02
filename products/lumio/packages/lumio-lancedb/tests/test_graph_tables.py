@@ -550,6 +550,163 @@ def test_search_entity_candidates_fingerprint_optional(categorized_kb, tmp_path)
     assert candidates[0].entity.id == "entity:lancedb"
 
 
+def test_entity_resolution_gold_is_independent_and_authorized():
+    import msgspec
+
+    corpus = ROOT / "eval" / "entity_resolution"
+    gold = msgspec.yaml.decode((corpus / "gold_set.yaml").read_bytes())
+    kb, validation = load_knowledge_base(corpus / "kb")
+    assert validation.is_valid, [issue.message for issue in validation.issues]
+    authorized = {page.id for page in kb.pages if page.visibility == "public"}
+    assert gold["version"] == 1 and gold["name"]
+    assert {row["kind"] for row in gold["queries"]} == {
+        "exact", "alias", "paraphrase", "similar_name", "ambiguous", "negative", "hidden"
+    }
+    required = {"query", "mention", "kind", "critical", "expected_entity_id", "expected_outcome",
+                "relevant_entity_ids", "relevant", "passages"}
+    for row in gold["queries"]:
+        assert set(row) == required  # no scores, embeddings, or model outputs
+        assert set(row["relevant_entity_ids"]) <= authorized
+        assert row["expected_entity_id"] is None or row["expected_entity_id"] in authorized
+        if row["kind"] in {"negative", "hidden"}:
+            assert row["relevant_entity_ids"] == []
+
+
+def test_semantic_entity_resolution_preserves_model_scope_and_margin(tmp_path):
+    import msgspec
+    from lumio_lancedb import (
+        entity_candidates,  # type: ignore[attr-defined]
+        prepare_entity_vectors,  # type: ignore[attr-defined]
+    )
+    from lumio_wiki import (
+        EntityEncoding,  # type: ignore[attr-defined]
+        EntityPolicy,  # type: ignore[attr-defined]
+        EntityQueryVector,  # type: ignore[attr-defined]
+    )
+    from lumio_wiki.knowledge_base import _FilesystemKbSource, canonical_content
+    from lumio_wiki.location import (
+        MANIFEST_OBJECT,
+        PublishedFilesystemLocation,
+        published_pointer_path,
+        published_version_path,
+    )
+    from lumio_wiki.records import EmbeddingModelInfo
+    from lumio_wiki.s3_location import S3Pointer, build_published_manifest
+
+    root = tmp_path / "published"
+    version = published_version_path(root, "v1")
+    version.mkdir(parents=True)
+    files = {
+        "lumio.yaml": _CONTROL_V2.replace(
+            "  redirects:\n    entity:old-lumio: entity:lumio\n", ""
+        ),
+        "concepts/a.md": _entity_page("Alpha", "entity:a", ["library"], aliases=["First"]),
+        "concepts/b.md": _entity_page("Beta", "entity:b", ["library"]),
+        "concepts/h.md": _entity_page("Hidden", "entity:h", ["library"]),
+    }
+    for name, content in files.items():
+        path = version / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(content, encoding="utf-8")
+    manifest = build_published_manifest(
+        "v1", fingerprint_sources(version).digest, canonical_content(_FilesystemKbSource(version))
+    )
+    (version / MANIFEST_OBJECT).write_bytes(msgspec.json.encode(manifest))
+    published_pointer_path(root).write_bytes(msgspec.json.encode(S3Pointer(version="v1")))
+    snapshot = PublishedFilesystemLocation(root).resolve()
+    snapshot = snapshot._authorized_view(
+        [page for page in snapshot.pages if page.title != "Hidden"], "fixture-readers"
+    )
+
+    class FixtureEmbedder:
+        model_info = EmbeddingModelInfo("fixture-v1", 2)
+
+        def __init__(self):
+            self.calls = []
+
+        def embed(self, texts):
+            self.calls.append(list(texts))
+            vectors = {
+                "Alpha\nFirst\nAlpha summary.": [1.0, 0.0],
+                "Beta\nBeta summary.": [0.0, 1.0],
+                "Hidden\nHidden summary.": [4.0, 3.0],
+                "novel wording": [4.0, 3.0],
+            }
+            return [vectors[text] for text in texts]
+
+    embedder = FixtureEmbedder()
+    encoding = EntityEncoding(embedder.model_info, "document:encode", "query:encode",
+                              "entity-title-alias-summary-v1")
+    policy = EntityPolicy(encoding, 0.60, 0.10, allow_query_encoding=True)
+    store = tmp_path / "vectors"
+    prepare_entity_vectors(snapshot, store=store, encoding=encoding, embedder=embedder)
+    assert sorted(text for call in embedder.calls for text in call) == [
+        "Alpha\nFirst\nAlpha summary.", "Beta\nBeta summary."
+    ]
+    embedder.calls.clear()
+    args = dict(store=store, mode="semantic", policy=policy, embedder=embedder)
+    exact = entity_candidates(snapshot, "First", **args)
+    assert (exact.outcome, exact.reason, exact.seeded_entity_id) == (
+        "seeded_exact", "alias", "entity:a"
+    )
+    assert not embedder.calls
+
+    def supplied(values, descriptor=encoding):
+        return entity_candidates(
+            snapshot, query_vector=EntityQueryVector(descriptor, values), **args
+        )
+
+    result = supplied([4.0, 3.0])
+    assert (result.outcome, result.reason, result.seeded_entity_id) == (
+        "seeded_semantic", "score_and_margin", "entity:a"
+    )
+    assert result.top_score == pytest.approx(0.8)
+    assert result.runner_up_score == pytest.approx(0.6)
+    assert result.margin == pytest.approx(0.2)
+    ambiguous = supplied([12.0, 11.0])
+    assert (ambiguous.outcome, ambiguous.reason, ambiguous.seeded_entity_id) == (
+        "needs_clarification", "margin_not_above_threshold", None
+    )
+    assert ambiguous.top_score == pytest.approx(12 / 16.278820596, abs=1e-5)
+    assert ambiguous.runner_up_score == pytest.approx(11 / 16.278820596, abs=1e-5)
+    negative = supplied([-1.0, -1.0])
+    assert (negative.outcome, negative.reason, negative.seeded_entity_id) == (
+        "needs_clarification", "score_not_above_threshold", None
+    )
+    assert not embedder.calls
+    for descriptor, reason in [
+        (EntityEncoding(EmbeddingModelInfo("other", 2), encoding.document_role,
+                        encoding.query_role, encoding.preprocessing), "model_mismatch"),
+        (EntityEncoding(encoding.model, "other", encoding.query_role,
+                        encoding.preprocessing), "role_mismatch"),
+        (EntityEncoding(encoding.model, encoding.document_role, encoding.query_role,
+                        "other"), "preprocessing_mismatch"),
+    ]:
+        mismatch = supplied([4.0, 3.0], descriptor)
+        assert (mismatch.outcome, mismatch.reason, mismatch.seeded_entity_id) == (
+            "capability_unavailable", reason, None
+        )
+    denied = entity_candidates(snapshot, "novel wording", store=store, mode="semantic",
+                               policy=EntityPolicy(encoding, .6, .1), embedder=embedder)
+    assert (denied.outcome, denied.reason, denied.seeded_entity_id) == (
+        "capability_unavailable", "query_encoding_denied", None
+    )
+    missing = entity_candidates(snapshot, query_vector=EntityQueryVector(encoding, [4.0, 3.0]),
+                                **{**args, "store": tmp_path / "missing"})
+    assert (missing.outcome, missing.reason, missing.seeded_entity_id) == (
+        "capability_unavailable", "corpus_vectors_unavailable", None
+    )
+    assert not embedder.calls
+    before = {p: p.read_bytes() for p in version.rglob("*") if p.is_file()}
+    encoded = entity_candidates(snapshot, "novel wording", **args)
+    assert (encoded.outcome, encoded.seeded_entity_id) == ("seeded_semantic", "entity:a")
+    assert encoded.top_score == pytest.approx(result.top_score)
+    assert encoded.runner_up_score == pytest.approx(result.runner_up_score)
+    assert encoded.margin == pytest.approx(result.margin)
+    assert embedder.calls == [["novel wording"]]
+    assert before == {p: p.read_bytes() for p in version.rglob("*") if p.is_file()}
+
+
 def test_graph_retrieval_bounds_identical_across_zero_index_and_lancedb(categorized_kb, tmp_path):
     """AC6: authorization + traversal bounds identical across adapters.
 
