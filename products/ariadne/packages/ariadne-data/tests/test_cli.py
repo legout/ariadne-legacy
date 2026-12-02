@@ -170,7 +170,7 @@ def _native_metric_page(metric: str, policies: tuple[str, ...]) -> str:
     )
 
 
-def _selector_text() -> str:
+def _selector_text(support_revision: int = 4) -> str:
     """The revision-4 integrated selector: the §10.1 opt-in plus the authored
     binding inventory classifying every metric's complete typed closure."""
     bindings = "".join(
@@ -183,12 +183,13 @@ def _selector_text() -> str:
     )
     return (
         "version: 1\nmode: integrated\nsubtree: knowledge\n"
-        f"namespace: {NAMESPACE}\nprofile: ariadne-context/1\nsupport_revision: 4\n"
+        f"namespace: {NAMESPACE}\nprofile: ariadne-context/1\n"
+        f"support_revision: {support_revision}\n"
         f"policy_bindings:\n  version: 1\n  bindings:\n{bindings}"
     )
 
 
-def create_git_demo_project(root: Path) -> tuple[Path, Path]:
+def create_git_demo_project(root: Path, support_revision: int = 4) -> tuple[Path, Path]:
     """Build and human-admit the synthetic retail project as one real native
     Knowledge Base: the public initializer scaffolds ``knowledge/`` (explicit
     namespace and machine-local private profile, actual Control File + Source
@@ -242,7 +243,9 @@ def create_git_demo_project(root: Path) -> tuple[Path, Path]:
         page = kb / rel
         page.parent.mkdir(parents=True, exist_ok=True)
         page.write_text(content, encoding="utf-8")
-    (root / "context_integration.yaml").write_text(_selector_text(), encoding="utf-8")
+    (root / "context_integration.yaml").write_text(
+        _selector_text(support_revision), encoding="utf-8"
+    )
     tracked = [
         "AGENTS.md",
         ".env.example",
@@ -290,6 +293,11 @@ def create_git_demo_project(root: Path) -> tuple[Path, Path]:
 def served(tmp_path_factory):
     """A synthetic retail project with its exact validated Git revision admitted."""
     return create_git_demo_project(tmp_path_factory.mktemp("cli") / "project")
+
+
+@pytest.fixture(scope="module")
+def served_v5(tmp_path_factory):
+    return create_git_demo_project(tmp_path_factory.mktemp("cli-v5") / "project", 5)
 
 
 def run_cli(served, _unused_path, *args, stdin=None):
@@ -396,6 +404,58 @@ def test_sql_refuses_unsafe_statements(served, tmp_path, capsys, query, expected
     assert refusal["result"] == {"status": "refused", "complete": False, "returned_rows": 0}
     assert refusal["persistence"] == {"status": "not_saved"}
     assert query not in captured.err
+
+
+def test_sql_from_first_and_window_over_served_table(served_v5, tmp_path, capsys):
+    queries = [
+        ("FROM demo.main.orders SELECT count(*) AS n", [{"n": 500}]),
+        (
+            "SELECT order_id, row_number() OVER (ORDER BY order_id) AS n "
+            "FROM demo.main.orders QUALIFY n <= 2 ORDER BY order_id",
+            [{"order_id": 1, "n": 1}, {"order_id": 2, "n": 2}],
+        ),
+    ]
+    for query, rows in queries:
+        assert run_cli(served_v5, tmp_path, "sql", query) == 0
+        result = json.loads(capsys.readouterr().out)
+        assert result["rows"] == rows
+        assert result["governed"] is False
+        assert result["served_revision"]
+        assert len(result["tables"]) == 1
+        assert result["tables"][0]["name"] == "demo.main.orders"
+        assert result["tables"][0]["resource"].startswith("ariadne://table/")
+        assert all(p["policy_applicability"] != "enforced" for p in result["policies"])
+
+
+def test_sql_rejects_nested_unlisted_function(served_v5, tmp_path, capsys):
+    query = "WITH x AS (SELECT md5('secret') AS v) SELECT v FROM x"
+    assert run_cli(served_v5, tmp_path, "sql", query) == 1
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    refusal = json.loads(captured.err)
+    assert refusal["error"]["code"] == "sql_function_not_allowed"
+    assert refusal["rows"] == []
+    assert query not in captured.err
+
+
+def test_sql_current_date_rejects_column_ambiguity(served_v5, tmp_path, capsys):
+    query = "WITH x AS (SELECT 1 AS current_date) SELECT current_date FROM x"
+    assert run_cli(served_v5, tmp_path, "sql", query) == 1
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    refusal = json.loads(captured.err)
+    assert refusal["error"]["code"] == "sql_current_date_ambiguous"
+    assert refusal["rows"] == []
+    assert run_cli(served_v5, tmp_path, "sql", "SELECT current_date AS d") == 0
+    result = json.loads(capsys.readouterr().out)
+    assert re.fullmatch(r"\d{4}-\d{2}-\d{2}", result["rows"][0]["d"])
+
+
+def test_sql_save_flag_is_not_accepted_in_b2(served_v5, tmp_path, capsys):
+    assert run_cli(served_v5, tmp_path, "sql", "SELECT 1", "--save", "x") == 1
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert json.loads(captured.err)["error"]["type"] == "UsageError"
 
 
 # --- All five commands: parity with the runtime + the one-value JSON contract --
