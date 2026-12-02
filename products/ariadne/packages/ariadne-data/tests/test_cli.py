@@ -349,8 +349,8 @@ def project_refs(served):
     ],
     ids=["operators", "aggregate", "window", "math", "date", "string", "system-macros"],
 )
-def test_sql_allowed_function_classes(served, tmp_path, capsys, query, rows):
-    code = run_cli(served, tmp_path, "sql", query)
+def test_sql_allowed_function_classes(served_v5, tmp_path, capsys, query, rows):
+    code = run_cli(served_v5, tmp_path, "sql", query)
     captured = capsys.readouterr()
     assert code == 0, captured.err
     result = json.loads(captured.out)
@@ -393,8 +393,8 @@ def test_sql_allowed_function_classes(served, tmp_path, capsys, query, rows):
         ("SELECT * FROM demo.main.not_served", "relation_not_served"),
     ],
 )
-def test_sql_refuses_unsafe_statements(served, tmp_path, capsys, query, expected):
-    code = run_cli(served, tmp_path, "sql", query)
+def test_sql_refuses_unsafe_statements(served_v5, tmp_path, capsys, query, expected):
+    code = run_cli(served_v5, tmp_path, "sql", query)
     captured = capsys.readouterr()
     assert code == 1
     assert captured.out == ""
