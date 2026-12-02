@@ -8,10 +8,10 @@ One **foreman** agent session runs this project. It triages GitHub issues, route
 - Setup: `uv sync` (all workspace members; see `CONTRIBUTING.md`).
 - Focused test (serial, never `-n auto`; RAM and `/tmp` are tight):
   - Ariadne Core: `cd products/ariadne/packages/ariadne-data && PYTHONPATH=../../../.. uv run pytest -q --basetemp=/tmp/<issue>-bt tests/<file>.py` (tests import `integration`; CI runs them pair-installed), then delete the basetemp.
-  - Lumio: `cd products/lumio && uv run pytest -q packages/<member>/tests/<file>.py`.
+  - Lumio: `cd products/lumio && uv run pytest -q packages/<member>/tests/<file>.py`; for a test that reaches Community Reports put `--package lumio-wiki --extra communities` before `pytest` (plain `uv sync` omits `networkx`).
   - Shared: `uv run pytest -q tests/<file>.py` from the root.
-  - Lint the touched area with its own config: `uv run ruff check .` in the root, `products/lumio`, or `products/ariadne/packages/ariadne-data` (with `--extra dev`).
-- Full gate (CI): the `CI` workflow (`.github/workflows/ci.yml`): root, Lumio native and Core pair-installed suites plus ruff on Python 3.12 and 3.14. Workers do not run it locally; the PR run is the gate. `docs` deploys Pages on `main` only and is not a PR gate.
+  - Lint the touched area with its own config: `uv run ruff check .` in the root, `products/lumio`, or `products/ariadne/packages/ariadne-data`: `uv run --extra dev ruff check .`.
+- Full gate (CI): the `CI` workflow (`.github/workflows/ci.yml`: root, Lumio native and Core pair-installed suites plus ruff on Python 3.12 and 3.14) and the `lumio-lancedb-wheel` workflow. Both skip PRs that change only `docs/**`, `project/**`, `products/*/project/**` or `products/ariadne/docs/**`; a push to `main` runs everything. Workers do not run them locally; the PR runs are the gate. `docs` (Pages, `main` only) and the tag-triggered `publish` and `release` workflows are not PR gates.
 - Sources of truth: `products/ariadne/CONTEXT.md` and `products/lumio/CONTEXT.md` (see `CONTEXT-MAP.md`); ADRs in `project/adr/`, `products/ariadne/project/adr/`, `products/lumio/project/adr/`; specs and plans in `project/specs/`, `project/plans/` and `products/<product>/project/`; the artifact map in `project/agents/artifacts.md`. If they conflict with each other or with an issue, stop and ask the foreman.
 
 ## Authority (owner grant)
@@ -62,7 +62,7 @@ One issue produces one branch (`issue/<n>-<slug>`) and one PR, whose body says `
   - before you add a test, extend an existing one if it fits.
 - Run only the checks your brief assigns. Do not rerun a check that is already green unless something relevant changed.
 - Run slow commands (full suites, builds, `gh run watch`) in the background where your host allows it, and never sleep-poll.
-- **Talking to the foreman** happens on GitHub: post the comment your role asks for, run the wake-up step if your brief specifies one, then end your turn.
+- **Talking to the foreman** happens on GitHub: post the comment your role asks for. If the brief assigns an attempt, include `Foreman-Attempt: <uuid>` and `Foreman-SHA: <full SHA>` on separate lines (the actual commit covered by the report; explain if a blocked preflight has none). Run the wake-up step if specified, then end your turn.
 - Workers are child sessions. Do not run `memo` or write shared memory, wiki, or knowledge notes; global "parent session" rules do not apply to you.
 - Workers never start other factory workers, merge, push to `main`, edit labels, or close issues.
 
@@ -81,7 +81,7 @@ One issue produces one branch (`issue/<n>-<slug>`) and one PR, whose body says `
    - each acceptance criterion marked ✅ with evidence, or ❌ with the reason;
    - any checks you skipped;
    - one line of extra ideas.
-6. End your turn. A fix pass, if any, arrives as a follow-up message.
+6. End your turn. A fresh worker handles any next pass.
 
 ## Read-only workers (reviewer, verifier)
 
