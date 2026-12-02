@@ -746,7 +746,7 @@ def test_plan_entity_resolution_opt_in_respects_visibility_and_global(workspace)
         result = ok(client, token, "start", "new-entity", understanding=query)
         (trace,) = result["plan"]["entity_resolution"]
         assert trace["outcome"] == "seeded_exact"
-        assert trace["reason"] == "alias"
+        assert trace["reason"] == "canonical-title"
         hidden_absent(result)
         forbidden = {
             "question": "quiesce",
