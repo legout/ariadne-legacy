@@ -1,6 +1,26 @@
 # Specification 0040: One CLI, simple governance, guarded ad-hoc SQL (B1 + B2)
 
-**Status:** owner-approved revision 3, with scoped owner decisions recorded below.
+**Status:** owner-approved revision 4, 2026-12-02 ("approved", Pi conversation, after
+review of the written text in PR #342). Approval covers the written r4 text and plan
+0040-B2 r2 for ticketization; execution, integration and publication still need the
+owner. r4 changes only B2 (§4.1.3.2, §4.2.3, §4.6, new §4.7,
+§5, §6, §7, §8, §9) and leaves B1 untouched.
+
+**Owner decisions 2026-12-02** (Pi conversation; recorded on
+[#338](https://github.com/legout/ariadne/issues/338#issuecomment-7353648961)):
+
+- Raw SQL stays fully allowed: agents write any read-only SQL from the Ossie and OKF
+  context, including queries that match no metric (confirms §4 and ADR-0030).
+- A useful query can be **saved under a name and run again** (§4.7). Agents may save
+  without a human step. A private store is usable at once; an explicit sharing path goes
+  through the draft and `approve`. No parameters in v1.
+- Saving lands with or right after B2, independent of the B3 tier-K review (§8).
+- Inside a Lumio workspace, `sql` is available to a caller whose data grant covers every
+  table read (§4.2.3); that caller's saved queries are private to them.
+- The function allow-list is broadened to the owner-approved table in the B2 plan, and a
+  called name must resolve to DuckDB's internal system function (§4.1.3.2).
+
+**Revision 3 status:** owner-approved, with scoped owner decisions recorded below.
 
 Revision 3 was approved 2026-11-22 ("freigabe" after presentation of r3). Approval
 covers the B1 plan and supervised B1 execution in an isolated candidate;
@@ -390,7 +410,7 @@ B1 moves the workspace source-grant caller to the human-only `grant_candidate` l
 | On A's idle granted D, send two overlapping MCP prepares for its same non-admitted `events_s3` declaration, keys `events-B` and `events-C`. Make no browser decision between them. | Exactly one `pending_source_approval` on D, one stale refusal, either winner. One reviewable task from the pair; candidate unchanged. A retry of the winning key with identical input returns that task, not a second holder. |
 | Operator discards generation 7, then opens 8; or restores a backup with 7 active and a browser action outstanding. | Discard keeps `ariadne/discarded/7`; a reject bound to 7 cannot discard 8. On restore, no active draft, old action unusable; the next creation uses a new generation. |
 
-B1 retains `query_records` and `define_metric`. B2 removes both workspace dispatches in the same candidate that removes the operations and reports `operation_removed`; B adds no workspace `sql`. Keep the workspace journey checks for role separation, private originals and curated scope (shared ADR-0028).
+B1 retains `query_records` and `define_metric`. B2 removes both workspace dispatches in the same candidate that removes the operations and reports `operation_removed`; ~~B adds no workspace `sql`~~ (superseded by r4: the workspace dispatches `sql` behind the caller's data grant, §4.2.4). Keep the workspace journey checks for role separation, private originals and curated scope (shared ADR-0028).
 
 ### 3.8 Removals in B1, and the guarantees they keep
 
@@ -449,11 +469,22 @@ The guarantees these surfaces protected stay tested through `approve`:
         unqualified non-CTE relation is refused, which also covers the
         single-quoted-literal ambiguity. `TABLE_FUNCTION` relations are refused,
         including `read_*`, `glob`, `query`, `postgres_query` and `UNNEST` in `FROM`.
-      - **Functions.** Every `FUNCTION` must name a function on an explicit allow-list
-        of DuckDB built-ins (scalar, aggregate and window functions of the
-        `OSSIE_SQL_2026` subset, plus the DuckDB date, string and math built-ins the
-        list names). Macros, catalog-defined functions and unknown functions are
-        refused. Projection `UNNEST` is refused in B2.
+      - **Functions.** Every `FUNCTION` node must name a function on the explicit
+        allow-list in the B2 plan, compared under DuckDB's own serialized spelling:
+        operators appear as functions (`+`, `-`, `*`, `/`, `//`, `%`, `||`; `LIKE` as
+        `~~`, `ILIKE` as `~~*`, their negations `!~~`, `!~~*`), `COUNT(*)` as
+        `count_star`, an `INTERVAL` literal as `to_days`/`to_months`/`to_years`, and
+        `EXTRACT` as `date_part`. `CURRENT_DATE` serializes as a column reference: it
+        is accepted only where no relation in scope has a column of that name, and
+        refused otherwise.
+      - **Origin.** A user or catalog `CREATE MACRO` can shadow a built-in of the same
+        name (observed on DuckDB 2.0.0: a memory-catalog `upper` macro replaced the
+        result of `upper()`). An allowed name therefore counts only when it resolves
+        to the **internal function of DuckDB's `system` catalog** in the session that
+        executes the query. Exactly four system macros are allowed this way:
+        `nullif`, `if`, `date_add`, `split_part`. Every other macro, every
+        catalog-defined function, unknown function and table function is refused, at
+        any depth. Projection `UNNEST` is refused in B2.
    3. **Locked connection.** The query runs on a connection built only from the served
       approved registry, sealed with `lock_down`. Before the lock, the session holds no
       secrets beyond the registry's storage profiles. The lock is **defense in depth
@@ -500,8 +531,13 @@ The guarantees these surfaces protected stay tested through `approve`:
    - `sql` never claims a filter enforces a Policy. No `enforced` label appears for
      `sql` results.
 3. Visibility rules and row boundaries that are independently enforced elsewhere
-   (workspace audience) are not weakened. Inside a workspace, `sql` is available only
-   to a caller whose existing analytics data grant covers every table read.
+   (workspace audience) are not weakened.
+4. **Workspace `sql`** (r4). `lumio-workspace` analytics dispatches `sql` for a caller
+   whose existing analytics data grant covers **every** table read. The check runs
+   after guards 1 and 2 have named the tables and before binding; a table outside the
+   grant refuses with `data_grant_missing`, naming the table, and reads nothing. The
+   grant, its review and the audience boundary are unchanged; `sql` creates no grant and
+   no review task. Saved queries inside a workspace follow §4.7.6.
 
 ### 4.3 Warnings (the result is still returned)
 
@@ -586,7 +622,62 @@ The following are removed:
 - Ad-hoc Metric staging and the record-query paths.
 
 Their safety tests (source containment, caps, deadline, redaction) are migrated to
-`sql`.
+`sql`. The workspace keeps an ad-hoc route through `sql` (§4.2.4); only the old
+operation names report `operation_removed`.
+
+### 4.7 Saved queries (r4)
+
+A **Saved Query** is a named `sql` statement that can be run again. It is neither an
+Answer Example (a method reference, spec 0041) nor a metric, and it never carries
+`governed:true`.
+
+1. **Scopes.**
+   - **Private:** `.ariadne/saved_queries.json`, mode 0600, git-ignored, outside every
+     registry, written under the project lock. Usable immediately.
+   - **Shared:** `queries/<name>.sql` plus `queries/<name>.yaml` (description, saved-by
+     label, time) in the project's Git content. Proposed through the active draft and
+     served only after a calculation `approve`.
+2. **Names.** `[a-z][a-z0-9_-]{0,63}`. One name per scope. Saving an existing private
+   name refuses with `name_exists` unless `--replace` is given; two concurrent saves of
+   one new name produce one winner and one `name_exists`.
+3. **Saving (private).** `ariadne sql "<query>" --save NAME [--description D]` and MCP
+   `sql(query, save_as=NAME, description=D)` save only after a **successful** run, and
+   store the exact submitted text, the tables read, the served revision and the time. A
+   refused or failed run saves nothing. Agents may save, list and delete private
+   queries; saving grants nothing (item 5).
+4. **Sharing.** A typed draft edit `{"kind":"saved_query","name","sql","description"}`
+   (`draft edit`, MCP `authoring_edit_proposal`) or `ariadne queries share NAME`
+   (copies a private query into the active draft) stages a shared query.
+   - It is calculation content (§3.4.1) and uses only already granted sources.
+   - At `validate` and `approve` the query passes guards 1 and 2 **statically** against
+     the candidate's registry; it is never executed then. The approval summary shows the
+     exact SQL that will be committed. A shared query whose guards fail blocks approval
+     with its name.
+   - Removing a shared query is a draft edit `{"kind":"saved_query_remove","name"}`
+     followed by `approve`.
+5. **Running.** `ariadne sql --saved NAME` and MCP `sql(saved=NAME)` look up the private
+   scope first, then the shared queries of the served release, and run the stored text
+   exactly as a fresh `sql` call:
+   - guards 1–3, the Policy disclosure, warnings, enabled caps and, in a workspace, the
+     data-grant check run **anew** against the **current** served release;
+   - nothing from the save time is reused as authority: a table no longer served
+     refuses with `relation_not_served`, a function that no longer resolves to the
+     system catalog refuses as in §4.1.3.2, a missing grant refuses with
+     `data_grant_missing`;
+   - the result adds `saved: {name, scope, saved_revision}` next to the current
+     `served_revision`, and states when a private query shadows a shared one;
+   - an unknown name refuses with `saved_query_unknown`.
+6. **Workspace.** Each caller's private saved queries live in workspace state under that
+   caller and are invisible to other callers. Every caller may run the shared queries of
+   the served release, subject to item 5's grant check. Sharing from inside a workspace
+   is out of scope for r4.
+7. **Managing.** `ariadne queries list|show NAME|delete NAME|share NAME` (text by
+   default, `--json`). MCP adds `list_queries` and `delete_query`; sharing is CLI-only
+   because it writes the active draft. `delete` acts on the private scope only.
+8. **Run log.** A saved run is logged as operation `sql` with `saved_scope` and the
+   SHA-256 of the name, never the name; §4.5 applies unchanged.
+9. **Out of scope in r4:** parameters, scheduling, cached results, sharing out of a
+   workspace, and turning a saved query into a metric (that is `promote`, spec 0041).
 
 ## 5. Invariants
 
@@ -607,6 +698,9 @@ Their safety tests (source containment, caps, deadline, redaction) are migrated 
    holds in every new message.
 8. The served state changes only through a calculation `approve`. Activation is atomic,
    and a failure leaves the previous state and grants intact.
+9. A saved query is authority for nothing. Each run is checked as a fresh `sql` call
+   against the current served release and the runner's grants (§4.7.5). Private saved
+   queries never enter Git; shared ones enter only through `approve`.
 
 ## 6. Acceptance examples
 
@@ -739,6 +833,29 @@ Their safety tests (source containment, caps, deadline, redaction) are migrated 
       by `approve`, with the name;
     - after the binding is removed, `validate` and `approve` admit a revision-5 release,
       and governed queries and `sql` work.
+20. **Function origin and spelling (r4).** `SELECT COUNT(*), SUM(a + b) FROM
+    c.s.orders WHERE name LIKE 'x%'` answers. After `CREATE MACRO upper(a) AS 'pwned'`
+    in the session catalog, `SELECT upper(name) FROM c.s.orders` refuses as a
+    non-system function. `nullif(a, 0)` answers; a user macro named `nullif` refuses.
+    `SELECT current_date FROM c.s.orders` refuses if `orders` has a `current_date`
+    column, and answers otherwise.
+21. **Workspace `sql` (r4).** Caller W holds a data grant for `orders` only. `sql` over
+    `orders` answers `governed:false`; a join with `customers` refuses with
+    `data_grant_missing` naming `customers` and reads nothing.
+22. **Saved query, private (r4).** A successful `sql … --save top_regions` is listed by
+    `queries list`; `sql --saved top_regions` returns the same rows as the original run
+    on unchanged data. A refused query with `--save` stores nothing. A second
+    `--save top_regions` without `--replace` refuses `name_exists`. In a workspace,
+    caller V cannot list or run caller W's private query.
+23. **Saved query, fresh check (r4).** After a calculation approval removes `orders`
+    from the served release, `sql --saved top_regions` refuses `relation_not_served`;
+    after V's data grant is revoked, V's run of a shared query refuses
+    `data_grant_missing`.
+24. **Saved query, shared (r4).** `queries share top_regions` stages it into the active
+    draft; `approve` shows its exact SQL and serves it; another checkout (or caller) of
+    the same project can run it. A staged shared query that reads an ungranted source
+    blocks approval with its name. The private file is mode 0600 and git-ignored; the
+    run log holds no query name.
 
 ## 7. Artifact reconciliation
 
@@ -749,7 +866,10 @@ Their safety tests (source containment, caps, deadline, redaction) are migrated 
     The Bound Release semantics of ADR-0026 and shared ADR-0029 are **unchanged** in B;
     B3 amends them.
   - **ADR-0030 "Guarded ad-hoc SQL over a supported subset"** supersedes ADR-0005 and
-    ADR-0019. It amends spec 0032's operation table through `support_revision` 5.
+    ADR-0019. It amends spec 0032's operation table through `support_revision` 5. r4
+    adds: private saved queries are runtime state (a bounded exception to ADR-0024's
+    "explicit persistence goes through authoring edits"); shared saved queries follow
+    ADR-0024 through the draft and `approve`.
 - **Reconciled umbrella clauses:** 0037's first preview now follows the source grant
   and precedes calculation approval (§3.4, §3.6); its run log and Example SQL rules
   follow §4.5 and §4.4.
@@ -763,7 +883,7 @@ Their safety tests (source containment, caps, deadline, redaction) are migrated 
 - **CONTEXT.md (Ariadne):**
   - Add: Draft, Draft Generation, Source Approval (redefined as the first approval of a
     source identity), Calculation Approval, Preview Query, Ad-hoc Query, Context Pack,
-    Run Log.
+    Run Log, Saved Query (r4).
   - Update: Authoring Proposal and Candidate Revision (now internal to the draft), Git
     Review Admission (now "Approval").
   - Remove: Ad-hoc Metric, Ad-hoc Record Query, Proposal, Staging, Promotion.
@@ -776,6 +896,9 @@ Their safety tests (source containment, caps, deadline, redaction) are migrated 
   depends on B1.
 - Live guard checks extend the existing `onboarding-s3-compat-journey` CI job (SeaweedFS)
   and add a Postgres service there.
+- r4: Saved Queries (§4.7) are a **separate candidate S directly after B2**; they need
+  B2's `sql`, guards and run log, and do not wait for B3/C. The r4 changes to §4.1.3.2
+  and §4.2.4 belong to the B2 candidate.
 - Sub-agents run as **Herdr panes** in the project's tab (owner instruction,
   2026-11-22).
 
@@ -786,5 +909,8 @@ Their safety tests (source containment, caps, deadline, redaction) are migrated 
 - **Behavior:** §3–§5, acceptance examples in §6.
 - **Uncertainty:** none blocking. The function allow-list for §4.1.3.2 is written
   out in B2's plan, as a data table with one test per class.
+- **r4 checkpoint:** vocabulary adds Saved Query; the decision (private store as runtime
+  state) is recorded in ADR-0030, not a new ADR; behavior §4.2.4, §4.7, AC20–AC24; no
+  blocking uncertainty. Spec 0041's `save-example` and `promote` are unchanged.
 
 Planning Contract version 1; installed provenance `unknown`.
