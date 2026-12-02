@@ -310,6 +310,64 @@ def private(tmp_path_factory):
     return Facade(tmp / "semantic_layer", tmp / "context_layer", db), db
 
 
+def test_sql_mcp_returns_cli_success_object(tmp_path, capsys):
+    from mcp.types import CallToolResult, TextContent
+
+    from tests.mcp_inproc import build
+    from tests.test_cli import create_git_demo_project, run_cli
+
+    served_v5 = create_git_demo_project(tmp_path / "project", 5)
+    project, _db = served_v5
+    query = "SELECT count(*) AS n FROM demo.main.orders"
+    response = asyncio.run(build(project).call_tool("sql", {"query": query}))
+    assert isinstance(response, CallToolResult)
+    assert response.is_error is False
+    assert len(response.content) == 1
+    assert isinstance(response.content[0], TextContent)
+    actual = json.loads(response.content[0].text)
+    assert run_cli(served_v5, tmp_path, "sql", query) == 0
+    expected = json.loads(capsys.readouterr().out)
+    assert actual == expected
+
+
+def test_context_mcp_returns_pack_without_sql_by_default(tmp_path):
+    from mcp.types import CallToolResult, TextContent
+
+    from tests.mcp_inproc import build
+    from tests.test_cli import create_git_demo_project
+
+    project, _db = create_git_demo_project(tmp_path / "project", 5)
+    response = asyncio.run(build(project).call_tool("context", {"question": "orders"}))
+    assert isinstance(response, CallToolResult)
+    assert response.is_error is False
+    assert len(response.content) == 1
+    assert isinstance(response.content[0], TextContent)
+    pack = json.loads(response.content[0].text)
+    assert pack["governed"] is False
+    assert pack["served_revision"]
+    for key in (
+        "datasets", "observed_values", "relationships", "filter_rules",
+        "required_policies", "near_metrics", "examples", "omissions",
+    ):
+        assert isinstance(pack[key], list)
+    assert all("sql" not in example["provenance"] for example in pack["examples"])
+
+
+@pytest.mark.parametrize("operation", ["define_metric", "query_records"])
+def test_removed_mcp_operations_direct_call_names_sql(tmp_path, operation):
+    from tests.mcp_inproc import call
+    from tests.test_cli import create_git_demo_project
+
+    project, _db = create_git_demo_project(tmp_path / "project", 5)
+    arguments = {"definition": {}} if operation == "define_metric" else {"request": {}}
+    is_error, refusal = call(project, operation, arguments)
+    assert is_error
+    assert isinstance(refusal, dict)
+    assert refusal["error"]["code"] == "operation_removed"
+    assert operation in refusal["error"]["message"]
+    assert "sql" in refusal["error"]["message"]
+
+
 def rows_by_region(result, column):
     return {row["region"]: row[column] for row in result["rows"]}
 

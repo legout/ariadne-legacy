@@ -458,6 +458,25 @@ def test_sql_save_flag_is_not_accepted_in_b2(served_v5, tmp_path, capsys):
     assert json.loads(captured.err)["error"]["type"] == "UsageError"
 
 
+def test_sql_discloses_table_and_advisory_policy_shape(served_v5, tmp_path, capsys):
+    query = "SELECT count(*) AS n FROM demo.main.orders"
+    assert run_cli(served_v5, tmp_path, "sql", query) == 0
+    result = json.loads(capsys.readouterr().out)
+    assert result["rows"] == [{"n": 500}]
+    assert result["columns"] == ["n"]
+    assert len(result["tables"]) == len(result["policies"]) == 1
+    table = result["tables"][0]
+    assert set(table) == {"name", "resource"}
+    assert table["name"] == "demo.main.orders"
+    assert table["resource"].startswith("ariadne://table/")
+    policy = result["policies"][0]
+    assert policy["resource"] == table["resource"]
+    assert policy["policy_applicability"] in ("advisory", "unknown")
+    assert isinstance(policy["direct"], list)
+    assert isinstance(policy["candidates"], list)
+    assert "enforced" not in json.dumps(result["policies"])
+
+
 # --- All five commands: parity with the runtime + the one-value JSON contract --
 
 
