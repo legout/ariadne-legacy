@@ -315,6 +315,89 @@ def project_refs(served):
     return run_git(project, "for-each-ref", "--format=%(refname)=%(objectname)", "refs/heads")
 
 
+# B2's function classes use the plan's independent examples.
+@pytest.mark.parametrize(
+    ("query", "rows"),
+    [
+        ("SELECT 2 + 3 AS v, 'abc' LIKE 'a%' AS matches", [{"v": 5, "matches": True}]),
+        (
+            "WITH x AS (SELECT 1 AS v UNION ALL SELECT 2 UNION ALL SELECT 3) "
+            "SELECT COUNT(*) AS n, quantile_cont(v, 0.5) AS q FROM x",
+            [{"n": 3, "q": 2.0}],
+        ),
+        (
+            "WITH x AS (SELECT 10 AS v UNION ALL SELECT 20) "
+            "SELECT v, ROW_NUMBER() OVER (ORDER BY v) AS n FROM x ORDER BY v",
+            [{"v": 10, "n": 1}, {"v": 20, "n": 2}],
+        ),
+        ("SELECT ABS(-3) AS v", [{"v": 3}]),
+        (
+            "SELECT YEAR(DATE '2024-01-02') AS y, "
+            "CAST(DATE '2024-01-31' - INTERVAL 1 DAY AS DATE) AS d",
+            [{"y": 2024, "d": "2024-01-30"}],
+        ),
+        ("SELECT UPPER('ab') AS s, string_split('a,b', ',')[2] AS t", [{"s": "AB", "t": "b"}]),
+        ("SELECT nullif(0, 0) AS n, split_part('a,b', ',', 2) AS s", [{"n": None, "s": "b"}]),
+    ],
+    ids=["operators", "aggregate", "window", "math", "date", "string", "system-macros"],
+)
+def test_sql_allowed_function_classes(served, tmp_path, capsys, query, rows):
+    code = run_cli(served, tmp_path, "sql", query)
+    captured = capsys.readouterr()
+    assert code == 0, captured.err
+    result = json.loads(captured.out)
+    assert result["governed"] is False
+    assert result["rows"] == rows
+    assert result["result"] == {
+        "status": "complete",
+        "complete": True,
+        "scope": "requested_query",
+        "returned_rows": len(rows),
+    }
+
+
+@pytest.mark.parametrize(
+    ("query", "expected"),
+    [
+        ("SELECT * FROM read_csv('~/.env')", "sql_function_not_allowed"),
+        ("SELECT * FROM 'private.csv'", "sql_relation_unqualified"),
+        ("SELECT * FROM postgres_query('db', 'select 1')", "sql_function_not_allowed"),
+        ("SELECT * FROM glob('*')", "sql_function_not_allowed"),
+        ("SELECT unnest([1, 2])", "sql_function_not_allowed"),
+        ("SHOW TABLES", "sql_unsupported"),
+        ("DESCRIBE demo.main.orders", "sql_unsupported"),
+        ("SUMMARIZE demo.main.orders", "sql_unsupported"),
+        ("PIVOT demo.main.orders ON status USING count(*)", "sql_unsupported"),
+        ("WITH RECURSIVE x AS (SELECT 1) SELECT * FROM x", "sql_unsupported"),
+        ("EXPLAIN SELECT 1", "sql_unsupported"),
+        ("EXPLAIN ANALYZE SELECT 1", "sql_unsupported"),
+        ("COPY (SELECT 1) TO 'outside.csv'", "sql_unsupported"),
+        ("ATTACH 'outside.db' AS other", "sql_unsupported"),
+        ("SET threads = 1", "sql_unsupported"),
+        ("CREATE SECRET s (TYPE S3)", "sql_unsupported"),
+        ("SELECT 1; SELECT 2", "not_one_statement"),
+        ("SELECT * FROM orders", "sql_relation_unqualified"),
+        ("WITH x AS (SELECT * FROM x) SELECT * FROM x", "sql_relation_unqualified"),
+        (
+            "WITH x AS (SELECT * FROM y), y AS (SELECT 1) SELECT * FROM x",
+            "sql_relation_unqualified",
+        ),
+        ("SELECT * FROM demo.main.not_served", "relation_not_served"),
+    ],
+)
+def test_sql_refuses_unsafe_statements(served, tmp_path, capsys, query, expected):
+    code = run_cli(served, tmp_path, "sql", query)
+    captured = capsys.readouterr()
+    assert code == 1
+    assert captured.out == ""
+    refusal = json.loads(captured.err)
+    assert refusal["error"]["code"] == expected
+    assert refusal["rows"] == []
+    assert refusal["result"] == {"status": "refused", "complete": False, "returned_rows": 0}
+    assert refusal["persistence"] == {"status": "not_saved"}
+    assert query not in captured.err
+
+
 # --- All five commands: parity with the runtime + the one-value JSON contract --
 
 
