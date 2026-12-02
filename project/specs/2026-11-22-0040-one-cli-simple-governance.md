@@ -19,6 +19,8 @@ owner. r4 changes only B2 (§4.1.3.2, §4.2.3, §4.6, new §4.7,
   table read (§4.2.3); that caller's saved queries are private to them.
 - The function allow-list is broadened to the owner-approved table in the B2 plan, and a
   called name must resolve to DuckDB's internal system function (§4.1.3.2).
+- The public `sql`/`context` interface contract (§4.8) was approved the same day from
+  the oracle proposal on #338.
 
 **Revision 3 status:** owner-approved, with scoped owner decisions recorded below.
 
@@ -678,6 +680,85 @@ Answer Example (a method reference, spec 0041) nor a metric, and it never carrie
    SHA-256 of the name, never the name; §4.5 applies unchanged.
 9. **Out of scope in r4:** parameters, scheduling, cached results, sharing out of a
    workspace, and turning a saved query into a metric (that is `promote`, spec 0041).
+
+### 4.8 Public interface contract for `sql` and `context` (r4, owner-approved 2026-12-02)
+
+Approved by the owner on 2026-12-02 with all thirteen open choices as proposed by the read-only oracle on [#338](https://github.com/legout/ariadne/issues/338#issuecomment-7355911323) (attempt `fea9f0c6`, base `40f7d44`). It fixes the CLI arguments, MCP arguments, success envelopes and refusal codes that §4.1–§4.5 left open; it adds no behavior beyond them. Code references are relative to `products/ariadne/packages/ariadne-data/src/ariadne/` at `40f7d44` and are precedents, not requirements. The S-only spellings are reserved for §4.7 and are neither advertised nor accepted in B2.
+
+#### Invocation and transport
+
+| | CLI (flags on the subcommand) | MCP (named JSON arguments) |
+|---|---|---|
+| B2 SQL | `ariadne sql QUERY [--project DIR] [--json]` | `sql(query: string)` |
+| B2 context | `ariadne context QUESTION [--include-sql] [--project DIR] [--json]` | `context(question: string, include_sql: boolean = false)` |
+| S only: run and save | `ariadne sql QUERY --save NAME [--description TEXT] [--replace] [--project DIR] [--json]` | extend `sql` with `save_as?: string, description?: string, replace?: boolean = false` |
+| S only: rerun | `ariadne sql --saved NAME [--project DIR] [--json]` | `sql(saved: string)`, no `query` |
+
+QUERY and QUESTION are each **one required string**, quoted by the shell if needed; no file, stdin, second positional, request wrapper or caller-supplied scope. No empty/whitespace-only question. SQL is passed as submitted; zero statements is a refusal below. Project defaults to `.`; MCP gets its project and audience from the server. Both tools are analyst/combined, not authoring-only. In B2 **do not advertise or accept** S flags/arguments, and never silently ignore a save request while running the SQL. In S exactly one of `query` and `saved` is required; description and replacement require save; saved and save are exclusive. S owns §4.7's name grammar, store, lookup, extra `saved` provenance and S-only codes (`name_exists`, `saved_query_unknown`); no success stub in B2.
+
+Success: CLI exit **0**, stdout only; `--json` prints one object. Text mode, one physical line each (values are compact JSON with embedded newlines escaped, not Python repr; brackets below denote conditional suffix):
+- `SQL governed=false served_revision=<s> columns=<a> rows=<a> tables=<a> policies=<a> warnings=<a> result=<o> [run_log="unavailable"]`
+- `Context governed=false served_revision=<s> datasets=<a> observed_values=<a> relationships=<a> filter_rules=<a> required_policies=<a> near_metrics=<a> examples=<a> omissions=<a> [run_log="unavailable"]`
+
+MCP success: `isError:false`, one text content item whose JSON parses to the same success object; no required `structuredContent` on success. Precedents: `cli.py:105–108,145–148,153–164` (shared flags, positional query/preview/search), `cli.py:56–91,459–461,488–489,518–521` (text vs JSON, same library result). The compact one-line text layout is new; generic `_text` is multiline. `serve.py:486,542,858–883,1055–1087` (toolsets, typed direct arguments, include_sql default, preview success/refusal); `serve.py:307–326` (actual text-only success wire). §4.7.3/.5 already name `query/save_as/description/saved`; MCP `replace` mirrors CLI.
+
+#### SQL success (§§4.1.6, 4.2, 4.3, 4.5.5)
+
+All keys below are present except the explicitly conditional one. Lists may be empty; object key order is immaterial.
+
+| Key | JSON type and meaning |
+|---|---|
+| `governed`, `served_revision` | Boolean literal **false**; string, full served commit actually used (not current HEAD, a release digest or draft revision). Same pair on context. |
+| `columns`, `rows` | Ordered string labels; array of objects, **not tuples or a dataframe**. A row has exactly one key per output column. E.g. `columns:["region","n"], rows:[{"region":"N","n":2}]`; zero rows still has the projection labels. Preserve SQL result order; do not promise ordering SQL did not request. For repeated exact labels, keep the first; give each repeat the first available `<label>_1`, `_2`, … not already used or present in the original labels. Thus projected `x,x,x_1` becomes `x,x_2,x_1`. Presentation only, never rewrite the authorized SQL. Cells: null, boolean, JSON number or string; temporal ISO, decimal exact string, blob base64, UUID canonical text. For non-finite floats propose strings `"NaN"`, `"Infinity"`, `"-Infinity"` rather than invalid JSON or a false null. |
+| `tables` | Array of `Table = {name:string, resource:string}`, one per distinct physical relation read, sorted by resource. Name is the registry's SQL-qualified name (catalog.schema.table, schema.table for a file view; quote components as needed); resource is the canonical credential-free `ariadne://table/…` identity. No CTEs, aliases, paths or DSNs. Use resource, not the display string, for equality. |
+| `policies` | Array, one entry per table: `{resource, policy_applicability:"advisory"\|"unknown", direct:PolicyRef[], candidates:[{dataset:string, policies:PolicyRef[]}]}`. `PolicyRef={namespace:string,entity_id:string}`. Direct = visible Policies bound to that resource; each candidate gives the actual served dataset identity backed by that resource and **its own** bound Policies. Disclose §4.2.2's matching dataset/resource bindings as advice, not a claim that a check for another operation ran for SQL. Do not select one candidate or flatten competing sets. Zero datasets → unknown and `candidates:[]`; differing effective sets (direct + candidate) → unknown with **all** candidates; otherwise advisory, including a known empty set. All references are advisory even in the unknown case. No `enforced` field or label. |
+| `warnings` | Array of `{code:string, tables:string[], relationship:string\|null}`. `tables` names the affected relation(s) by qualified `Table.name`; `relationship` is the served edge name for `fanout`, null if no named edge. `fanout` = declared 1:N feeding an aggregate of the one side; `undeclared_join` = the two joined relations with no declaration; `grain_unknown` = aggregate over a join of indeterminate grain; `policy_unknown` = the single ambiguous/unmapped table. AC14's undeclared aggregate gets **both** join/grain codes; AC15 gets a policy warning, not a refusal. Compare warnings/candidates/policy refs by content, not array order. |
+| `result` | Exactly `{status:"complete", complete:true, scope:"requested_query", returned_rows:N}` where N is the nonnegative integer length of rows. An explicit SQL limit is part of the requested scope. An exhausted product cap never returns this object as success. |
+| `run_log` | Optional string literal `"unavailable"` **only** on an enabled log's failed write. Absent for written or intentionally disabled; no log path, record, or SQL text. Same convention on context. |
+
+No echoed SQL, draft identity, persistence claim, or compiled metric metadata on B2 success. Precedents: `preview.py:93–109` (columns/rows/revisions/governed), `draft.py:161–165` (served commit), `execution.py:280–289,320–332` (column-keyed encoded cells), `query_results.py:295–319,528–537` and `query.py:526` (scalar codec and nested completeness). Repeated caller-selected labels and non-finite JSON have no safe object-wire convention there; the two rules above make them lossless without a second row format. `query.py:254–277`, `sources.py:1482–1487`, `lumio_context.py:217–235,261–290,350–374,1660–1688` supply qualified identity, dataset/resource matching and Policy references; `context.py:2205–2207` uses warning `code` plus a named target. The **per-table ambiguity and warning objects** are new, not the governed operation's enforcement records. No existing run-log success key to reuse.
+
+#### Context success (§4.4, §5.2, AC18)
+
+Flat object; required `governed:false`, `served_revision:string`, and the eight arrays below (empty = no returned items); same conditional `run_log`. `Subject={kind:"dataset"|"table"|"metric"|"computation", identity:string}` is the served subject, not a title. No question echo or source access.
+
+| Key | One element (all named fields required unless stated) |
+|---|---|
+| `datasets` | `{identity:string, description:string\|null, tables:Table[], columns:[{name:string,type:string\|null,description:string\|null}]}`. Actual served dataset identity, relevant columns, only published/served descriptions and known physical bindings; missing facts stay unknown. |
+| `observed_values` | `{resource:string,column:string,visibility:string,observed_at:string,age_seconds:int\|null,top_values:[{value:scalar,count:int}]}`. Published selected column evidence only, with the publishing page's visibility and actual observation timestamp (ISO with offset), **not** release or pack time. Age = whole seconds since observation at pack time, null for a future timestamp; evidence without a usable observation timestamp is omitted and disclosed. Counts are published observations, not current totals or an exhaustive domain. |
+| `relationships` | `{name:string,from:string,from_columns:string[],to:string,to_columns:string[],cardinality:string}`. Dataset identities and paired keys in declared order; cardinality in **declared** direction (e.g. child → parent `many_to_one`, not an invented reverse edge). |
+| `filter_rules` | `{subject:Subject,text:string,classification:"advisory"}`; published rule text, not an injected predicate. |
+| `required_policies` | `{subject:Subject,policy:PolicyRef,path:string,description:string\|null,classification:"advisory"}`; published Policy identity, readable page path and summary if available. |
+| `near_metrics` | `{identity:string,description:string\|null}`, using the full approved `model::metric` identity, not a potentially ambiguous short name or a metric result. |
+| `examples` | `{id:string,path:string,question:string,interpretation:string,provenance:object}` from a relevant, visible, stable, non-stale published hit. Project just these summary fields: no historical method arguments, result excerpt or page body containing SQL. Normally `provenance:{}`, **no** `sql` key. Only on opt-in: `provenance.sql = {source:"submitted_result.sql",text:<exact stored string>}` or **null** when no SQL was recorded. No regenerated text; opt-in is neither a history nor a visibility switch. |
+| `omissions` | `{section:string,resource:string\|null,column:string\|null,reason:string}`. Section names one of the seven data arrays. For visible missing evidence use its published reason (e.g. `not_in_profile`); `unavailable` for otherwise missing in-scope material, `pack_budget` for deliberately omitted material. Null target = section-level notice. Never enumerate, name or count hidden items; no matches alone is not a budget omission. |
+
+Rank only within authorized served material. The interface does not freeze search scores or impose a new fixed top-N. With `context.pack_budget_enabled=false` (default), no 16k cut; with true, measure the **whole inner pack** as compact, Unicode-preserving JSON characters (no CLI label/newline or MCP escaping); ≤16,000 including omissions and any log notice. Drop whole items and coalesce budget notices per affected section as necessary; never clip an Example's exact SQL or a histogram, or open a source to fill a gap.
+
+Precedents: `discovery.py:455–483,545–551` (source-independent groups/metric identities and descriptions); `lumio_context.py:261–290` (subjects); `context.py:820–834,842–877,1008–1023,1034–1051,1863–1885` (compact codec, published observations, reasons, visibility, time); `semantic_graph.py:44–48,353–371` (direction/keys); `lumio_context.py:1926–1937,1964–1973,1988–2027` (scoped served hits/ranking/provenance), `serve.py:858–883`, `answer_examples.py:49,380–402` (absent vs opt-in object vs legacy null). Do **not** reuse the draft-inclusive search result or live `list_datasets` as a data source (`serve.py:648–654,864–870`). No complete pack schema, elapsed-seconds field or character-budget representation exists on this base.
+
+#### Refusals: same domain failure, two transports
+
+CLI: **exit 1**, empty stdout, one JSON object on stderr **even without** `--json`. MCP: a returned `CallToolResult` with **`isError:true`**, one `content` text item containing JSON of that body, and **`structuredContent` equal to the body**. Never a successful dict containing an error. For the domain refusals below:
+```json
+{"error":{"code":"result_row_limit","message":"…","exhausted_bound":{"max_rows":2},"observed":{"rows_lower_bound":3}},"result":{"status":"refused","complete":false,"returned_rows":0},"rows":[],"persistence":{"status":"not_saved"}}
+```
+That example is a limit of 2 with a third row observed, **not** an exact total. Non-cap guards use the same body, with empty `exhausted_bound` and `observed`; safe human-readable message, no raw statement, unresolved name/path, literal, question, DSN or engine diagnostic. Codes are stable, prose is not. Log the class, never the message or submitted text. `not_saved` refers to authored artifacts, not the private run log. Parse/usage errors for malformed *invocations* keep the bounded CLI `{"error":{"type":"UsageError","message":"…"}}` / MCP invalid-arguments failure; they are not classified as SQL statements. If logging this refusal itself fails, the same conditional top-level `run_log:"unavailable"` may accompany the original refusal; it does not change `error.code`. Existing admission/build failures keep their own diagnostics. Precedent: `cli.py:36–45,544–561` distinguishes those paths; `query_results.py:199–233,236–289`, `serve.py:329–351,1086–1091` already implement the domain refusal wire.
+
+| Refused case | Exact `error.code` |
+|---|---|
+| Zero extracted statements or a second statement (regardless of type) | `not_one_statement` — reuse `planner.py:1917–1923`, not a semicolon test. |
+| Invalid/unserializable SQL, non-SELECT (including COPY, ATTACH, SET, CREATE SECRET, EXPLAIN / EXPLAIN ANALYZE); SHOW / DESCRIBE / SUMMARIZE; PIVOT / UNPIVOT; WITH RECURSIVE; other unsupported tree node | `sql_unsupported` — one new unsupported-form code regardless of DuckDB's representation. |
+| Single-quoted path relation; unqualified non-CTE relation; unqualified self/forward CTE reference outside lexical scope | `sql_relation_unqualified`. These can be the **same** serialized base reference; do not guess caller quoting. |
+| Qualified table not in the served registry or not resolving to the accepted identity, including a formerly served table on an S replay | `relation_not_served` (§4.7.5); never fall back to another table with the same leaf name. |
+| Any table function (including read_csv/read_*, postgres_query, glob, query or FROM UNNEST); projection UNNEST; unknown/unlisted function or macro | `sql_function_not_allowed`. Includes an unlisted catalog macro; nesting changes nothing. |
+| An otherwise allow-listed name resolves to a user/catalog function or macro, or its internal system origin cannot be proved (including shadowed upper/nullif) | `sql_function_non_system`. No deny-by-name of the four approved system macros. |
+| AC20 CURRENT_DATE special reference conflicts with a column of that name in scope | `sql_current_date_ambiguous`. |
+| Enabled row, cell, core-response/MCP-wire byte cap, execution deadline; unsupported output type | Reuse **`result_row_limit`, `result_cell_limit`, `result_byte_limit`** (both byte ceilings), **`execution_deadline`, `result_type_unsupported`**, respectively, with their existing bound/observed objects (`query_results.py:76–80,236–289,571–594`). For column-specific refusals use bounded safe names (positional labels for caller-derived expressions), not the raw SQL expression or alias. No partial rows or cap warnings. |
+| Old define_metric / query_records call (including Workspace; also on upgrade before a usable v5 release) | **`operation_removed`**, message names the removed operation and `sql`; absent from advertised active operations, never dispatch or run a replacement. Distinct from build-identity/invalid-Policy-binding diagnostics in AC19. |
+| Workspace grant does not cover every resolved table | **`data_grant_missing`**, message names the uncovered *registry-qualified* table (not caller text); after table resolution, before bind, zero data read, no new grant. |
+
+Check count/type, then supported tree/lexical references/call membership and origin, then exact identity/grant before binding. E.g. a well-formed multi-statement input gets the count code; a qualifying-but-unserved table isn't a missing Workspace grant. AC16 G1 is a relation denial, G3 a function/relation denial, G4/G5 statement denials, not engine/lock errors. No precedence promise between unrelated bad nodes in one tree. The three names `relation_not_served`, `operation_removed`, `data_grant_missing` come from **r4**, not existing Python constants. The five new `sql_*` guard codes above have no public wire precedent; `execution.py:151–167` has the statement guard but raises plain ValueError. Do not expose its raw parser text.
 
 ## 5. Invariants
 
