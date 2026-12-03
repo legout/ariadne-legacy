@@ -24,11 +24,14 @@ import os
 import sqlite3
 from pathlib import Path
 
+import duckdb
 import pytest  # pyright: ignore[reportMissingImports] — analysis env may lack site-packages
 
+from ariadne.adhoc_sql import check_functions, parse
 from ariadne.query import (
     _QueryRuntimeSession as QueryRuntime,  # pyright: ignore[reportMissingImports] — internal fixture seam
 )
+from ariadne.query_results import QueryResultError
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 
@@ -284,6 +287,18 @@ def test_sanctioned_definitions_stay_usable(name, source, expression, runtime):
     (value,) = (row[name] for row in result["rows"])
     assert value == 5  # independent expectation: fixture values 2 and 3
     assert result["persistence"] == {"status": "not_saved"}
+
+
+@pytest.mark.parametrize("name,arguments", [("upper", "'ab'"), ("nullif", "0, 0")])
+def test_guard_refuses_a_system_name_shadowed_in_its_session(name, arguments):
+    with duckdb.connect() as con:
+        tree = parse(f"SELECT {name}({arguments})")
+        check_functions(con, tree)
+        signature = {"upper": "upper(s)", "nullif": "nullif(a,b)"}[name]
+        con.execute(f"CREATE MACRO {signature} AS 'catalog'")
+        with pytest.raises(QueryResultError) as raised:
+            check_functions(con, tree)
+        assert raised.value.code == "sql_function_non_system"
 
 
 def test_attached_catalog_shorthand_stays_usable(tmp_path):

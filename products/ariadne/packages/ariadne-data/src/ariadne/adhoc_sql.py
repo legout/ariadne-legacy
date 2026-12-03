@@ -1,0 +1,319 @@
+"""DuckDB's read-only, positive parse-tree guard for caller-written SQL."""
+
+from __future__ import annotations
+
+import json
+import re
+from string import ascii_lowercase, ascii_uppercase
+
+import duckdb
+
+from ariadne.execution import NoDeadline
+from ariadne.query_results import QueryResultError
+
+OPERATORS = frozenset("+ - * / // % || ~~ ~~* !~~ !~~*".split())
+AGGREGATES = frozenset(
+    """sum count count_star avg min max median stddev stddev_pop stddev_samp variance
+    string_agg count_if approx_count_distinct quantile_cont quantile_disc mode any_value
+    arg_max arg_min bool_and bool_or corr covar_pop regr_slope""".split()
+)
+WINDOWS = frozenset(
+    """row_number rank dense_rank ntile lag lead first_value last_value nth_value
+    cume_dist percent_rank""".split()
+)
+SYSTEM_MACROS = frozenset({"nullif", "if", "date_add", "split_part"})
+FUNCTIONS = (
+    OPERATORS
+    | AGGREGATES
+    | WINDOWS
+    | SYSTEM_MACROS
+    | frozenset(
+        """abs ceil floor round trunc sign sqrt exp ln log power greatest least
+    year quarter month day hour minute second date_part date_trunc datediff date_diff
+    date_sub epoch epoch_ms make_date make_time make_timestamp now today age last_day
+    dayofweek isodow week to_days to_months to_years length upper lower trim substring
+    left right concat replace contains starts_with ends_with regexp_matches regexp_extract
+    regexp_replace strftime strptime string_split lpad rpad strpos position""".split()
+    )
+)
+NODES = frozenset(
+    """SELECT_NODE SET_OPERATION_NODE BASE_TABLE EMPTY JOIN SUBQUERY STAR
+    ORDER_MODIFIER LIMIT_MODIFIER DISTINCT_MODIFIER ORDER_DEFAULT ASCENDING DESCENDING
+    COLUMN_REF VALUE_CONSTANT FUNCTION WINDOW_AGGREGATE WINDOW_ROW_NUMBER WINDOW_RANK
+    WINDOW_DENSE_RANK WINDOW_NTILE WINDOW_LAG WINDOW_LEAD WINDOW_FIRST_VALUE
+    WINDOW_LAST_VALUE WINDOW_NTH_VALUE WINDOW_CUME_DIST WINDOW_PERCENT_RANK
+    CASE_EXPR OPERATOR_CAST TYPE OPERATOR_COALESCE OPERATOR_IS_NULL OPERATOR_IS_NOT_NULL
+    COMPARE_BETWEEN COMPARE_IN COMPARE_NOT_IN COMPARE_EQUAL COMPARE_NOTEQUAL
+    COMPARE_LESSTHAN COMPARE_GREATERTHAN COMPARE_LESSTHANOREQUALTO
+    COMPARE_GREATERTHANOREQUALTO COMPARE_DISTINCT_FROM COMPARE_NOT_DISTINCT_FROM
+    CONJUNCTION_AND CONJUNCTION_OR OPERATOR_NOT ARRAY_EXTRACT""".split()
+)
+_IDENT_CASE = str.maketrans(ascii_uppercase, ascii_lowercase)
+_KEYWORD = re.compile(rb"[a-z]+\b", re.I)
+
+
+def ident(name: str) -> str:
+    # DuckDB folds ASCII, even in quoted identifiers, but not Unicode.
+    return name.translate(_IDENT_CASE)
+
+
+def _unsupported() -> QueryResultError:
+    return QueryResultError("sql_unsupported", "SQL requires one supported SELECT statement")
+
+
+def _function_forbidden() -> QueryResultError:
+    return QueryResultError("sql_function_not_allowed", "SQL calls an unsupported function")
+
+
+def _non_system() -> QueryResultError:
+    return QueryResultError("sql_function_non_system", "SQL function is not proven system-owned")
+
+
+def children(node: dict):
+    return (value for value in node.values() if isinstance(value, (dict, list)))
+
+
+def walk(value):
+    if isinstance(value, dict):
+        yield value
+        for child in children(value):
+            yield from walk(child)
+    elif isinstance(value, list):
+        for item in value:
+            yield from walk(item)
+
+
+def _named_call(node: dict) -> str | None:
+    if node.get("class") not in {"WINDOW", "FUNCTION"}:
+        return None
+    name = ident(node["function_name"])
+    if name not in FUNCTIONS:
+        raise _function_forbidden()
+    if node["schema"] or node["catalog"] or len(node["qualified_name"]["path"]) != 1:
+        raise _non_system()
+    return name
+
+
+def path_of(node: dict) -> tuple[str, ...]:
+    return tuple(map(ident, node["qualified_name"]["path"]))
+
+
+def _shape(value, ctes: frozenset[str] = frozenset()) -> None:
+    if isinstance(value, list):
+        for child in value:
+            _shape(child, ctes)
+    elif isinstance(value, dict):
+        kind = value.get("type")
+        if kind == "TABLE_FUNCTION":
+            raise _function_forbidden()
+        _named_call(value)
+        if kind is not None and kind not in NODES:
+            raise _unsupported()
+        if value.get("sample") or value.get("at_clause") or value.get("named_param_map"):
+            raise _unsupported()
+        if kind == "BASE_TABLE":
+            path = path_of(value)
+            if len(path) == 1 and path[0] not in ctes:
+                raise QueryResultError(
+                    "sql_relation_unqualified", "SQL relations must be explicitly qualified"
+                )
+            if len(path) not in {1, 2, 3}:
+                raise _unsupported()
+        if "cte_map" in value:
+            for entry in value["cte_map"]["map"]:
+                body = entry["value"]
+                name = ident(entry["key"])
+                _shape(body, ctes - {name})
+                ctes = ctes | {name}
+        for key, child in value.items():
+            if key != "cte_map":
+                _shape(child, ctes)
+
+
+def _explicit_recursion(sql: str) -> bool:
+    # DuckDB drops the RECURSIVE keyword from a CTE that happens not to recurse.
+    encoded = sql.encode("utf-8")
+    previous_with = False
+    for start, kind in duckdb.tokenize(sql):
+        if kind == duckdb.token_type.comment:
+            continue
+        keyword = _KEYWORD.match(encoded, start) if kind == duckdb.token_type.keyword else None
+        word = keyword[0].lower() if keyword else b""
+        if previous_with and word == b"recursive":
+            return True
+        previous_with = word == b"with"
+    return False
+
+
+def parse(sql: str, budget=None) -> dict:
+    """Inspect caller text without attaching a source or binding the statement."""
+    try:
+        with duckdb.connect(config={"enable_external_access": "false", "threads": 1}) as con:
+            with (budget or NoDeadline()).guard(con):
+                statements = con.extract_statements(sql)
+                if len(statements) != 1:
+                    raise QueryResultError(
+                        "not_one_statement", "SQL requires exactly one statement"
+                    )
+                if statements[0].type != duckdb.StatementType.SELECT or _explicit_recursion(sql):
+                    raise _unsupported()
+                document = json.loads(
+                    con.execute("SELECT json_serialize_sql(?)", [sql]).fetchall()[0][0]
+                )
+                if document["error"] or len(document["statements"]) != 1:
+                    raise _unsupported()
+                tree = document["statements"][0]
+                _shape(tree)
+                return tree
+    except (duckdb.Error, KeyError, TypeError, RecursionError, UnicodeError, json.JSONDecodeError):
+        raise _unsupported() from None
+
+
+def check_functions(con, tree: dict) -> None:
+    """Prove default-session system origin before any caller SQL is bound."""
+    names = {name for node in walk(tree) if (name := _named_call(node)) is not None}
+    if not names:
+        return
+    if con.execute("SELECT current_setting('search_path')").fetchall()[0][0]:
+        raise _non_system()
+    rows = con.execute(
+        """SELECT DISTINCT lower(function_name), database_name, function_type, internal
+        FROM duckdb_functions()
+        WHERE lower(function_name) IN (SELECT unnest(?)) AND (
+            database_name = 'system' OR
+            (database_name = current_database() AND schema_name = current_schema()) OR
+            (database_name = 'temp' AND schema_name = 'main'))""",
+        [sorted(names)],
+    ).fetchall()
+    approved = {
+        name
+        for name, database, kind, internal in rows
+        if database == "system"
+        and internal
+        and (kind in {"scalar", "aggregate", "window"} or kind == "macro" and name in SYSTEM_MACROS)
+    }
+    if approved != names or any(db != "system" or not internal for _, db, _, internal in rows):
+        raise _non_system()
+
+
+def table_path(table: dict) -> tuple[str, ...]:
+    tail = (table["schema"], table["name"])
+    return (table["catalog"], *tail) if table["catalog"] is not None else tail
+
+
+def table_ref(table: dict) -> dict:
+    def quote(part):
+        if re.fullmatch(r"[a-z_][a-z_0-9]*", part) and duckdb.tokenize(part) == [
+            (0, duckdb.token_type.identifier)
+        ]:
+            return part
+        return '"' + part.replace('"', '""') + '"'
+
+    return {"name": ".".join(map(quote, table_path(table))), "resource": table["resource"]}
+
+
+def resolve(tree: dict, catalog: list[dict]) -> dict[tuple[str, ...], dict]:
+    """Resolve only against the exact registry-backed table identities of this catalog."""
+    by_path: dict[tuple[str, ...], list[dict]] = {}
+    for source in catalog:
+        for table in source["tables"]:
+            by_path.setdefault(tuple(map(ident, table_path(table))), []).append(table)
+    resolved = {}
+    for node in walk(tree):
+        if node.get("type") == "BASE_TABLE" and len(path := path_of(node)) > 1:
+            matches = by_path.get(path, [])
+            if len(matches) != 1:
+                raise QueryResultError("relation_not_served", "SQL relation is not served")
+            resolved[path] = matches[0]
+    if any(_current_date(node) for node in walk(tree)):
+        _check_date_scope(tree["node"], resolved, {}, [])
+    return resolved
+
+
+def _current_date(node: dict) -> bool:
+    parts = node.get("column_names") or []
+    return node.get("type") == "COLUMN_REF" and list(map(ident, parts)) == ["current_date"]
+
+
+def _columns(group):
+    return [column for _, names in group for column in names]
+
+
+def _aliased_columns(columns, aliases):
+    return list(map(ident, aliases)) + columns[len(aliases) :]
+
+
+def _check_date_scope(node, resolved, ctes, outer):
+    def expressions(value, visible):
+        if isinstance(value, list):
+            for item in value:
+                expressions(item, visible)
+        elif isinstance(value, dict):
+            if _current_date(value) and "current_date" in visible:
+                raise QueryResultError(
+                    "sql_current_date_ambiguous", "CURRENT_DATE conflicts with a column in scope"
+                )
+            if value.get("class") == "SUBQUERY":
+                _check_date_scope(value["subquery"]["node"], resolved, ctes, visible)
+                expressions(value["child"], visible)
+            else:
+                for child in children(value):
+                    expressions(child, visible)
+
+    def relations(table, visible):
+        kind = table["type"]
+        if kind == "JOIN":
+            left = relations(table["left"], visible)
+            right = relations(table["right"], visible + _columns(left))
+            combined = left + right
+            expressions(table["condition"], visible + _columns(combined))
+            return combined
+        if kind == "EMPTY":
+            return []
+        if kind == "BASE_TABLE":
+            path = path_of(table)
+            if len(path) == 1:
+                columns = ctes[path[0]]
+            else:
+                columns = [ident(col["name"]) for col in resolved[path]["columns"]]
+            name = table["alias"] or path[-1]
+        else:  # SUBQUERY relation
+            columns = _check_date_scope(table["subquery"]["node"], resolved, ctes, visible)
+            name = table["alias"]
+        return [(ident(name), _aliased_columns(columns, table["column_name_alias"]))]
+
+    ctes = ctes.copy()
+    for entry in node["cte_map"]["map"]:
+        body = entry["value"]
+        columns = _check_date_scope(body["query_node"], resolved, ctes, outer)
+        ctes[ident(entry["key"])] = _aliased_columns(columns, body["aliases"])
+    if node["type"] == "SET_OPERATION_NODE":
+        left = _check_date_scope(node["left"], resolved, ctes, outer)
+        right = _check_date_scope(node["right"], resolved, ctes, outer)
+        columns = left + right if node["setop_type"] == "UNION_BY_NAME" else left
+        expressions(node["modifiers"], outer + columns)
+        return columns
+    tables = relations(node["from_table"], outer)
+    visible = outer + _columns(tables)
+    for key, value in node.items():
+        if key not in {"cte_map", "from_table"}:
+            expressions(value, visible)
+    columns = []
+    for projection in node["select_list"]:
+        if projection["alias"]:
+            columns.append(ident(projection["alias"]))
+        elif projection["type"] == "COLUMN_REF":
+            columns.append(ident(projection["column_names"][-1]))
+        elif projection["type"] == "STAR":
+            relation = ident(projection["relation_name"])
+            included = _columns(
+                [(name, cols) for name, cols in tables if not relation or name == relation]
+            )
+            excluded = set(map(ident, projection["exclude_list"]))
+            renames = {
+                ident(e["key"]["column"]): ident(e["value"]) for e in projection["rename_list"]
+            }
+            columns.extend(renames.get(col, col) for col in included if col not in excluded)
+        else:
+            columns.append("")  # non-reference expressions have no bare default identifier
+    return columns

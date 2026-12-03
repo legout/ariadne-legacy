@@ -189,7 +189,9 @@ def _selector_text(support_revision: int = 4) -> str:
     )
 
 
-def create_git_demo_project(root: Path, support_revision: int = 4) -> tuple[Path, Path]:
+def create_git_demo_project(
+    root: Path, support_revision: int = 4, *, native_catalog: Path | None = None
+) -> tuple[Path, Path]:
     """Build and human-admit the synthetic retail project as one real native
     Knowledge Base: the public initializer scaffolds ``knowledge/`` (explicit
     namespace and machine-local private profile, actual Control File + Source
@@ -206,10 +208,10 @@ def create_git_demo_project(root: Path, support_revision: int = 4) -> tuple[Path
     run_git(root, "config", "user.email", "tests@ariadne.local")
     _scaffold(root, NAMESPACE, root.parent / _PRIVATE_PROFILE)
     db = seed_demo_db(root / "data" / "demo.db")
-    (root / "ariadne.yaml").write_text(
-        "sources:\n  - name: demo\n    type: sqlite\n    path: data/demo.db\n",
-        encoding="utf-8",
-    )
+    registry = "sources:\n  - name: demo\n    type: sqlite\n    path: data/demo.db\n"
+    if native_catalog is not None:
+        registry += f"  - name: cat\n    type: duckdb\n    path: {native_catalog}\n"
+    (root / "ariadne.yaml").write_text(registry, encoding="utf-8")
     (root / "data" / "seed_notes.md").write_text(
         "# Seed notes\n\nExclude CANCELLED and RETURNED rows. "
         "Convert pre-2024 EMEA EUR/GBP values before aggregation.\n",
@@ -436,6 +438,25 @@ def test_sql_rejects_nested_unlisted_function(served_v5, tmp_path, capsys):
     assert refusal["error"]["code"] == "sql_function_not_allowed"
     assert refusal["rows"] == []
     assert query not in captured.err
+
+
+def test_sql_refuses_catalog_macros_but_accepts_system_nullif(tmp_path, capsys):
+    import duckdb
+
+    catalog = tmp_path / "macros.duckdb"
+    with duckdb.connect(str(catalog)) as con:
+        con.execute("CREATE TABLE orders AS SELECT 'north' AS name, 5 AS amount")
+        con.execute("CREATE MACRO upper(x) AS 'catalog'")
+        con.execute("CREATE MACRO nullif(a,b) AS b")
+    served = create_git_demo_project(tmp_path / "project", 5, native_catalog=catalog)
+    for expression in ("cat.main.upper(name)", "cat.main.nullif(amount, 0)"):
+        assert run_cli(served, tmp_path, "sql", f"SELECT {expression} FROM cat.main.orders") == 1
+        captured = capsys.readouterr()
+        assert captured.out == ""
+        assert json.loads(captured.err)["error"]["code"] == "sql_function_non_system"
+    query = "SELECT nullif(amount, 0) AS v FROM cat.main.orders"
+    assert run_cli(served, tmp_path, "sql", query) == 0
+    assert json.loads(capsys.readouterr().out)["rows"] == [{"v": 5}]
 
 
 def test_sql_current_date_rejects_column_ambiguity(served_v5, tmp_path, capsys):
