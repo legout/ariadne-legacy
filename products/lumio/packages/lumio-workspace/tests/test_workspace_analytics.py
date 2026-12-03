@@ -814,12 +814,18 @@ def test_source_grant_and_combined_review_gate_pinned_query(tmp_path, monkeypatc
         assert answer["structuredContent"]["rows"] == [{"n": 3}]
         # Same source, unreviewed table: refused by name before binding or reading.
         opened.clear()
-        other = {**arguments, "request": {"query": "SELECT count(*) FROM orders.main.entries"}}
-        refused = tool_call("query_data", other)
-        assert refused["isError"]
-        error = refused["structuredContent"]["error"]
-        assert error["code"] == "data_grant_missing" and "orders.main.entries" in error["message"]
-        assert refused["structuredContent"]["rows"] == []
+        # AC21: a join of the reviewed table with an unreviewed one refuses the same way.
+        for query in (
+            "SELECT count(*) FROM orders.main.entries",
+            "SELECT count(*) FROM orders.main.orders o JOIN orders.main.entries e ON o.id = e.id",
+        ):
+            other = {**arguments, "request": {"query": query}}
+            refused = tool_call("query_data", other)
+            assert refused["isError"]
+            error = refused["structuredContent"]["error"]
+            assert error["code"] == "data_grant_missing"
+            assert "orders.main.entries" in error["message"]
+            assert refused["structuredContent"]["rows"] == []
         # The retired ad-hoc operations report operation_removed, never reroute.
         removed = tool_call("query_data", {**arguments, "operation": "query_records"})
         assert removed["structuredContent"]["error"]["code"] == "operation_removed"

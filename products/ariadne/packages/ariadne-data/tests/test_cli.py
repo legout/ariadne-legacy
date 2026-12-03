@@ -615,6 +615,120 @@ def test_sql_discloses_table_and_advisory_policy_shape(tmp_path, capsys):
         "tables": ["demo.main.orders"],
         "relationship": None,
     } in result["warnings"]
+    # Only the orders dataset joins the rates table: one candidate set, so advisory.
+    query = "SELECT count(*) AS n FROM demo.main.currency_conversion_rate"
+    assert run_cli(served_v5, tmp_path, "sql", query) == 0
+    result = json.loads(capsys.readouterr().out)
+    [policy] = result["policies"]
+    assert policy["policy_applicability"] == "advisory" and policy["direct"] == []
+    assert policy["candidates"] == [
+        {
+            "dataset": "osi-dataset:WyJvcmRlcnMiLCJvcmRlcnMiXQ",
+            "policies": [{"namespace": NAMESPACE, "entity_id": "entity:order-status-billing"}],
+        }
+    ]
+    assert not any(warning["code"] == "policy_unknown" for warning in result["warnings"])
+
+
+def test_sql_unavailable_policy_metadata_refuses_generically_on_cli_and_mcp(tmp_path, capsys):
+    """AC15 (approved amendment): a missing mandatory Policy view refuses
+    `metadata_unavailable` identically on CLI and MCP, before binding or reading,
+    without hidden names, paths or counts."""
+    import shutil
+
+    from ariadne import execution, sources
+    from tests.mcp_inproc import call
+
+    served = create_git_demo_project(tmp_path / "project", 5, dataset_policies=True)
+    project, _db = served
+    shutil.rmtree(project.parent / _PUBLISHED)  # the served knowledge is gone
+
+    def unreachable(*args, **kwargs):  # pragma: no cover - only on a regression
+        raise AssertionError("metadata refusal opened a source")
+
+    query = "SELECT count(*) AS n FROM demo.main.orders"
+    patch = pytest.MonkeyPatch()
+    try:
+        patch.setattr(sources, "build_connection", unreachable)
+        patch.setattr(execution, "build_connection", unreachable)
+        assert run_cli(served, tmp_path, "sql", query) == 1
+        captured = capsys.readouterr()
+        is_error, mcp = call(project, "sql", {"query": query})
+    finally:
+        patch.undo()
+    assert captured.out == ""
+    refusal = json.loads(captured.err)
+    assert is_error and mcp == refusal
+    assert refusal["error"]["code"] == "metadata_unavailable"
+    assert refusal["error"]["exhausted_bound"] == {}
+    assert refusal["error"]["observed"] == {}
+    assert refusal["rows"] == []
+    for hidden in (_PUBLISHED, str(project), "emea-currency-cutover", "osi-dataset:"):
+        assert hidden not in captured.err
+
+
+@pytest.mark.parametrize(
+    ("case", "diagnostic"),
+    [
+        ("stale_anchor", "stale or invalid OSI dataset identity"),
+        ("duplicate_anchor", "duplicate OSI dataset Reference"),
+        ("missing_classification", "has no authored policy_bindings classification"),
+        ("unregistered_relation", "lineage is unproved"),
+        ("recursive_source", "WITH RECURSIVE"),
+        ("table_function_source", "table function"),
+    ],
+)
+def test_v5_dataset_policy_admission_refuses_incomplete_lineage(tmp_path, case, diagnostic):
+    """AC15 admission matrix (approved amendment): a stale or duplicate anchor, a
+    missing transitive classification or an unprovable dataset lineage refuses the
+    whole revision-5 validation; the served release keeps its old mapping."""
+    import yaml
+
+    from ariadne import admission, draft
+
+    root, _db = create_git_demo_project(tmp_path / "project", 5, dataset_policies=True)
+    served = admission.load_current(root)
+    assert served is not None
+    api = AuthoringProject(root)
+    started = api.start_proposal()
+    view = draft.status(root)
+    assert view is not None
+    pin = (view["generation"], view["candidate_revision"])
+    model_rel = "semantic_layer/models/orders.yml"
+    page_rel = "knowledge/references/paid-dataset.md"
+    paid = "osi-dataset:WyJvcmRlcnMiLCJwYWlkX29yZGVycyJd"
+    edits = {}
+    if case == "stale_anchor":
+        page = (root / page_rel).read_text(encoding="utf-8")
+        edits[page_rel] = page.replace(paid, "osi-dataset:WyJvcmRlcnMiLCJnb25lIl0")
+    elif case == "duplicate_anchor":
+        page = (root / page_rel).read_text(encoding="utf-8")
+        # A new page cannot author system-stamped trust claims.
+        edits["knowledge/references/paid-copy.md"] = page.replace(
+            "entity:paid-dataset", "entity:paid-copy"
+        ).replace("    stale_after: 2027-12-31\n", "")
+    elif case == "missing_classification":
+        selector = yaml.safe_load((root / "context_integration.yaml").read_text())
+        rows = selector["policy_bindings"]["bindings"]
+        rows[:] = [row for row in rows if row["subject"]["identity"] != paid]
+        edits["context_integration.yaml"] = yaml.safe_dump(selector, sort_keys=False)
+    else:
+        source = {
+            "unregistered_relation": "SELECT order_id FROM demo.main.absent_orders",
+            "recursive_source": "WITH RECURSIVE r AS (SELECT 1 AS order_id UNION ALL "
+            "SELECT order_id + 1 FROM r WHERE order_id < 3) SELECT order_id FROM r",
+            "table_function_source": "SELECT order_id FROM read_csv('data/orders.csv')",
+        }[case]
+        doc = yaml.safe_load((root / model_rel).read_text(encoding="utf-8"))
+        next(d for d in doc["datasets"] if d["name"] == "paid_orders")["source"] = source
+        edits[model_rel] = yaml.safe_dump(doc)
+    for rel, content in edits.items():
+        pin = (pin[0], draft.edit_artifact(root, pin, rel, content)["revision"])
+    validated = api.validate_proposal(started["proposal"], pin[1])
+    assert validated["ok"] is False
+    assert any(diagnostic in error for error in validated["errors"]), validated["errors"]
+    current = admission.load_current(root)
+    assert current is not None and current["commit"] == served["commit"]
 
 
 def test_sql_run_log_records_only_normalized_success_and_refusal_codes(tmp_path, capsys):
@@ -981,6 +1095,8 @@ def test_revision4_upgrade_refuses_old_build_and_removed_bindings_until_v5(
     assert "execution identity" in capsys.readouterr().err
     assert cli(["sql", "SELECT 1", "--project", str(root), "--json"]) == 1
     capsys.readouterr()
+    assert cli(["define-metric", "--project", str(root), "--json"]) == 1
+    assert json.loads(capsys.readouterr().err)["error"]["code"] == "operation_removed"
 
     from ariadne import draft
 
