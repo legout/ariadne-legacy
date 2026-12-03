@@ -197,6 +197,7 @@ def create_git_demo_project(
     dataset_policies: bool = False,
     join_example: bool = False,
     file_view: bool = False,
+    extra_registry: str = "",
 ) -> tuple[Path, Path]:
     """Build and human-admit the synthetic retail project as one real native
     Knowledge Base: the public initializer scaffolds ``knowledge/`` (explicit
@@ -220,7 +221,7 @@ def create_git_demo_project(
     if file_view:
         (root / "data" / "sample.csv").write_text("n\n7\n", encoding="utf-8")
         registry += "  - name: file\n    type: csv\n    path: data/sample.csv\n    table: sample\n"
-    (root / "ariadne.yaml").write_text(registry, encoding="utf-8")
+    (root / "ariadne.yaml").write_text(registry + extra_registry, encoding="utf-8")
     (root / "data" / "seed_notes.md").write_text(
         "# Seed notes\n\nExclude CANCELLED and RETURNED rows. "
         "Convert pre-2024 EMEA EUR/GBP values before aggregation.\n",
