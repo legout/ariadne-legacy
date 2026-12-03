@@ -80,6 +80,13 @@ this first (`operations-notes.md`, `supplier-brief.pdf`,
    tool instead. The result is shown as returned; it was only exercised against
    a synthetic loopback server, which says nothing about a live service.
 
+   On basic, local, or path starts, `--entity-resolution lexical|semantic`
+   requests the service's Entity decision trace. Repeat the flag on resume.
+   Candidate matches are not Evidence. An ambiguous match needs an explicit
+   follow-up with `--refine JSON` and a caller-selected seed; Pi never makes
+   that follow-up or encodes text itself. Semantic resolution has no default
+   policy and is for synthetic qualification only.
+
    For exploratory themes, use `--mode global --scope canonical` (or
    `discovery` when you intend to include navigation links). It needs an
    operator-activated Community Report set and never falls back to local
