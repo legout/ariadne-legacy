@@ -196,21 +196,25 @@ _Avoid_: SDK version, global feature flag, automatic upgrade
 
 ### Querying
 
-**Ad-hoc Metric**:
-An agent-drafted, one-shot metric: validated by the deterministic compile gate and executed read-only, but not admitted. Queryable now, canonical never, until human admission.
-_Avoid_: dynamic metric, on-the-fly metric
+**Ad-hoc Query**:
+One caller-written read-only SELECT over the served release, guarded before binding (one statement, qualified served relations, system-origin allow-listed functions) and always `governed:false`. It discloses applicable Policies as advisory and warns on fan-out or unknown grain; it never becomes governed. It replaces the retired Ad-hoc Metric and Ad-hoc Record Query (ADR-0030).
+_Avoid_: ad-hoc metric, record query, governed SQL
+
+**Context Pack**:
+The served-only answer to a question's context: relevant datasets and columns, dated observed values, relationships, advisory rules and Policies, nearly matching metrics and Answer Example summaries. It never opens a source; exact Example SQL is opt-in.
+_Avoid_: retrieval result, live profile
+
+**Run Log**:
+The private, git-ignored `.ariadne/runs.duckdb` record of query outcomes: operation, revisions, relations, outcome and counts, and only safely normalized SQL. It never stores questions, literals, names, DSNs or result values and is not query authority.
+_Avoid_: query history, audit trail
 
 **Governed Detail Query**:
-A field projection over a human-admitted semantic model and its permitted relationships. It is not an Ad-hoc Record Query or a freestanding metric definition; descriptive Context grants no additional join authority.
+A field projection over a human-admitted semantic model and its permitted relationships. It is not an Ad-hoc Query or a freestanding metric definition; descriptive Context grants no additional join authority.
 _Avoid_: raw record query, ad-hoc metric
 
 **Input Context**:
 The version-bound descriptions, applicable Policies and evidence caveats for physical inputs consumed by a query. It is distinct from an admitted metric's Context and does not make an Ad-hoc result governed.
 _Avoid_: admitted ad-hoc definition, source approval
-
-**Ad-hoc Record Query**:
-A bounded selection of records from a known project dataset, validated and executed read-only but not admitted as a governed definition. It is not a metric and produces no Proposal.
-_Avoid_: ad-hoc metric, governed detail query, raw SQL
 
 **Answer Example**:
 An explicitly submitted knowledge page recording a question, intended meaning, ad-hoc SQL method (or a legacy method) and bounded historical answer in the project's Lumio Knowledge Base. Review approves it as a reusable reference, not a Policy, governed definition or answer cache.

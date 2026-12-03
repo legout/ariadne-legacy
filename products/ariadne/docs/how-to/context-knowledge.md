@@ -76,12 +76,13 @@ Before preparing selected observed-value metadata, show the owner the exact tabl
 
 ## Retain sources for a managed publication
 
-**Future target:** The [approved common retention target](../../../../project/specs/2026-11-22-0040-one-cli-simple-governance.md#approved-338-common-retention-target) and its operator-only capture commands are not implemented yet. Once delivered, explicit TTY target and exact-byte consent, an operator-originated draft and current source approval will be required; matching a Workspace target will not grant access or publication. Do not run the target command examples as if available today.
+**Operator-only capture (#338):** Confirm the [common retention target](../../../../project/specs/2026-11-22-0040-one-cli-simple-governance.md#approved-338-common-retention-target) with `ariadne target configure`, open the draft with `ariadne draft edit FILE --operator`, approve its sources, then run `ariadne draft refresh-schema --retain-catalog --asset '{"source":…,"catalog":…,"schema":…,"table":…}'` at a terminal. It shows the exact canonical bytes and binds them only after a separate yes; a decline registers nothing. Only operator-only targets are implemented; a Workspace-mode target, legacy inventory recovery and fresh-root restore setup are not yet available.
 
-**Approved target, not yet implemented (#338):** The owner approved the
+**Approved contract (#338):** The owner approved the
 [exact catalog-evidence contract](../../../../project/specs/2026-11-22-0040-one-cli-simple-governance.md#approved-catalog-evidence-amendment-338).
-Integrated required-retention publication remains blocked until it is implemented;
-do not bypass retention or rewrite historical publications and their bindings.
+Generated Table and Overview citations get their originals through the
+operator capture above; do not bypass retention or rewrite historical
+publications and their bindings.
 
 These are operator actions for a machine-local Lumio profile with
 `retention: required`. Source approval for SQL access does not register or

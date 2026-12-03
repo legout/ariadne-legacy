@@ -43,8 +43,9 @@ pages (envelope `core_ref` identity, full native metadata) from `knowledge/`,
 validates the complete captured KB including hidden and unreferenced
 technical profiles, and captures the validated binding inventory into the
 Bound Release manifest (`support_revision` plus `policy_bindings`, digest
-bound). The three query operations `query_detail`, `query_records` and
-`define_metric` stay unsupported until their own revision. A revision-2
+bound). The query operations `query_detail`, `query_records` and
+`define_metric` stay unsupported until revision 3; revision 5 replaces the
+last two with `sql` and `context` (they then report `operation_removed`). A revision-2
 schema refresh writes the generated technical pages as producer-native
 profile pages of `knowledge/tables/` and `knowledge/datasets/`. C6
 (spec0035 §6): the classic `context_layer` finalization/refresh route is

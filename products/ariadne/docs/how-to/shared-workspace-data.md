@@ -93,8 +93,9 @@ Call `query_data` with the `project`, source `source_task_id`, a supported nativ
 
 - `get_metric` or `query_metrics` for governed metrics;
 - `query_detail` for governed detail;
-- `query_records` for bounded records;
-- `define_metric` for an explicitly ungoverned ad-hoc definition.
+- `sql` with `{"query": "SELECT …"}` for an explicitly ungoverned ad-hoc read. It needs a revision-5 release and a data grant whose review explicitly shows and binds one exact table (`sql_table_resource` on `prepare_data_source`); any other table refuses `data_grant_missing` before a read.
+
+The removed `query_records` and `define_metric` report `operation_removed`.
 
 Before constructing any native catalog, the adapter resolves the complete effective source set in the current admission and checks the caller's current grant for that exact set. A project containing even one unauthorized source is refused before catalog construction. The service identity cannot be borrowed for this check.
 

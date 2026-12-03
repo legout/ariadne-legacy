@@ -11,6 +11,9 @@ One executable, `ariadne`. Commands run from a project root; pass `--project DIR
 | `ariadne draft status` | The active draft's generation and stale state. |
 | `ariadne draft edit FILE` | Apply one typed edit file (`model`, `graph`, `seed_notes`, `contract`, `pages`, `sources`, `source_change`). |
 | `ariadne draft rebase` | Rebase a stale draft onto the served state. Human decision. |
+| `ariadne draft edit FILE --operator` | First write only: a terminal operator confirms opening the draft, which makes it eligible for local catalog capture. A convention, not authentication or a grant. |
+| `ariadne draft refresh-schema --retain-catalog --asset JSON` | Operator only, at a terminal: refresh the named approved assets, show the exact canonical catalog-evidence bytes, and retain and bind them only after a separate yes. Repeat `--asset` per table. |
+| `ariadne target inspect\|configure` | Read the private retention-target inventory, or confirm it at a terminal (operator-only mode). |
 | `ariadne draft discard [--yes] [--stale]` | Discard the draft after confirmation (`--yes` skips it). `--stale` instead retires a draft stranded by a moved or copied project (its record names another project path), without confirmation; it refuses when the draft belongs to this project. Human decision. |
 | `ariadne validate` | Validate the exact final revision against the granted sources. |
 | `ariadne diff [--full]` | The draft against the served state. |
@@ -27,11 +30,13 @@ One executable, `ariadne`. Commands run from a project root; pass `--project DIR
 | `ariadne query METRIC [--by DIM] [--filter F]` | Governed metric query. |
 | `ariadne detail [--file REQUEST.json]` | Governed detail query through safe lookups (JSON request, stdin if no file). |
 | `ariadne datasets` | Queryable datasets from the approved live catalog (opens sources). |
+| `ariadne sql QUERY` | One guarded read-only SELECT over the served release; always `governed: false`. |
+| `ariadne context QUESTION [--include-sql]` | The served context pack for a question; never opens a source. |
 | `ariadne search TEXT [--limit N]` | Read-only discovery over metrics, pages, terms and examples. |
 | `ariadne page PATH` | Read one admitted context page. |
 | `ariadne profile` | Profile the approved served sources. |
 
-Ad-hoc metrics, record queries, term resolution and answer examples are MCP tools (`define_metric`, `query_records`, `resolve_term`, `search_examples`, `save_example`), not CLI commands. Ad-hoc results are `governed: false` and not saved.
+Term resolution and answer examples are MCP tools (`resolve_term`, `search_examples`, `save_example`), not CLI commands. Ad-hoc questions use `ariadne sql` (one guarded, qualified read-only SELECT; `governed: false`, never saved) and `ariadne context` (the served context pack). The removed `define_metric` and `query_records` report `operation_removed`.
 
 ## Skill and server
 

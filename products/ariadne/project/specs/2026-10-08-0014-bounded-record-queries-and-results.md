@@ -1,5 +1,7 @@
 # Specification: Bounded record queries and query results
 
+> **Record-query parts superseded by [spec 0040](../../../../project/specs/2026-11-22-0040-one-cli-simple-governance.md) (B2):** `support_revision` 5 removes `query_records`; record questions use guarded `sql` ([ADR-0030](../adr/0030-guarded-ad-hoc-sql.md)). The shared result caps, refusals and deadline carry over to `sql`. History below is unchanged.
+
 **Accepted scoped Git-only amendment (2026-10-16):** [Specification 0027, written revision 1](2026-10-16-0027-core-git-only-authoring.md) captures the owner-approved bounded Core direction; the owner approved the complete written revision and these scoped amendments with “Schriftliche Fassung freigeben (Recommended)”. Complete-output, source authority, numerical and deadline safeguards remain; successful ad-hoc execution no longer reserves/stages artifacts or returns staging receipts. Unaffected original approval remains; no implementation or shared #76 contract is approved by this notice.
 
 | | |

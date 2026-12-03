@@ -63,6 +63,8 @@ language or Policy-to-SQL compiler, inferred joins/equivalence, raw-SQL tools,
 new engines, automatic measurement/admission, source-data snapshotting,
 private application/Agent adoption, deployment and software publication.
 
+> **Ad-hoc and record operations superseded by [spec 0040](../../../../project/specs/2026-11-22-0040-one-cli-simple-governance.md) (B2):** `support_revision` 5 amends the operation table: `sql` and `context` replace `query_records` and `define_metric` ([ADR-0030](../adr/0030-guarded-ad-hoc-sql.md)); revisions 1–4 keep their recorded tables.
+
 ## 2. Operations and authority
 
 - query_detail remains a governed detail projection over the admitted semantic
