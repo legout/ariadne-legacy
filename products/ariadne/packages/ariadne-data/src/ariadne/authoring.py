@@ -361,7 +361,7 @@ class AuthoringProject:
             "candidate_revision": record["candidate_revision"],
         }
 
-    def apply_edit(self, edit: dict) -> dict:
+    def apply_edit(self, edit: dict, *, origin: str = "unattended") -> dict:
         """Apply ONE typed edit to the ACTIVE draft (spec 0040 §3.1.3): no proposal or
         base IDs cross this call. The generation and candidate revision are read from
         the slot, so a competing writer between read and write makes the loser refuse
@@ -378,22 +378,22 @@ class AuthoringProject:
         if kind == "sources":
             proposals.check_edit_keys(edit, frozenset({"kind", "entries", "storages"}))
             result = authoring_sources.add_sources(
-                self.project, expected, edit["entries"], edit.get("storages")
+                self.project, expected, edit["entries"], edit.get("storages"), origin=origin
             )
         elif kind == "source_change":
             proposals.check_edit_keys(edit, frozenset({"kind", "name", "changes"}))
             result = authoring_sources.change_source(
-                self.project, expected, edit.get("name"), edit.get("changes")
+                self.project, expected, edit.get("name"), edit.get("changes"), origin=origin
             )
         elif kind == "pages":
             proposals.check_edit_keys(edit, frozenset({"kind", "pages"}))
-            result = draft.edit_pages(self.project, expected, edit["pages"])
+            result = draft.edit_pages(self.project, expected, edit["pages"], origin=origin)
         elif kind in EDIT_KINDS:
             proposal = None if active is None else draft.proposal_of(self.project, expected)
             rel, content = authoring_edits.resolve_edit(
                 edit, project=self.project, proposal=proposal
             )
-            result = draft.edit_artifact(self.project, expected, rel, content)
+            result = draft.edit_artifact(self.project, expected, rel, content, origin=origin)
         else:
             raise ValueError(
                 "an edit is a typed object with kind one of "

@@ -996,6 +996,10 @@ class AnalyticsService:
                 entries is None
                 or self._declarations_present(active["candidate_revision"], entries, storages)
             ):
+                # Joined under the claim lock: never again eligible for local catalog capture.
+                draft.mark_workspace(
+                    self.project, (active["generation"], active["candidate_revision"])
+                )
                 return {
                     "proposal": proposal,
                     "base_revision": base,
@@ -1028,7 +1032,7 @@ class AnalyticsService:
         lock is released before the proposal record is read, so an operator edit can
         already have advanced the candidate. ``clean`` is False when the slot no longer
         holds the opened revision; the caller then must not claim (pin or discard) it."""
-        view = draft.open_draft(self.project)
+        view = draft.open_draft(self.project, origin="workspace")
         expected = (view["generation"], view["candidate_revision"])
         proposal = draft.proposal_of(self.project, expected)
         record = proposals._load_record(self.project.resolve(), proposal)
