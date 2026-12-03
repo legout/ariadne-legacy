@@ -148,6 +148,11 @@ def build_parser() -> _Parser:
         action="store_true",
         help="first write only: confirm at the terminal that you, the operator, open it",
     )
+    p = draft_sub.add_parser(
+        "refresh-schema", parents=[common], help="operator: refresh and retain catalog evidence"
+    )
+    p.add_argument("--retain-catalog", action="store_true", required=True)
+    p.add_argument("--asset", action="append", required=True, metavar="JSON")
     draft_sub.add_parser("rebase", parents=[common], help="rebase the draft onto the served state")
     p = draft_sub.add_parser("discard", parents=[common], help="discard the active draft")
     p.add_argument("--yes", action="store_true", help="skip the confirmation (not for approve)")
@@ -305,6 +310,18 @@ def _draft_commands(args: argparse.Namespace, stdin: Any) -> int:
             origin = "operator"
         result = AuthoringProject(project).apply_edit(edit, origin=origin)
         return _emit(result, args)
+    if args.draft_command == "refresh-schema":
+        from ariadne import approve, catalog_evidence
+
+        approve.require_tty(sys.stdin, sys.stdout)
+        assets = []
+        for text in args.asset:
+            try:
+                assets.append(json.loads(text))
+            except ValueError as exc:
+                raise ValueError(f"--asset is not valid JSON: {exc}") from None
+        display = sys.stderr if args.json else sys.stdout
+        return _emit(catalog_evidence.capture(project, assets, sys.stdin, display), args)
     if args.draft_command == "discard" and args.stale:
         return _emit(draft.retire_stale(project, moved_only=True), args)
     expected = _expected(project)

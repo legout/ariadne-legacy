@@ -2161,7 +2161,14 @@ def _refresh_native_profiles(
             source_binding=binding_digest,
         )
         specs.append(
-            {"resource": resource, "path": path, "text": text, "kind": "table", "flags": flags}
+            {
+                "resource": resource,
+                "path": path,
+                "text": text,
+                "kind": "table",
+                "flags": flags,
+                "columns": columns,
+            }
         )
         collections.setdefault(
             (asset["source"], asset["catalog"], asset["schema"]),
@@ -2241,7 +2248,14 @@ def _refresh_native_profiles(
             existing_body=page["body"] if page else "",
         )
         specs.append(
-            {"resource": resource, "path": path, "text": text, "kind": "dataset", "flags": flags}
+            {
+                "resource": resource,
+                "path": path,
+                "text": text,
+                "kind": "dataset",
+                "flags": flags,
+                "members": [member["resource"] for member in members],
+            }
         )
     # collision checks BEFORE any write (the plan section 2
     # refuse-never-overwrite rule carried to the native route)
@@ -2308,6 +2322,13 @@ def _refresh_native_profiles(
         "pages": pages,
         "assets": requested,
         "source_digest": source_digest,
+        # The same refresh's inspected facts, for catalog evidence (never re-read later).
+        "evidence": {
+            "tables": {spec["resource"]: spec["columns"] for spec in specs if "columns" in spec},
+            "collections": {
+                spec["resource"]: spec["members"] for spec in specs if "members" in spec
+            },
+        },
     }
 
 
