@@ -27,10 +27,8 @@ lane decision (2026-09-15, M1) floors the dependency at the current stable
 and ``[mcp]`` packaging are unchanged.
 """
 
-from __future__ import annotations
-
 from pathlib import Path
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
 import msgspec
 
@@ -636,12 +634,29 @@ def _register_entity_tool(
     policy: EntityPolicy | None,
     embedder: Embedder | None,
 ) -> None:
+    from pydantic import WithJsonSchema
+
+    schema = msgspec.json.schema(EntityQueryVector)
+    definitions = schema.pop("$defs")
+
+    def inline_refs(node: Any) -> Any:
+        if isinstance(node, dict):
+            if "$ref" in node:
+                return inline_refs(definitions[node["$ref"].removeprefix("#/$defs/")])
+            return {key: inline_refs(value) for key, value in node.items()}
+        if isinstance(node, list):
+            return [inline_refs(value) for value in node]
+        return node
+
+    # FastMCP builds the enclosing schema; keep msgspec as the vector validator.
+    vector_schema = WithJsonSchema(inline_refs(schema))
+
     @server.tool()
     def entity_candidates(
         published_version: str,
         text: str | None = None,
         mode: Literal["lexical", "semantic"] = "lexical",
-        query_vector: dict[str, Any] | None = None,
+        query_vector: Annotated[dict[str, Any], vector_schema] | None = None,
         critical: bool = True,
         limit: int = 5,
     ) -> dict[str, Any]:
