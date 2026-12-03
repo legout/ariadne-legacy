@@ -444,7 +444,9 @@ or a removal whose repairs touch one, is a calculation change.
 ### 4.5 MCP `save_example`, per deployment
 
 1. **Local** is the operator's own `ariadne serve` reached over stdio or loopback `--http`,
-   running with the project's private profile. In a project with a served record and a
+   running with the project's private profile. A loopback `--http` that a reverse proxy
+   or tunnel exposes to other machines is not local: such a deployment must run with
+   `--http-container` and is remote under item 2 (clarification, owner 2026-12-03, #18). In a project with a served record and a
    grant, and without unserved knowledge, `save_example` publishes its page immediately
    through the named mode of §4.1, served `unreviewed`. Without a served record (the
    first publication needs a TTY, §4.1.3), without a grant, or with unserved knowledge,
