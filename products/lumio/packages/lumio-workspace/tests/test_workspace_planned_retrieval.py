@@ -525,6 +525,30 @@ def test_global_plan_keeps_authorized_pin_and_budgets_exact_reads(
             exhausted = read(request_key="global-a", read_key="expired")["structuredContent"]
         assert exhausted["delivery"] == "budget_exhausted" and "text" not in exhausted
 
+        # The original start has no Entity opt-in; its replay returns the refined step.
+        basic = {"question": "quiesce", "mode": "basic"}
+        ok(client, token, "start", "entity-refined", understanding=basic)
+        refined_entity = ok(
+            client,
+            token,
+            "refine",
+            "entity-refined",
+            understanding={
+                **basic,
+                "mode": "local",
+                "seeds": ["Restart Runbook"],
+                "entity_resolution": {"mode": "semantic"},
+            },
+        )
+        (candidate,) = refined_entity["plan"]["entity_resolution"][0]["candidates"]
+        assert candidate["entity"]["id"] == "entity:restart-runbook"
+        assert candidate["entity"]["aliases"] and candidate["score"] is None
+        state = WorkspaceState(config.state_path)
+        actor = Actor(tenant_id="local", object_id="reader")
+        saved = state.get_retry_operation(
+            config.workspace_id, actor, "plan_knowledge", "entity-refined"
+        )
+
         authoring = tmp_path / "authoring-repo" / "kb"
         review = fixture.preview_publication(authoring, next_version, config.published_path, v2)
         assert fixture.publish_revision(
@@ -586,6 +610,21 @@ def test_global_plan_keeps_authorized_pin_and_budgets_exact_reads(
         receipt = config.published_path / ".lumio-publication" / "receipts" / f"{v2}.json"
         receipt_bytes = receipt.read_bytes()
         receipt.unlink()
+
+        def unexpected_resolution(*args, **kwargs):
+            pytest.fail("a completed replay must not resolve or encode again")
+
+        with monkeypatch.context() as patch:
+            patch.setattr(planning, "_entity_candidates", unexpected_resolution)
+            refusal = call(client, token, "start", "entity-refined", understanding=basic)
+        assert refusal["isError"]
+        assert "requested published version is not available" in _text(refusal)
+        assert "structuredContent" not in refusal
+        assert candidate["entity"]["id"] not in json.dumps(refusal)
+        assert candidate["entity"]["aliases"][0] not in json.dumps(refusal)
+        assert state.get_retry_operation(
+            config.workspace_id, actor, "plan_knowledge", "entity-refined"
+        ) == saved
         assert read(request_key="unverifiable-a", read_key="historical")["isError"]
         refused = {
             action: call(client, token, action, "unverifiable-a", understanding=query)["isError"]

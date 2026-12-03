@@ -979,6 +979,7 @@ def create_app(config: WorkspaceConfig, *, token_verifier: TokenVerifier | None 
             entity_token_count=entity_embedder.token_count if entity_embedder is not None else None,
             report_text_limit=MAX_EVIDENCE_TEXT_CHARS if config.retrieval_budget_enabled else None,
             admit=verify_admitted_version if verify_pin else None,
+            admit_entity=verify_admitted_version,
             retrieve=retrieve if config.retrieval_backend == "bm25" else None,
             bound=_split_by_text_budget if config.retrieval_budget_enabled else None,
             budget_enabled=config.query_plan_work_budget_enabled,

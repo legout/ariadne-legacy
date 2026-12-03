@@ -231,6 +231,8 @@ class QueryPlanner:
     Optional trusted host hooks: ``admit(version)`` verifies a requested version
     after the step's reservation and before any load (again on global follow-ups
     and before replaying protected graph or report metadata);
+    ``admit_entity(version)`` checks Entity steps and replays even if the original
+    input did not require admission; it defaults to ``admit``.
     ``retrieve(snapshot, question, limit)`` returns ``(rows, backend, fallback)``
     for basic mode; ``bound(rows)`` returns ``(delivered, omitted)`` per call;
     ``check(input)`` refuses a step's input before that step does any work (a
@@ -252,6 +254,7 @@ class QueryPlanner:
         store: RequestStore | None = None,
         view_identity: str | None = None,
         admit: Callable[[str], None] | None = None,
+        admit_entity: Callable[[str], None] | None = None,
         retrieve: Callable[
             [KnowledgeBaseSnapshot, str, int], tuple[list[RetrievalResult], str, str | None]
         ]
@@ -277,6 +280,7 @@ class QueryPlanner:
         self._entity_store, self._entity_policy = entity_store, entity_policy
         self._entity_embedder, self._entity_token_count = entity_embedder, entity_token_count
         self._admit, self._retrieve, self._bound = admit, retrieve, bound
+        self._admit_entity = admit_entity if admit_entity is not None else admit
         self._check = check
         self._report_text_limit = report_text_limit
         section = (config or {}).get("query_plan") or {}
@@ -822,9 +826,9 @@ class QueryPlanner:
                     f"request key conflict: {state['key']!r} awaits verification of its "
                     "requested Published Version; resume it"
                 )
-            if self._admit is not None and (
-                pending_admission or mode == "global" or entity_resolution
-            ):
+            if entity_resolution and self._admit_entity is not None:
+                self._admit_entity(state["published_version"])
+            elif self._admit is not None and (pending_admission or mode == "global"):
                 self._admit(state["published_version"])  # after reservation, before loading
             if pending_admission:
                 state["admission"] = "verified"
@@ -1487,8 +1491,8 @@ class QueryPlanner:
 
     def _check_projection_binding(self, state: dict[str, Any]) -> None:
         if "entity_namespace" in state:
-            if self._admit is not None:
-                self._admit(state["published_version"])
+            if self._admit_entity is not None:
+                self._admit_entity(state["published_version"])
             self._check_entity_namespace(state, self._snapshot(state))
         if state.get("report_set_id") is not None:
             if self._report_store is None:
