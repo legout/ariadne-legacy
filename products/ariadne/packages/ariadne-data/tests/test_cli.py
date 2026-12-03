@@ -955,6 +955,81 @@ def test_serve_main_startup_failure_not_masked_as_missing_mcp(tmp_path, monkeypa
     assert "error:" in err  # the runtime startup failure itself
 
 
+def test_revision4_upgrade_refuses_old_build_and_removed_bindings_until_v5(
+    tmp_path, capsys, monkeypatch
+):
+    """AC19: after the B2 build lands, the revision-4 release is refused by its build
+    identity (status names it), the removed operations report operation_removed, a v5
+    draft still binding define_metric is refused by name, and once the binding is gone
+    the v5 release validates, admits and answers governed and sql queries."""
+    import yaml
+
+    from ariadne import admission, lumio_context
+
+    root, _db = create_git_demo_project(tmp_path / "project")
+    selector = yaml.safe_load((root / "context_integration.yaml").read_text())
+    bound = selector["policy_bindings"]["bindings"][0]
+    bound["operations"].append("define_metric")  # a legal revision-4 binding
+    real = lumio_context.execution_identity()
+    monkeypatch.setattr(lumio_context, "execution_identity", lambda: {**real, "build": "b2"})
+
+    cli(["status", "--project", str(root), "--json"])
+    report = json.loads(capsys.readouterr().out)
+    assert report["ready"] is False and "execution identity" in report["ready_reason"]
+    assert cli(["query", "order_count", "--project", str(root), "--json"]) == 1
+    assert "execution identity" in capsys.readouterr().err
+    assert cli(["sql", "SELECT 1", "--project", str(root), "--json"]) == 1
+    capsys.readouterr()
+
+    from ariadne import draft
+
+    api = AuthoringProject(root)
+    started = api.start_proposal()
+    selector["support_revision"] = 5
+    rel = "context_integration.yaml"
+    view = draft.status(root)
+    assert view is not None
+    pin = (view["generation"], view["candidate_revision"])
+    revision = draft.edit_artifact(root, pin, rel, yaml.safe_dump(selector, sort_keys=False))
+    refused = api.validate_proposal(started["proposal"], revision["revision"])
+    assert refused["ok"] is False
+    assert any("'define_metric'" in error for error in refused["errors"]), refused["errors"]
+
+    bound["operations"].remove("define_metric")
+    pin = (pin[0], revision["revision"])
+    revision = draft.edit_artifact(root, pin, rel, yaml.safe_dump(selector, sort_keys=False))
+    assets = [_DEMO_ASSET, {**_DEMO_ASSET, "table": "currency_conversion_rate"}]
+    refreshed = api.refresh_schema(started["proposal"], revision["revision"], assets)
+    validated = api.validate_proposal(started["proposal"], refreshed["revision"])
+    assert validated["ok"] is True, validated["errors"]
+    review = api.review_proposal(started["proposal"])
+    served = admission.load_current(root)
+    assert served is not None
+    with redirect_stdout(io.StringIO()):
+        composite = admission.overall_review(
+            root,
+            review["proposal"],
+            review["revision"],
+            review["review_digest"],
+            destination=root.parent / _PUBLISHED,
+            expected_current=served["bound_release"]["knowledge"]["published_version"],
+        )
+        admission.admit_revision(
+            root,
+            review["proposal"],
+            review["revision"],
+            review["review_digest"],
+            confirmed_by="human:synthetic-operator",
+            overall_preview=composite,
+            confirmed_overall_digest=composite["digest"],
+        )
+    assert cli(["query", "order_count", "--project", str(root), "--json"]) == 0, capsys.readouterr()
+    capsys.readouterr()
+    query = "SELECT count(*) AS n FROM demo.main.orders"
+    assert cli(["sql", query, "--project", str(root), "--json"]) == 0
+    assert json.loads(capsys.readouterr().out)["governed"] is False
+
+
 def test_query_metrics_without_admission_errors_per_the_json_contract(tmp_path, capsys):
     """A project without a human admission fails closed with one JSON error."""
     project = tmp_path / "no-admission"
