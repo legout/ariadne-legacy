@@ -64,6 +64,12 @@ T2 preserves complete-source-set checks, reviewed single-table SQL scope and exi
 
 Use test-first focused extensions to existing behavior: Core refresh/no-op and narrower-refresh tests with the hand-specified bytes, no rows/default sentinel, carried member, collision/unsafe identifier, no extra source read and no retained original before operator consent; changed column and effective binding invalidate old evidence/consent. Extend the existing Workspace source-grant/combined-review journey with real retained Table, Overview and model originals under required retention and internal scope: missing binding, stale digest or missing bytes refuse with prior served pin intact; exact retry recovers; fresh reviewed SQL grants remain narrow. Extend existing exact published-original and backup/restore journeys for old-versus-new bytes and missing/corrupt required local objects. Verify no hidden sibling disclosure, no synthetic exception and no extra provider access. These are prospective obligations, not test results; execution and integration remain separately gated.
 
+## PROPOSED #338 common-target prerequisite — blocked
+
+The owner selected alternative A for further design, not implementation: see [spec 0040's proposed contract and unresolved owner choices](../specs/2026-11-22-0040-one-cli-simple-governance.md#proposed-338-common-retention-target-for-owner-review). This proposal does not amend the approved T2/T5 execution authority. B2 remains blocked pending approval of the detailed configuration, ownership, lifecycle, recovery and failure contract and reconciliation of its dependent tasks.
+
+If approved, T2 must retain source/grant and pre-read denials; T5 must coordinate the operator-only capture, exact byte consent, required native retention and admission checks across Core and the designated Workspace, plus setup, exclusive writers and backup/restore. Extend existing behavior journeys for the proposed acceptance cases in the spec, including an offline operator baseline and mismatched Workspace; these are prospective checks, not results. Preserve old release reads, original inspection authorization and the existing SQL grants. No new dependency, public operation or partial v5 cutover is implied.
+
 ## Ordered stages in the one candidate
 
 ### T1 — Qualified statement and tree guard (AC12, AC16; `new-test`)

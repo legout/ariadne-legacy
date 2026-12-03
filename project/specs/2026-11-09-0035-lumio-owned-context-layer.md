@@ -34,6 +34,8 @@ No backward compatibility with the retired Ariadne Context path, no automatic co
 
 ## 2. One content and authoring path
 
+**PROPOSED #338, not approved:** [spec 0040's common-target draft](2026-11-22-0040-one-cli-simple-governance.md#proposed-338-common-retention-target-for-owner-review) describes a possible shared Core/Workspace retention authority and fresh-root recovery prerequisite. It is not implemented or execution-ready; existing joint admission, historical reads and recovery rules remain binding pending the owner's detailed decisions.
+
 **Scoped integrated amendment (#338):** [spec 0040](2026-11-22-0040-one-cli-simple-governance.md#approved-catalog-evidence-amendment-338) defines approved catalog originals, their operator review and consistency checks, historical identity resolution, inspection and required-bound-original local backup verification. Existing joint admission and recovery boundaries remain; this is target behavior, not an implementation claim.
 
 New Ariadne projects initialize one Lumio Knowledge Base under the established `knowledge/` subtree and the required Ariadne profile/bindings. OSI, contracts and physical source declarations remain Core artifacts in the same jointly reviewed Content Repository. Knowledge can exist before the first semantic model or metric. Local use does not require deployment of a service; managed workspaces compose the same native operations.
