@@ -37,7 +37,8 @@ approved spec 0040 r4 (B1 landed; B2 in execution as #338; Saved Queries are can
 - **`promote --saved NAME`:** a Saved Query is a `promote` input next to `--example`
   and `--last` (§4.2).
 - **`gaps` marks** a recurring shape that a visible Saved Query already covers instead
-  of reporting it as a gap. The `context` contract of 0040 §4.8 stays unchanged (§4.3).
+  of reporting it as a gap. C does not change the `context` contract of 0040 §4.8 (§4.3);
+  B3's additive `knowledge_revision`/`unreviewed` keys are 0042 §3.4.8's.
 
 **Review resolutions (owner, Pi conversation 2026-11-24):** preview may use exact
 already-granted identities before calculation approval; `promote` refuses shapes that
@@ -256,7 +257,7 @@ third store and no link between them that carries authority.
    metric, and vice versa.
 2. **No implicit conversion.** Saving a query creates no Example; saving an Example
    creates no Saved Query; `promote` changes neither. A Saved Query never enters
-   `context` or Lumio search (0040 §4.8 is unchanged).
+   `context` or Lumio search (C adds nothing to 0040 §4.8).
 3. **Lookup.** Every `--saved NAME` in C resolves exactly as 0040 §4.7.5: private scope
    first, then the shared queries of the served release; an unknown name refuses
    `saved_query_unknown`. Nothing from the save time is authority.
