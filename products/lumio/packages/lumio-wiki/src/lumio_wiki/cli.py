@@ -3626,19 +3626,43 @@ def _cmd_read_report(args: argparse.Namespace) -> int:
     return 0
 
 
+def _add_entity_options(parser: argparse.ArgumentParser, *, required: bool = False) -> None:
+    parser.add_argument(
+        "--entity-store", type=Path, required=required, help="Private scoped Entity store."
+    )
+    parser.add_argument(
+        "--entity-policy", type=Path, required=required, help="Operator Entity policy JSON."
+    )
+
+
+def _cmd_prepare_entity_vectors(args: argparse.Namespace) -> int:
+    from lumio_wiki.composition import OptionalCapabilityError
+    from lumio_wiki.entity_resolution import _prepare_local_entity_vectors
+    from lumio_wiki.location import PublishedFilesystemLocation
+
+    try:
+        manifest = _prepare_local_entity_vectors(
+            PublishedFilesystemLocation(args.root).resolve(),
+            store=args.entity_store,
+            policy_path=args.entity_policy,
+        )
+    except (ValueError, KnowledgeBaseError, OSError, OptionalCapabilityError) as exc:
+        raise CliError(str(exc)) from exc
+    print(msgspec.json.encode(manifest).decode())
+    return 0
+
+
 def _cmd_query_plan(args: argparse.Namespace) -> int:
-    """Run one model-free Query Planner step on a local publication root.
+    """Run one Query Planner step on a local publication root (model-free by default).
 
     The request budget stays off here (ADR-0030): enabling it is trusted
     construction config, never a request or CLI input.
     """
+    from lumio_wiki.entity_resolution import _entity_query_settings
     from lumio_wiki.knowledge_base import KnowledgeBaseError
     from lumio_wiki.location import PublishedFilesystemLocation
     from lumio_wiki.query_planning import QueryPlanner
 
-    planner = QueryPlanner(
-        PublishedFilesystemLocation(args.root), args.state_dir, report_store=args.report_store
-    )
     if args.report_citations is not None and args.assess_sufficient is None:
         raise CliError("--report-citations requires --assess-sufficient")
     if args.resume and args.refine:
@@ -3651,6 +3675,16 @@ def _cmd_query_plan(args: argparse.Namespace) -> int:
     if args.read_passage is not None and (args.resume or args.refine):
         raise CliError("--read-passage takes no --resume or --refine")
     try:
+        entity_policy, entity_embedder = _entity_query_settings(args.entity_policy)
+        planner = QueryPlanner(
+            PublishedFilesystemLocation(args.root),
+            args.state_dir,
+            report_store=args.report_store,
+            entity_store=args.entity_store,
+            entity_policy=entity_policy,
+            entity_embedder=entity_embedder,
+            entity_token_count=entity_embedder.token_count if entity_embedder is not None else None,
+        )
         if args.read_passage is not None:
             readback = planner.read_passage(
                 args.key, evidence_id=args.read_passage, read_key=args.read_key
@@ -3673,7 +3707,7 @@ def _cmd_query_plan(args: argparse.Namespace) -> int:
             if args.refine:
                 run = planner.refine
             result = run(args.key, understanding)
-    except (ValueError, KnowledgeBaseError) as exc:
+    except (ValueError, KnowledgeBaseError, OSError) as exc:
         raise CliError(str(exc)) from exc
     print(json.dumps(msgspec.to_builtins(result)))
     return 0
@@ -8403,12 +8437,20 @@ def _cmd_mcp(args: argparse.Namespace) -> int:
     from lumio_wiki.mcp_server import run_server
 
     try:
+        if args.entity_store is not None or args.entity_policy is not None:
+            return run_server(
+                str(args.path),
+                args.published_version,
+                report_store=args.report_store,
+                entity_store=args.entity_store,
+                entity_policy_path=args.entity_policy,
+            )
         if args.report_store is not None:
             return run_server(
                 str(args.path), args.published_version, report_store=args.report_store
             )
         return run_server(str(args.path), getattr(args, "published_version", None))
-    except KnowledgeBaseError as exc:
+    except (KnowledgeBaseError, OSError, ValueError) as exc:
         raise CliError(str(exc)) from exc
 
 
@@ -8800,10 +8842,17 @@ def build_parser() -> argparse.ArgumentParser:
     _add_graph_context_arguments(paths_parser)
     paths_parser.set_defaults(func=_cmd_paths)
 
+    prepare_entities = subparsers.add_parser(
+        "prepare-entity-vectors", help="Prepare a scoped Entity projection for a publication."
+    )
+    prepare_entities.add_argument("root", type=Path, help="Local publication root.")
+    _add_entity_options(prepare_entities, required=True)
+    prepare_entities.set_defaults(func=_cmd_prepare_entity_vectors)
+
     # query-plan
     query_plan_parser = subparsers.add_parser(
         "query-plan",
-        help="Run one model-free Query Plan step on a local publication root.",
+        help="Run one Query Plan step on a local publication root (model-free by default).",
         description=(
             "Execute an explicit basic/local/path/global plan from structured JSON "
             "understanding against the publication's current version, pinned per "
@@ -8845,6 +8894,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--report-store", type=Path, help="Retained Community Report store."
     )
     query_plan_parser.add_argument("--report-citations", help="Exact report citations (JSON).")
+    _add_entity_options(query_plan_parser)
     query_plan_parser.set_defaults(func=_cmd_query_plan)
 
     communities_parser = subparsers.add_parser("communities", help="Manage derived report sets.")
@@ -10625,6 +10675,7 @@ def build_parser() -> argparse.ArgumentParser:
     mcp_parser.add_argument(
         "--report-store", type=Path, help="Expose exact report readback on a pinned publication."
     )
+    _add_entity_options(mcp_parser)
     mcp_parser.set_defaults(func=_cmd_mcp)
 
     # skill (nested)

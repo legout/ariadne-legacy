@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 export const QUERY_USAGE =
   "Usage: /workspace-query <question> [--mode basic|local|path|global] [--key K] [--resume] " +
   "[--scope canonical|discovery] [--seed TITLE]... [--from TITLE --to TITLE] [--graph-context] " +
-  "[--refine JSON] [--assess ID,ID [--report-citations JSON]] | " +
+  "[--entity-resolution lexical|semantic] [--refine JSON] [--assess ID,ID [--report-citations JSON]] | " +
   "/workspace-query --key K --read-passage EVIDENCE_ID --read-key R";
 const MODES = ["basic", "local", "path", "global"];
 
@@ -25,6 +25,7 @@ export function parseQuery(input: string): { arguments: Record<string, unknown>;
   let refine: string | undefined;
   let assess: string | undefined;
   let graphContext = false;
+  let entityResolution: string | undefined;
   let readPassage: string | undefined;
   let readKey: string | undefined;
   const seeds: string[] = [];
@@ -49,6 +50,7 @@ export function parseQuery(input: string): { arguments: Record<string, unknown>;
     else if (part === "--from") from = value();
     else if (part === "--to") to = value();
     else if (part === "--graph-context") graphContext = true;
+    else if (part === "--entity-resolution") entityResolution = value();
     else if (part === "--read-passage") readPassage = value();
     else if (part === "--read-key") readKey = value();
     else words.push(part);
@@ -61,7 +63,7 @@ export function parseQuery(input: string): { arguments: Record<string, unknown>;
     if (readPassage === undefined || readKey === undefined || !key) {
       throw new Error(`--read-passage needs --key and --read-key. ${QUERY_USAGE}`);
     }
-    if (words.length || resume || refine !== undefined || assess !== undefined || graphContext || seeds.length || from !== undefined || to !== undefined || mode !== undefined || scope !== undefined) {
+    if (words.length || resume || refine !== undefined || assess !== undefined || graphContext || entityResolution !== undefined || seeds.length || from !== undefined || to !== undefined || mode !== undefined || scope !== undefined) {
       throw new Error(`--read-passage takes only --key and --read-key. ${QUERY_USAGE}`);
     }
     return { arguments: { action: "read_passage", key, evidence_id: readPassage, read_key: readKey }, generatedKey: false };
@@ -71,6 +73,9 @@ export function parseQuery(input: string): { arguments: Record<string, unknown>;
   }
   if ((resume || refine !== undefined || assess !== undefined) && !key) {
     throw new Error(`--resume, --refine and --assess need the request's --key. ${QUERY_USAGE}`);
+  }
+  if (entityResolution !== undefined && (assess !== undefined || refine !== undefined)) {
+    throw new Error(`--entity-resolution is for start/resume; put refinements in --refine JSON. ${QUERY_USAGE}`);
   }
   if (assess !== undefined) {
     const supporting = assess.split(",").map((id) => id.trim());
@@ -128,6 +133,12 @@ export function parseQuery(input: string): { arguments: Record<string, unknown>;
     understanding.scope = scope;
   }
   if (graphContext) understanding.projection = "graph_context";
+  if (entityResolution !== undefined) {
+    if (mode === "global" || !["lexical", "semantic"].includes(entityResolution)) {
+      throw new Error(`--entity-resolution lexical|semantic needs basic, local or path mode. ${QUERY_USAGE}`);
+    }
+    understanding.entity_resolution = { mode: entityResolution };
+  }
   return {
     arguments: { action: resume ? "resume" : "start", key: key ?? randomUUID(), understanding },
     generatedKey: !key,

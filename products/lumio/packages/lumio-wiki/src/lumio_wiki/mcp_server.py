@@ -27,13 +27,13 @@ lane decision (2026-09-15, M1) floors the dependency at the current stable
 and ``[mcp]`` packaging are unchanged.
 """
 
-from __future__ import annotations
-
 from pathlib import Path
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
 import msgspec
 
+from lumio_wiki.embeddings import Embedder
+from lumio_wiki.entity_resolution import entity_candidates as resolve_entity_candidates
 from lumio_wiki.knowledge_base import (
     DEFAULT_GRAPH_MAX_DEPTH,
     DEFAULT_GRAPH_MAX_RESULTS,
@@ -50,6 +50,7 @@ from lumio_wiki.location import (
     KnowledgeBaseSnapshot,
     open_knowledge_base,
 )
+from lumio_wiki.records import EntityPolicy, EntityQueryVector
 from lumio_wiki.s3_location import S3Location
 
 __all__ = [
@@ -457,6 +458,9 @@ def build_server(
     *,
     startup: KnowledgeBaseSnapshot | None = None,
     report_store: Path | None = None,
+    entity_store: Path | None = None,
+    entity_policy: EntityPolicy | None = None,
+    entity_embedder: Embedder | None = None,
 ) -> Any:
     """Build the stdio MCP server bound to ONE Knowledge Base Location.
 
@@ -465,7 +469,7 @@ def build_server(
     """
     server_factory = _import_server()
     server = server_factory("lumio-wiki")
-    if report_store is not None and startup is None:
+    if (report_store is not None or entity_store is not None) and startup is None:
         startup = _fresh_typed_snapshot(location)
     pin = _startup_pin(location, startup)
     if report_store is not None:
@@ -474,6 +478,14 @@ def build_server(
                 "--report-store needs --published-version on a named Published Version"
             )
         _register_report_tool(server, location, pin, startup.namespace, report_store)
+    if entity_store is not None:
+        if pin is None or startup is None:
+            raise KnowledgeBaseError(
+                "--entity-store needs --published-version on a Published Version"
+            )
+        _register_entity_tool(
+            server, location, pin, startup.namespace, entity_store, entity_policy, entity_embedder
+        )
 
     @server.tool()
     def search(query: str, limit: int = 20) -> dict[str, Any]:
@@ -613,6 +625,72 @@ def _register_report_tool(server, location, pin, namespace, store):
             raise _tool_error("artifact_unavailable: exact authorized report unavailable") from exc
 
 
+def _register_entity_tool(
+    server: Any,
+    location: KnowledgeBaseLocation,
+    pin: tuple[str, str],
+    namespace: str,
+    store: Path,
+    policy: EntityPolicy | None,
+    embedder: Embedder | None,
+) -> None:
+    from pydantic import WithJsonSchema
+
+    schema = msgspec.json.schema(EntityQueryVector)
+    definitions = schema.pop("$defs")
+
+    def inline_refs(node: Any) -> Any:
+        if isinstance(node, dict):
+            if "$ref" in node:
+                return inline_refs(definitions[node["$ref"].removeprefix("#/$defs/")])
+            return {key: inline_refs(value) for key, value in node.items()}
+        if isinstance(node, list):
+            return [inline_refs(value) for value in node]
+        return node
+
+    # FastMCP builds the enclosing schema; keep msgspec as the vector validator.
+    vector_schema = WithJsonSchema(inline_refs(schema))
+
+    @server.tool()
+    def entity_candidates(
+        published_version: str,
+        text: str | None = None,
+        mode: Literal["lexical", "semantic"] = "lexical",
+        query_vector: Annotated[dict[str, Any], vector_schema] | None = None,
+        critical: bool = True,
+        limit: int = 5,
+    ) -> dict[str, Any]:
+        """Resolve Entity candidates on this pinned version. Does not prepare or modify a store.
+
+        On projection unavailability ask an operator to prepare the scoped store.
+        For encoder/identity errors configure the optional local extra and a compatible
+        policy, or supply a compatible query-role vector when the policy allows semantics.
+        """
+        snapshot = _pinned_snapshot(location, pin, published_version)
+        if snapshot.namespace != namespace:
+            raise _tool_error("the pinned publication namespace no longer matches startup")
+        try:
+            supplied = (
+                msgspec.convert(query_vector, EntityQueryVector)
+                if query_vector is not None
+                else None
+            )
+            result = resolve_entity_candidates(
+                snapshot,
+                text,
+                store=store,
+                mode=mode,
+                query_vector=supplied,
+                policy=policy,
+                embedder=embedder,
+                critical=critical,
+                limit=limit,
+            )
+        except ValueError as exc:
+            raise _tool_error(str(exc)) from exc
+        return msgspec.to_builtins(result)
+
+
 def _reject_invalid_snapshot(snapshot: KnowledgeBaseSnapshot) -> None:
     """Refuse to serve a Snapshot whose validation report has errors."""
     if not snapshot.validation_report.is_valid:
@@ -623,7 +701,12 @@ def _reject_invalid_snapshot(snapshot: KnowledgeBaseSnapshot) -> None:
 
 
 def run_server(
-    argument: str, published_version: str | None = None, *, report_store: Path | None = None
+    argument: str,
+    published_version: str | None = None,
+    *,
+    report_store: Path | None = None,
+    entity_store: Path | None = None,
+    entity_policy_path: Path | None = None,
 ) -> int:
     """Bind ONE Knowledge Base Location, prove it resolves, serve MCP over stdio.
 
@@ -641,9 +724,15 @@ def run_server(
         _is_object_store_uri,
         _resolve_s3_snapshot,
     )
+    from lumio_wiki.entity_resolution import _entity_query_settings
     from lumio_wiki.location import FilesystemLocation, PublishedFilesystemLocation
 
     published_version = _checked_pin(published_version)
+    if entity_store is not None and published_version is None:
+        raise CliError("--entity-store needs --published-version on a Published Version")
+    if entity_policy_path is not None and entity_store is None:
+        raise CliError("--entity-policy requires --entity-store for the MCP server")
+    entity_policy, entity_embedder = _entity_query_settings(entity_policy_path)
     if _is_object_store_uri(argument):
         # One construction + resolution; failures carry the redacted location.
         snapshot = _resolve_s3_snapshot(argument, version=published_version)
@@ -660,7 +749,16 @@ def run_server(
         location = FilesystemLocation(argument)
         snapshot = open_knowledge_base(location)
     _reject_invalid_snapshot(snapshot)
-    if report_store is not None:
+    if entity_store is not None:
+        server = build_server(
+            location,
+            startup=snapshot,
+            report_store=report_store,
+            entity_store=entity_store,
+            entity_policy=entity_policy,
+            entity_embedder=entity_embedder,
+        )
+    elif report_store is not None:
         server = build_server(location, startup=snapshot, report_store=report_store)
     elif published_version is not None:
         server = build_server(location, startup=snapshot)

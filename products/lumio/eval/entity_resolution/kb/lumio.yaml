@@ -1,0 +1,7 @@
+version: 2
+mode: categorized
+categories:
+  - name: concepts
+ontology:
+  entity_types:
+    concept: {}

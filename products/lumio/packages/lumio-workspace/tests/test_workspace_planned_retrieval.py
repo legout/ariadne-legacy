@@ -14,6 +14,7 @@ from __future__ import annotations
 import hashlib
 import importlib.util
 import json
+import sys
 import time
 from dataclasses import replace
 from pathlib import Path
@@ -524,6 +525,31 @@ def test_global_plan_keeps_authorized_pin_and_budgets_exact_reads(
             exhausted = read(request_key="global-a", read_key="expired")["structuredContent"]
         assert exhausted["delivery"] == "budget_exhausted" and "text" not in exhausted
 
+        # The original start has no Entity opt-in; its replay returns the refined step.
+        basic = {"question": "quiesce", "mode": "basic"}
+        ok(client, token, "start", "entity-refined", understanding=basic)
+        refined_entity = ok(
+            client,
+            token,
+            "refine",
+            "entity-refined",
+            understanding={
+                **basic,
+                "mode": "local",
+                "seeds": ["Restart Runbook"],
+                "entity_resolution": {"mode": "semantic"},
+            },
+        )
+        (candidate,) = refined_entity["plan"]["entity_resolution"][0]["candidates"]
+        assert candidate["entity"]["id"] == "entity:restart-runbook"
+        assert candidate["entity"]["aliases"] and candidate["score"] is None
+        state = WorkspaceState(config.state_path)
+        actor = Actor(tenant_id="local", object_id="reader")
+        saved = state.get_retry_operation(
+            config.workspace_id, actor, "plan_knowledge", "entity-refined"
+        )
+        assert saved is not None
+
         authoring = tmp_path / "authoring-repo" / "kb"
         review = fixture.preview_publication(authoring, next_version, config.published_path, v2)
         assert fixture.publish_revision(
@@ -585,6 +611,21 @@ def test_global_plan_keeps_authorized_pin_and_budgets_exact_reads(
         receipt = config.published_path / ".lumio-publication" / "receipts" / f"{v2}.json"
         receipt_bytes = receipt.read_bytes()
         receipt.unlink()
+
+        def unexpected_resolution(*args, **kwargs):
+            pytest.fail("a completed replay must not resolve or encode again")
+
+        with monkeypatch.context() as patch:
+            patch.setattr(planning, "_entity_candidates", unexpected_resolution)
+            refusal = call(client, token, "start", "entity-refined", understanding=basic)
+        assert refusal["isError"]
+        assert "requested published version is not available" in _text(refusal)
+        assert "structuredContent" not in refusal
+        assert candidate["entity"]["id"] not in json.dumps(refusal)
+        assert candidate["entity"]["aliases"][0] not in json.dumps(refusal)
+        assert state.get_retry_operation(
+            config.workspace_id, actor, "plan_knowledge", "entity-refined"
+        ) == saved
         assert read(request_key="unverifiable-a", read_key="historical")["isError"]
         refused = {
             action: call(client, token, action, "unverifiable-a", understanding=query)["isError"]
@@ -733,6 +774,115 @@ def test_budgeted_plan_preserves_scope_and_resume(workspace):
     with TestClient(create_app(pinned), base_url="https://workspace.test") as client:
         refused = call(client, token, "read_passage", "typed-before-advance", **read)
         assert refused["isError"] and "conflict" in _text(refused)
+
+
+@pytest.mark.parametrize("workspace", [False, True], indirect=True)
+def test_plan_entity_resolution_opt_in_respects_visibility_and_global(
+    workspace, tmp_path, monkeypatch, capsys
+):
+    config, token, _, _, _, _ = workspace
+    with TestClient(create_app(config), base_url="https://workspace.test") as client:
+        plain = {"question": "quiesce", "mode": "local", "seeds": ["Restart Runbook"]}
+        old = ok(client, token, "start", "old-entity", understanding=plain)
+        assert "entity_resolution" not in old["plan"]
+        query = {**plain, "entity_resolution": {"mode": "lexical"}}
+        result = ok(client, token, "start", "new-entity", understanding=query)
+        (trace,) = result["plan"]["entity_resolution"]
+        assert trace["outcome"] == "seeded_exact"
+        assert trace["reason"] == "canonical-title"
+        hidden_absent(result)
+        forbidden = {
+            "question": "quiesce",
+            "mode": "global",
+            "entity_resolution": {"mode": "lexical"},
+        }
+        assert call(client, token, "start", "global-entity", understanding=forbidden)["isError"]
+
+    vectors = {"Restart Runbook": [1.0, 0.0], "Network Topology": [0.0, 1.0]}
+
+    model_dir = tmp_path / "workspace-fixture"
+    model_dir.mkdir()
+
+    class FixtureEncoder:
+        def __init__(self, path, *, local_files_only, trust_remote_code, token):
+            assert path == str(model_dir) and local_files_only and not trust_remote_code
+            assert token is False
+
+        def get_embedding_dimension(self):
+            return 2
+
+        def encode(self, texts, *, prompt, normalize_embeddings, show_progress_bar):
+            assert prompt == "" and normalize_embeddings and not show_progress_bar
+            assert all(fixture.RESTRICTED_ALIAS not in text for text in texts)
+            return SimpleNamespace(
+                tolist=lambda: [vectors.get(text.splitlines()[0], [-1.0, 0.0]) for text in texts]
+            )
+
+    model_name = "workspace-fixture@v1"
+    encoding = lw.EntityEncoding(
+        lw.EmbeddingModelInfo(model_name, 2),
+        "document:encode",
+        "query:encode",
+        "entity-title-alias-summary-v1",
+    )
+    with pytest.raises(ValueError, match="invalid Entity encoding descriptor"):
+        msgspec.structs.replace(encoding, model=lw.EmbeddingModelInfo(str(model_dir), 2))
+    policy_file = tmp_path / "entity-policy.json"
+    policy_file.write_bytes(msgspec.json.encode(lw.EntityPolicy(encoding, 0.6, 0.1)))
+    monkeypatch.setitem(
+        sys.modules, "sentence_transformers", SimpleNamespace(SentenceTransformer=FixtureEncoder)
+    )
+    monkeypatch.setenv("LUMIO_WORKSPACE_ENTITY_POLICY_PATH", str(policy_file))
+    monkeypatch.setenv("LUMIO_ENTITY_MODEL_PATH", str(model_dir))
+    with monkeypatch.context() as patch:
+        patch.setenv("LUMIO_ENTITY_MODEL_NAME", "workspace-fixture@v2")
+        with pytest.raises(SystemExit) as mismatch:
+            workspace_main(["prepare-entity-vectors"])
+        assert mismatch.value.code == 2
+        assert "does not match the configured model" in capsys.readouterr().err
+    monkeypatch.setenv("LUMIO_ENTITY_MODEL_NAME", model_name)
+    assert workspace_main(["prepare-entity-vectors"]) == 0
+    manifest = json.loads(capsys.readouterr().out)
+    assert manifest["entity_count"] == 3
+    assert manifest["encoding"]["model"] == {"name": model_name, "dimension": 2}
+    assert str(model_dir) not in json.dumps(manifest)
+    configured = WorkspaceConfig.from_env()
+    with TestClient(create_app(configured), base_url="https://workspace.test") as client:
+        exact = ok(
+            client,
+            token,
+            "start",
+            "semantic-exact",
+            understanding={**plain, "entity_resolution": {"mode": "semantic"}},
+        )
+        (trace,) = exact["plan"]["entity_resolution"]
+        assert trace["outcome"] == "seeded_exact"
+        assert trace["encoding"] == msgspec.to_builtins(encoding)
+        assert str(model_dir) not in json.dumps(exact)
+        supplied = {"encoding": trace["encoding"], "values": [4.0, 3.0]}
+        seen = []
+        # Both mention the visible token “escalation”; only the first is a restricted alias.
+        for seed in (fixture.RESTRICTED_ALIAS, "zebra-escalation-absent"):
+            request = {
+                **plain,
+                "seeds": [seed],
+                "entity_resolution": {"mode": "semantic", "query_vectors": [supplied]},
+            }
+            result = ok(client, token, "start", seed, understanding=request)
+            trace = result["plan"]["entity_resolution"][0]
+            assert (trace["outcome"], trace["seeded_entity_id"], trace["query_source"]) == (
+                "seeded_semantic",
+                "entity:restart-runbook",
+                "supplied",
+            )
+            assert trace["top_score"] == pytest.approx(0.8)
+            assert trace["runner_up_score"] == pytest.approx(0.6)
+            if "budget" in result["plan"]:
+                result["plan"]["budget"].pop("deadline")  # Each request starts its own clock.
+            scrubbed = json.dumps(result, sort_keys=True).replace(seed, "<seed>")
+            hidden_absent(json.loads(scrubbed))
+            seen.append(scrubbed)
+        assert seen[0] == seen[1]
 
 
 @pytest.mark.parametrize("workspace", [False, True], indirect=True)
