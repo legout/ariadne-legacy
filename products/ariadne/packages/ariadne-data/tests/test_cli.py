@@ -520,6 +520,15 @@ def test_sql_from_first_and_window_over_served_table(served_v5, tmp_path, capsys
         assert result["tables"][0]["name"] == "demo.main.orders"
         assert result["tables"][0]["resource"].startswith("ariadne://table/")
         assert all(p["policy_applicability"] != "enforced" for p in result["policies"])
+    # SEMI/ANTI membership filters still read their right-hand relation (spec 0040 §4.2.2).
+    for join in ("SEMI", "ANTI"):
+        query = (
+            f"SELECT count(*) AS n FROM demo.main.orders o {join} JOIN demo.main.customers c "
+            "ON o.customer_id = c.id"
+        )
+        assert run_cli(served_v5, tmp_path, "sql", query) == 0
+        tables = json.loads(capsys.readouterr().out)["tables"]
+        assert {table["name"] for table in tables} == {"demo.main.orders", "demo.main.customers"}
 
 
 def test_sql_rejects_nested_unlisted_function(served_v5, tmp_path, capsys):

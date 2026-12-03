@@ -27,6 +27,7 @@ from ariadne.authoring import AuthoringProject
 from ariadne.cli import main as cli
 from ariadne.discovery import DiscoveryRuntime
 from ariadne.query import DeferredQueryRuntime, QueryRuntime
+from ariadne.query_results import QueryResultError
 from lumio_wiki.ariadne_context import (  # pyright: ignore[reportMissingImports]
     inspect_ariadne_candidate,
 )
@@ -771,27 +772,6 @@ def test_capability_refusals_and_source_free_catalog(tmp_path, monkeypatch, caps
     calls = [
         ("query_detail", ({"dataset": "orders", "fields": ["id"]},)),
         (
-            "query_records",
-            (
-                {
-                    "dataset": "orders.main.orders",
-                    "fields": ["id"],
-                    "order": [{"field": "id", "direction": "asc"}],
-                },
-            ),
-        ),
-        (
-            "define_metric",
-            (
-                {
-                    "name": "test_value",
-                    "source": "orders.main.orders",
-                    "expression": "SUM(amount)",
-                    "description": "Temporary value",
-                },
-            ),
-        ),
-        (
             "save_example",
             (
                 {
@@ -848,6 +828,12 @@ def test_capability_refusals_and_source_free_catalog(tmp_path, monkeypatch, caps
                 "amount",
                 "status",
             }
+            # Spec 0040 §4.6: the retired ad-hoc operations report operation_removed
+            # on every build, before the integrated capability gate.
+            for name in ("query_records", "define_metric"):
+                with pytest.raises(QueryResultError) as removed:
+                    asyncio.run(getattr(runtime, name)({}))
+                assert removed.value.code == "operation_removed"
             for name, args in calls:
                 with pytest.raises(
                     ValueError, match=f"unsupported integrated MVP operation: {name}"
