@@ -34,7 +34,7 @@ No backward compatibility with the retired Ariadne Context path, no automatic co
 
 ## 2. One content and authoring path
 
-**PROPOSED #338, not approved:** [spec 0040's common-target draft](2026-11-22-0040-one-cli-simple-governance.md#proposed-338-common-retention-target-for-owner-review) describes a possible shared Core/Workspace retention authority and fresh-root recovery prerequisite. It is not implemented or execution-ready; existing joint admission, historical reads and recovery rules remain binding pending the owner's detailed decisions.
+**Approved #338 target, not yet implemented:** [spec 0040's common-target contract](2026-11-22-0040-one-cli-simple-governance.md#approved-338-common-retention-target) specifies shared Core/Workspace retention authority and fresh-root recovery. Existing joint admission, historical reads and recovery rules remain binding; operational exclusion of non-cooperating writers and parallel manual edits is required.
 
 **Scoped integrated amendment (#338):** [spec 0040](2026-11-22-0040-one-cli-simple-governance.md#approved-catalog-evidence-amendment-338) defines approved catalog originals, their operator review and consistency checks, historical identity resolution, inspection and required-bound-original local backup verification. Existing joint admission and recovery boundaries remain; this is target behavior, not an implementation claim.
 

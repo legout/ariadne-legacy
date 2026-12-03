@@ -6,6 +6,8 @@ The base workspace service does not require Ariadne Core. Analytics requires the
 
 ## 1. Configure the owner-managed binding
 
+**Approved future target, not yet implemented:** [spec 0040](../../../../project/specs/2026-11-22-0040-one-cli-simple-governance.md#approved-338-common-retention-target) requires one operator-confirmed retention target and one designated Workspace/state store per checkout. A conflicting Workspace must refuse; the offline Core operator need not run the service. Target equality does not grant data access, SQL scope, inspection or admission. Stop all writers for backup/reconfiguration, including legacy or non-cooperating binaries, and prevent parallel manual configuration edits: cooperative locks cannot enforce their exclusion. Restore preserves verified historical originals and receipts but requires fresh confirmation before affected writes. The approved target commands are not available yet; the configuration below describes the current route, not proof of that future contract.
+
 Set the existing authoring and private-profile settings, then add:
 
 ```sh
