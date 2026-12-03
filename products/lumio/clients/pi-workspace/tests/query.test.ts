@@ -204,7 +204,16 @@ test("graph and global queries send scope, seeds and report citations without ov
     assert.deepEqual(args(calls)[5], {
       action: "assess", key: "g1", supporting: ["evidence:restart"], report_citations: reportCitations,
     });
+    const entityFlags = `${question} --mode local --seed Network --entity-resolution semantic --key e1`;
+    await command(entityFlags, ctx);
+    await command(`${entityFlags} --resume`, ctx);
+    const entityUnderstanding = { question, mode: "local", seeds: ["Network"], entity_resolution: { mode: "semantic" } };
+    assert.deepEqual(args(calls).slice(6), [
+      { action: "start", key: "e1", understanding: entityUnderstanding },
+      { action: "resume", key: "e1", understanding: entityUnderstanding },
+    ]);
     const before = calls.length;
+    await command(`${question} --mode global --entity-resolution lexical --key g2`, ctx);
     await command(`${question} --mode global --graph-context --key g2`, ctx);
     await command(`${question} --mode local --key k3`, ctx);
     await command(`${question} --mode path --seed A --key k3`, ctx);

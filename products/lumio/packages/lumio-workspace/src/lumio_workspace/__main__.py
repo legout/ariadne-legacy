@@ -7,19 +7,24 @@ import json
 import os
 import sys
 
+import msgspec
 import uvicorn
 from lumio_wiki.cli import _add_communities_commands, _communities_command
+from lumio_wiki.composition import OptionalCapabilityError
+from lumio_wiki.entity_resolution import _prepare_local_entity_vectors
 from lumio_wiki.knowledge_base import KnowledgeBaseError
 from lumio_wiki.location import PublishedFilesystemLocation
 from lumio_wiki.mutation import mutation_lock
 
 from .app import (
     WorkspaceConfig,
+    WorkspaceError,
     _analytics_configured,
     _authorized_pages,
     _env_flag,
     _optional_path,
     _shared_audience_identity,
+    _verify_admitted_version,
     create_app,
 )
 from .state import CAPABILITIES, Actor, WorkspaceState, local_actor
@@ -63,6 +68,9 @@ def main(argv: list[str] | None = None) -> int:
     commands.add_parser(
         "prepare-retrieval",
         help="build the optional authorized BM25 retrieval cache for the configured publication",
+    )
+    commands.add_parser(
+        "prepare-entity-vectors", help="prepare Entity vectors for the admitted shared audience"
     )
     communities = commands.add_parser("communities", help="manage retained Community Reports")
     _add_communities_commands(communities, managed=True)
@@ -118,6 +126,37 @@ def main(argv: list[str] | None = None) -> int:
         from .app import prepare_retrieval_cache
 
         print(prepare_retrieval_cache(WorkspaceConfig.from_env()))
+        return 0
+    if args.command == "prepare-entity-vectors":
+        config = WorkspaceConfig.from_env()
+        if _analytics_configured(config):
+            parser.error("standalone Entity preparation is unavailable in an integrated workspace")
+        if config.entity_policy_path is None:
+            parser.error("prepare-entity-vectors needs LUMIO_WORKSPACE_ENTITY_POLICY_PATH")
+        try:
+            location = PublishedFilesystemLocation(
+                config.published_path, version=config.published_version
+            )
+            version = location.version or location.read_pointer()
+            if version is None:
+                raise KnowledgeBaseError("no admitted Published Version")
+            _verify_admitted_version(config, version)
+            snapshot = PublishedFilesystemLocation(location.path, version=version).resolve()
+            view = snapshot._authorized_view(
+                _authorized_pages(snapshot), _shared_audience_identity()
+            )
+            manifest = _prepare_local_entity_vectors(
+                view, store=config.entity_store, policy_path=config.entity_policy_path
+            )
+        except (
+            ValueError,
+            KnowledgeBaseError,
+            OSError,
+            OptionalCapabilityError,
+            WorkspaceError,
+        ) as exc:
+            parser.error(str(exc))
+        print(msgspec.json.encode(manifest).decode())
         return 0
     if args.command == "communities":
         config = WorkspaceConfig.from_env()

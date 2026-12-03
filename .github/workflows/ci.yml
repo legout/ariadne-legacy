@@ -314,6 +314,9 @@ jobs:
           verifier=products/lumio/packages/lumio-workspace/scripts/verify_workspace_wheel.py
           /tmp/workspace-base/bin/python -I "$verifier" \
             dist/workspace/lumio_workspace-*.whl
+      # The service suite also prepares real scoped Entity projections. Install
+      # the optional adapter only here, after the base-wheel isolation check.
+      - run: uv build --package lumio-lancedb --wheel --out-dir dist/lancedb
       - name: Analytics pair environment (Core from the same-commit wheel)
         run: |
           WHEEL=$(ls dist/workspace | grep whl)
@@ -322,8 +325,8 @@ jobs:
           uv venv --python 3.14 /tmp/workspace-pair
           uv pip install --python /tmp/workspace-pair/bin/python \
             "./dist/workspace/$WHEEL[analytics]" \
-            "./dist/sdk/$SDK[communities]" "./dist/core/$CORE"
-          uv pip install --python /tmp/workspace-pair/bin/python pytest
+            "./dist/sdk/$SDK[communities]" "./dist/core/$CORE" \
+            dist/lancedb/lumio_lancedb-*.whl pytest
       - name: Service tests against the installed pair
         run: |
           /tmp/workspace-pair/bin/python -m pytest -q \

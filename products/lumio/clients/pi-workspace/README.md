@@ -19,6 +19,14 @@ again, subject to current authorization and the service limits. Pi does not
 reread automatically. With Entra, use the same `plan_knowledge` action through
 the registered authenticated MCP tool.
 
+For a basic, local, or path request, add `--entity-resolution lexical|semantic`
+to opt in on start and repeat it on resume. The service returns a resolution
+trace with scores or the reason it could not seed; candidates are not Evidence.
+Choose a seed explicitly in `--refine JSON`, which can include
+`entity_resolution` and aligned supplied query vectors. Pi never encodes,
+chooses a model, or refines automatically. Semantic resolution has no default
+policy and is a synthetic qualification route only, not enabled for ordinary use.
+
 Use `--mode global --scope canonical` for thematic retrieval when the
 operator has activated reports for the shared view. Global assessment takes
 `--assess ID,ID --report-citations '[{"report_set_id":"…","report_id":"…","section_id":"…"}]'`.

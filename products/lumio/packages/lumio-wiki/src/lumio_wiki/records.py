@@ -9,6 +9,9 @@ the YAML boundary; unchanged canonical content therefore yields byte-identical
 artifacts and stable fingerprints.
 """
 
+from pathlib import PureWindowsPath
+from typing import Literal
+
 import msgspec
 
 
@@ -470,6 +473,91 @@ class EmbeddingModelInfo(msgspec.Struct, frozen=True):
 
     name: str
     dimension: int
+
+
+class EntityEncoding(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
+    """Public model identity (not a local path) and the role/preprocessing identities."""
+
+    model: EmbeddingModelInfo
+    document_role: str
+    query_role: str
+    preprocessing: str
+
+    def __post_init__(self) -> None:
+        name = self.model.name.strip()
+        if (
+            not name
+            or PureWindowsPath(name).anchor
+            or name.lower().startswith(("./", "../", ".\\", "..\\", "~", "file:"))
+            or type(self.model.dimension) is not int
+            or self.model.dimension <= 0
+            or not all(s.strip() for s in (self.document_role, self.query_role, self.preprocessing))
+        ):
+            raise ValueError("invalid Entity encoding descriptor")
+
+
+class EntityPolicy(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
+    """Trusted, opt-in thresholds and permission to encode Reader text."""
+
+    encoding: EntityEncoding
+    score_threshold: float
+    min_margin: float
+    allow_query_encoding: bool = False
+
+    def __post_init__(self) -> None:
+        for value, floor, ceiling in ((self.score_threshold, -1, 1), (self.min_margin, 0, 2)):
+            if type(value) not in (int, float) or not floor <= value <= ceiling:
+                raise ValueError("Entity score threshold must be in [-1, 1] and margin in [0, 2]")
+        if type(self.allow_query_encoding) is not bool:
+            raise ValueError("allow_query_encoding must be a boolean")
+
+
+class EntityQueryVector(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
+    """A supplied query-role vector; never authority to select an encoder."""
+
+    encoding: EntityEncoding
+    values: list[float]
+
+
+class EntityVectorManifest(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
+    namespace: str
+    published_version: str
+    audience_identity: str
+    visible_set: str
+    input_digest: str
+    encoding: EntityEncoding
+    entity_count: int
+
+
+class EntityCandidate(msgspec.Struct, frozen=True):
+    entity: Entity
+    match_kind: str
+    score: float | None = None
+
+
+class EntityCandidateResult(msgspec.Struct, frozen=True):
+    """The resolution decision and its advisory hits, not Evidence."""
+
+    published_version: str
+    visible_set: str
+    outcome: Literal[
+        "seeded_exact",
+        "seeded_semantic",
+        "needs_clarification",
+        "unresolved_incidental",
+        "capability_unavailable",
+    ]
+    reason: str
+    seeded_entity_id: str | None = None
+    fallback: Literal["basic"] | None = None
+    candidates: list[EntityCandidate] = msgspec.field(default_factory=list)
+    encoding: EntityEncoding | None = None
+    query_source: Literal["product", "supplied"] | None = None
+    score_threshold: float | None = None
+    min_margin: float | None = None
+    top_score: float | None = None
+    runner_up_score: float | None = None
+    margin: float | None = None
 
 
 class Evidence(msgspec.Struct, frozen=True):

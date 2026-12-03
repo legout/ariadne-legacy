@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import shutil
+import sys
 from pathlib import Path
 
 import msgspec
@@ -60,6 +61,68 @@ def test_mcp_accepts_the_publication_root(tmp_path, monkeypatch):
     monkeypatch.setattr(mcp_server, "build_server", _Stub)
     assert cli.main(["mcp", str(root)]) == 0
     assert served[0].read_pointer() == "rev1"
+
+
+def test_pinned_mcp_discovers_and_accepts_entity_query_vector(tmp_path, monkeypatch):
+    pytest.importorskip("mcp")
+    import anyio
+    from jsonschema import Draft202012Validator
+    from mcp import ClientSession, StdioServerParameters, stdio_client
+
+    monkeypatch.chdir(tmp_path)
+    root = _publication_root(tmp_path)
+    command = StdioServerParameters(
+        command=sys.executable,
+        args=[
+            "-c",
+            "from lumio_wiki.cli import main; raise SystemExit(main())",
+            "mcp",
+            str(root),
+            "--published-version",
+            "rev1",
+            "--entity-store",
+            str(tmp_path / "entity-store"),
+        ],
+    )
+    args = {
+        "published_version": "rev1",
+        "text": "Acme Corp",
+        "mode": "semantic",
+        "query_vector": {
+            "encoding": {
+                "model": {"name": "fixture-v1", "dimension": 2},
+                "document_role": "document:encode",
+                "query_role": "query:encode",
+                "preprocessing": "entity-title-alias-summary-v1",
+            },
+            "values": [4.0, 3.0],
+        },
+    }
+
+    async def exchange():
+        with anyio.fail_after(15):
+            async with stdio_client(command) as streams, ClientSession(*streams) as client:
+                await client.initialize()
+                tools = (await client.list_tools()).tools
+                (tool,) = [t for t in tools if t.name == "entity_candidates"]
+                schema = Draft202012Validator(tool.input_schema)
+                schema.validate(args)
+                missing_encoding = {**args, "query_vector": {"values": [4.0, 3.0]}}
+                assert not schema.is_valid(missing_encoding)
+                assert not schema.is_valid(
+                    {**args, "query_vector": {**args["query_vector"], "values": ["not a number"]}}
+                )
+                response = await client.call_tool(tool.name, args)
+                assert not response.is_error, response
+                result = response.structured_content
+                assert result is not None
+                assert (result["outcome"], result["seeded_entity_id"]) == (
+                    "seeded_exact",
+                    "entity:acme-corp",
+                )
+                assert (await client.call_tool(tool.name, missing_encoding)).is_error
+
+    anyio.run(exchange)
 
 
 def _advance(root: Path, version: str) -> None:
