@@ -495,8 +495,14 @@ The guarantees these surfaces protected stay tested through `approve`:
       only**; containment is the job of guards 1 and 2.
 4. **Authorization and execution use the same resolution.** After guards 1 and 2, every
    qualified relation is resolved against the session's catalog. It must resolve to
-   exactly the registry entry the guard accepted. The statement then runs as checked;
-   it is never rewritten after authorization.
+   exactly the registry entry the guard accepted. The caller's SELECT runs verbatim as
+   checked and is never reparsed or rewritten after authorization. When output budgets
+   are enabled, a fixed trusted outer DuckDB output projection/limit may wrap that SELECT
+   on the same authorized session and resolved catalog. It guards oversized variable
+   cells inside DuckDB before transfer to Python and preserves output values by position
+   and the distinct presentation labels in §4.8. This exception preserves all existing
+   limits, typed refusals, authorization and deadline requirements; it does not change
+   governed operation contracts. (Owner decision 2026-12-03, [#338](https://github.com/legout/ariadne/issues/338#issuecomment-7377700719), following the [builder report](https://github.com/legout/ariadne/issues/338#issuecomment-7377542819).)
 5. **Budgets.** An enabled deadline covers parse, guard, bind and fetch. Results use the row and byte caps only when enabled. **When a cap is exhausted, the call returns the existing
    typed refusal**, not a truncated success, and it does not count the full size.
 6. **Result.** The result carries:
@@ -654,7 +660,8 @@ The following are removed:
 - Ad-hoc Metric staging and the record-query paths.
 
 Their safety tests (source containment, caps, deadline, redaction) are migrated to
-`sql`. The workspace keeps an ad-hoc route through `sql` (§4.2.4); only the old
+`sql`, including oversized variable cells guarded inside DuckDB before Python transfer
+and positional values with duplicate labels under the §4.1.4 outer guard. The workspace keeps an ad-hoc route through `sql` (§4.2.4); only the old
 operation names report `operation_removed`.
 
 ### 4.7 Saved queries (r4)
@@ -739,7 +746,7 @@ All keys below are present except the explicitly conditional one. Lists may be e
 | Key | JSON type and meaning |
 |---|---|
 | `governed`, `served_revision` | Boolean literal **false**; string, full served commit actually used (not current HEAD, a release digest or draft revision). Same pair on context. |
-| `columns`, `rows` | Ordered string labels; array of objects, **not tuples or a dataframe**. A row has exactly one key per output column. E.g. `columns:["region","n"], rows:[{"region":"N","n":2}]`; zero rows still has the projection labels. Preserve SQL result order; do not promise ordering SQL did not request. For repeated exact labels, keep the first; give each repeat the first available `<label>_1`, `_2`, … not already used or present in the original labels. Thus projected `x,x,x_1` becomes `x,x_2,x_1`. Presentation only, never rewrite the authorized SQL. Cells: null, boolean, JSON number or string; temporal ISO, decimal exact string, blob base64, UUID canonical text. For non-finite floats propose strings `"NaN"`, `"Infinity"`, `"-Infinity"` rather than invalid JSON or a false null. |
+| `columns`, `rows` | Ordered string labels; array of objects, **not tuples or a dataframe**. A row has exactly one key per output column. E.g. `columns:["region","n"], rows:[{"region":"N","n":2}]`; zero rows still has the projection labels. Preserve SQL result order; do not promise ordering SQL did not request. For repeated exact labels, keep the first; give each repeat the first available `<label>_1`, `_2`, … not already used or present in the original labels. Thus projected `x,x,x_1` becomes `x,x_2,x_1`; values `1,2,3` remain `1,2,3` in those respective columns, including with output budgets enabled. Presentation does not rewrite the authorized inner SQL; the trusted outer guard is permitted only as in §4.1.4. Cells: null, boolean, JSON number or string; temporal ISO, decimal exact string, blob base64, UUID canonical text. For non-finite floats propose strings `"NaN"`, `"Infinity"`, `"-Infinity"` rather than invalid JSON or a false null. |
 | `tables` | Array of `Table = {name:string, resource:string}`, one per distinct physical relation read, sorted by resource. Name is the registry's SQL-qualified name (catalog.schema.table, schema.table for a file view; quote components as needed); resource is the canonical credential-free `ariadne://table/…` identity. No CTEs, aliases, paths or DSNs. Use resource, not the display string, for equality. |
 | `policies` | Array, one entry per table: `{resource, policy_applicability:"advisory"\|"unknown", direct:PolicyRef[], candidates:[{dataset:string, policies:PolicyRef[]}]}`. `PolicyRef={namespace:string,entity_id:string}`. Direct = visible Policies bound to that resource; each candidate gives the actual served dataset identity backed by that resource and **its own** bound Policies. Disclose §4.2.2's matching dataset/resource bindings as advice, not a claim that a check for another operation ran for SQL. Do not select one candidate or flatten competing sets. Zero datasets → unknown and `candidates:[]`; differing effective sets (direct + candidate) → unknown with **all** candidates; otherwise advisory, including a known empty set. All references are advisory even in the unknown case. No `enforced` field or label. |
 | `warnings` | Array of `{code:string, tables:string[], relationship:string\|null}`. `tables` names the affected relation(s) by qualified `Table.name`; `relationship` is the served edge name for `fanout`, null if no named edge. `fanout` = declared 1:N feeding an aggregate of the one side; `undeclared_join` = the two joined relations with no declaration; `grain_unknown` = aggregate over a join of indeterminate grain; `policy_unknown` = the single ambiguous/unmapped table. AC14's undeclared aggregate gets **both** join/grain codes; AC15 gets a policy warning, not a refusal. Compare warnings/candidates/policy refs by content, not array order. |
