@@ -5,6 +5,8 @@ amends: ADR-0007, ADR-0008, ADR-0010, ADR-0014, ADR-0015, ADR-0016, ADR-0019, AD
 
 # ADR-0029: Git-native Knowledge Authoring, Separate Publication Admission
 
+> **Amended 2026-12-03 for Ariadne-integrated projects** ([spec 0042 r5](../../../../project/specs/2026-11-24-0042-knowledge-changes-review-revert.md) §9, owner-approved): In an Ariadne-integrated project, Publication Admission of ordinary knowledge pages may rest on the operator's standing, revocable publication grant recorded in the project's private profile and executed by Ariadne's `publish` and `revert`; each publication records the grant. Pinned pages and every countersigning publication (`review`, calculation approval, workspace reviewer decision) keep their per-publication explicit confirmation. Standalone Lumio is unchanged.
+
 Design direction approved by the owner in the 2026-10-15 Pi conversation for
 [issue #1](https://github.com/legout/lumio-wiki/issues/1), after choosing explicit
 local publication authorization, operator-confirmed Git export of pending

@@ -1,6 +1,7 @@
 # Specification 0041: Automatic authoring — drafts, imports, Answer Examples, `promote`, `gaps` (C)
 
-**Status:** proposed, revision 3, 2026-12-03. Not approved. r3 aligns C with the Saved
+**Status:** owner-approved 2026-12-03 ("approved", Pi conversation, after the joint review of PR #349), revision 3. Approval authorizes the joint B3 + C plan; execution,
+integration and publication remain separately gated. r3 aligns C with the Saved
 Queries of [spec 0040 r4 §4.7](2026-11-22-0040-one-cli-simple-governance.md) (owner
 decisions 2026-12-03 below) and applies the reconciliation that
 [spec 0042 §9](2026-11-24-0042-knowledge-changes-review-revert.md) requires of this spec.

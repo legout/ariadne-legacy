@@ -1,6 +1,6 @@
 # Specification 0042: Knowledge changes, `unreviewed`, `review`/`revert`, workspace tiers (B3)
 
-**Status:** proposed, revision 5, 2026-12-03. Not approved. r5 applies the joint 0041 r3 +
+**Status:** owner-approved 2026-12-03 ("approved", Pi conversation, after the joint review of PR #349), revision 5. r5 applies the joint 0041 r3 +
 0042 r4 review (`~/.local/state/ariadne-runs/s0042-review/review-r4-0041r3.md`, fix-first:
 one P1, two P2) and the owner decisions of 2026-12-03 below. Earlier trail: r1 fix-first (six
 findings), r2 delta recheck fix-first (six findings), r3 independent full check fix-first
@@ -661,7 +661,7 @@ Policy page `knowledge/policies/recognized-revenue.md`, one ordinary guide
 ## 9. Artifact reconciliation
 
 - **ADR-0034 "Knowledge changes are served unreviewed; the release pins bound pages"**
-  is written as proposed
+  is accepted with this spec
   ([file](../../products/ariadne/project/adr/0034-knowledge-tier-pinned-release.md)).
   It amends ADR-0026 and, for ordinary pages only, shared ADR-0029.
 - **Lumio ADR-0029, explicit amendment at approval:** "In an Ariadne-integrated project,
