@@ -495,9 +495,12 @@ The guarantees these surfaces protected stay tested through `approve`:
       approved registry, sealed with `lock_down`. Before the lock, the session holds no
       secrets beyond the registry's storage profiles. The lock is **defense in depth
       only**; containment is the job of guards 1 and 2.
-4. **Authorization and execution use the same resolution.** After guards 1 and 2, every
-   qualified relation is resolved against the session's catalog. It must resolve to
-   exactly the registry entry the guard accepted. Before authorization extract the exact
+4. **Authorization and execution use the same resolution.** Workspace may deny an
+   ungranted file view from its exact approved declaration before opening it (§4.2.4);
+   passing that preflight is not live resolution. After guards 1 and 2, every qualified
+   relation that proceeds must resolve against the authorized locked session's catalog
+   to exactly the registry entry the guard accepted, with function-origin proof on that
+   same session before execution. Before authorization extract the exact
    SELECT source span, excluding only the statement delimiter and trailing trivia;
    authorize that exact inner text. There is no second application-level parse or rewrite
    of the inner SELECT after authorization and no preauthorization bind. When output
@@ -563,10 +566,19 @@ The guarantees these surfaces protected stay tested through `approve`:
    file views). Display its registry-qualified SQL name as well. If the task selection
    does not identify exactly one such resource, it cannot authorize SQL; do not infer
    a table from a matching leaf name. A changed scope requires a fresh review; a
-   missing or stale grant/scope never authorizes SQL. After guards 1 and 2 resolve the
-   tables, check the grant and each exact resource before binding or reading. A table
-   outside the reviewed scope refuses with `data_grant_missing`, naming its
-   registry-qualified name, and reads nothing. `sql` itself creates no grant or review
+   missing or stale grant/scope never authorizes SQL. Check the grant and each exact
+   resource before binding or reading. A table outside the reviewed scope refuses with
+   `data_grant_missing`, naming its registry-qualified name, and reads nothing.
+   **Owner decision, 2026-12-03:** [#338](https://github.com/legout/ariadne/issues/338#issuecomment-7379412187),
+   following the [builder blocker](https://github.com/legout/ariadne/issues/338#issuecomment-7379382029),
+   permits denial from the exact canonical identity in an approved file-view declaration
+   before opening or reading the file: a declared but ungranted view returns
+   `data_grant_missing` even if unavailable. This neither infers from a leaf name nor
+   expands authority. Passing grant and metadata checks is not proof of live availability:
+   exact actual resolution and function-origin proof on the same authorized locked session
+   remain required before execution. Attached-source catalog lookup is separate; it must
+   not open or read an ungranted provider view. Do not assume a lookup mechanism; a
+   remaining material choice blocks implementation. `sql` itself creates no grant or review
    task. Governed routes and the audience boundary retain their existing behavior;
    saved queries inside a workspace follow §4.7.6.
 
@@ -806,10 +818,10 @@ That example is a limit of 2 with a third row observed, **not** an exact total. 
 | AC20 CURRENT_DATE special reference conflicts with a column of that name in scope | `sql_current_date_ambiguous`. |
 | Enabled row, cell, core-response/MCP-wire byte cap, execution deadline; unsupported output type | Reuse **`result_row_limit`, `result_cell_limit`, `result_byte_limit`** (both byte ceilings), **`execution_deadline`, `result_type_unsupported`**, respectively, with their existing bound/observed objects (`query_results.py:76–80,236–289,571–594`). For column-specific refusals use bounded safe names (positional labels for caller-derived expressions), not the raw SQL expression or alias. No partial rows or cap warnings. |
 | Old define_metric / query_records call (including Workspace; also on upgrade before a usable v5 release) | **`operation_removed`**, message names the removed operation and `sql`; absent from advertised active operations, never dispatch or run a replacement. Distinct from build-identity/invalid-Policy-binding diagnostics in AC19. |
-| Workspace grant does not cover every resolved table | **`data_grant_missing`**, message names the uncovered *registry-qualified* table (not caller text); after table resolution, before bind, zero data read, no new grant. |
+| Workspace grant does not cover a table | **`data_grant_missing`**, message names the uncovered *registry-qualified* table (not caller text); before bind or data read, no new grant. An exact approved file-view declaration permits this denial before opening the file, even if unavailable (§4.2.4). |
 | A mandatory SQL candidate or Policy view is unavailable to the caller (§4.2.2 amendment) | **`metadata_unavailable`**, generic message without hidden names, paths or counts; before binding or reading. Use the same non-cap refusal envelope on CLI and MCP, with empty `exhausted_bound` and `observed`. |
 
-Check count/type, then supported tree/lexical references/call membership and origin, then exact identity/grant before binding. E.g. a well-formed multi-statement input gets the count code; a qualifying-but-unserved table isn't a missing Workspace grant. AC16 G1 is a relation denial, G3 a function/relation denial, G4/G5 statement denials, not engine/lock errors. No precedence promise between unrelated bad nodes in one tree. The three names `relation_not_served`, `operation_removed`, `data_grant_missing` come from **r4**, not existing Python constants. The five new `sql_*` guard codes above have no public wire precedent; `execution.py:151–167` has the statement guard but raises plain ValueError. Do not expose its raw parser text.
+Check count/type, then supported tree/lexical references and call membership; check exact identity/grant before binding. The file-view declaration preflight may deny before live resolution or function-origin proof; any request proceeding to execution still requires both on the same authorized locked session (§4.2.4). E.g. a well-formed multi-statement input gets the count code; an identity absent from the applicable registry/catalog gets `relation_not_served`, not a missing Workspace grant. AC16 G1 is a relation denial, G3 a function/relation denial, G4/G5 statement denials, not engine/lock errors. No precedence promise between unrelated bad nodes in one tree. The three names `relation_not_served`, `operation_removed`, `data_grant_missing` come from **r4**, not existing Python constants. The five new `sql_*` guard codes above have no public wire precedent; `execution.py:151–167` has the statement guard but raises plain ValueError. Do not expose its raw parser text.
 
 ## 5. Invariants
 
@@ -984,7 +996,12 @@ Check count/type, then supported tree/lexical references/call membership and ori
     input alone cannot authorize SQL. The human review displays and binds it to the task
     and source, and execution rechecks the resolved resource. Missing scope grants no SQL;
     profiling `table` and governed grants are unchanged, with no pre-grant source opening
-    or leaf-name inference.
+    or leaf-name inference. For an exact declared but ungranted file view, including an
+    unavailable file, refusal is `data_grant_missing` before opening or reading; an
+    identity absent from the applicable registry/catalog returns `relation_not_served`.
+    A request passing grant and metadata checks still requires exact actual resolution
+    and function-origin proof on the same authorized locked session before execution.
+    Attached-source lookup must not open or read an ungranted provider view.
 22. **Saved query, private (r4).** A successful `sql … --save top_regions` is listed by
     `queries list`; `sql --saved top_regions` returns the same rows as the original run
     on unchanged data. A refused query with `--save` stores nothing. A second
