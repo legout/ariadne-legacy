@@ -588,6 +588,8 @@ def test_entity_resolution_gold_is_independent_and_authorized():
 
 
 def test_semantic_entity_resolution_preserves_model_scope_and_margin(tmp_path):
+    from typing import Any
+
     import msgspec
     from lumio_lancedb import (
         entity_candidates,  # type: ignore[attr-defined]
@@ -667,7 +669,7 @@ def test_semantic_entity_resolution_preserves_model_scope_and_margin(tmp_path):
         "Beta\nBeta summary.",
     ]
     embedder.calls.clear()
-    args = dict(store=store, mode="semantic", policy=policy, embedder=embedder)
+    args: dict[str, Any] = dict(store=store, mode="semantic", policy=policy, embedder=embedder)
     exact = entity_candidates(snapshot, "First", **args)
     assert (exact.outcome, exact.reason, exact.seeded_entity_id) == (
         "seeded_exact",
@@ -676,9 +678,9 @@ def test_semantic_entity_resolution_preserves_model_scope_and_margin(tmp_path):
     )
     assert not embedder.calls
 
-    def supplied(values, descriptor=encoding):
+    def supplied(values, descriptor=encoding, *, limit=5):
         return entity_candidates(
-            snapshot, query_vector=EntityQueryVector(descriptor, values), **args
+            snapshot, query_vector=EntityQueryVector(descriptor, values), limit=limit, **args
         )
 
     result = supplied([4.0, 3.0])
@@ -690,7 +692,8 @@ def test_semantic_entity_resolution_preserves_model_scope_and_margin(tmp_path):
     assert result.top_score == pytest.approx(0.8)
     assert result.runner_up_score == pytest.approx(0.6)
     assert result.margin == pytest.approx(0.2)
-    ambiguous = supplied([12.0, 11.0])
+    ambiguous = supplied([12.0, 11.0], limit=1)
+    assert len(ambiguous.candidates) == 1
     assert (ambiguous.outcome, ambiguous.reason, ambiguous.seeded_entity_id) == (
         "needs_clarification",
         "margin_not_above_threshold",
@@ -774,7 +777,9 @@ def test_semantic_entity_resolution_preserves_model_scope_and_margin(tmp_path):
     )
     assert not embedder.calls
     before = {p: p.read_bytes() for p in version.rglob("*") if p.is_file()}
+    before_cache = store_tree()
     encoded = entity_candidates(snapshot, "novel wording", **args)
+    assert store_tree() == before_cache
     assert (encoded.outcome, encoded.seeded_entity_id) == ("seeded_semantic", "entity:a")
     assert encoded.top_score == pytest.approx(result.top_score)
     assert encoded.runner_up_score == pytest.approx(result.runner_up_score)

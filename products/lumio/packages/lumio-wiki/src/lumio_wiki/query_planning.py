@@ -831,6 +831,9 @@ class QueryPlanner:
                 self._save(state)
             snapshot = self._snapshot(state)
             if entity_resolution:
+                if "entity_namespace" not in state:
+                    state["entity_namespace"] = snapshot.namespace
+                    self._save(state)
                 self._check_entity_namespace(state, snapshot)
             if request.get("projection") == GRAPH_CONTEXT_PROJECTION:
                 self._require_valid_publication(snapshot)
@@ -1479,7 +1482,7 @@ class QueryPlanner:
 
     @staticmethod
     def _check_entity_namespace(state: dict[str, Any], snapshot: KnowledgeBaseSnapshot) -> None:
-        if state.setdefault("entity_namespace", snapshot.namespace) != snapshot.namespace:
+        if state["entity_namespace"] != snapshot.namespace:
             raise ValueError("request key conflict: the Entity resolution namespace changed")
 
     def _check_projection_binding(self, state: dict[str, Any]) -> None:

@@ -48,7 +48,7 @@ class _LocalEntityEmbedder:
             raise KnowledgeBaseError("Entity encoding requires an immutable local model directory")
         try:
             factory = importlib.import_module("sentence_transformers").SentenceTransformer
-            return factory(str(path), local_files_only=True, trust_remote_code=False)
+            return factory(str(path), local_files_only=True, trust_remote_code=False, token=False)
         except Exception as exc:
             raise KnowledgeBaseError(
                 "Local Entity encoder unavailable; install lumio-lancedb[embeddings] "
@@ -57,7 +57,12 @@ class _LocalEntityEmbedder:
 
     @property
     def model_info(self) -> EmbeddingModelInfo:
-        dimension = self._model.get_sentence_embedding_dimension()
+        model = self._model
+        width = (
+            getattr(model, "get_embedding_dimension", None)
+            or model.get_sentence_embedding_dimension
+        )
+        dimension = width()
         if not isinstance(dimension, int) or dimension <= 0:
             raise KnowledgeBaseError("Local Entity model does not expose a valid embedding width")
         return EmbeddingModelInfo(self._model_name, dimension)
@@ -72,7 +77,7 @@ class _LocalEntityEmbedder:
         features = self._model.preprocess(
             [text], prompt="", processing_kwargs={"text": {"truncation": False, "padding": False}}
         )
-        return int(features["input_ids"].shape[-1])
+        return len(features["input_ids"][0])
 
 
 def _load_entity_policy(path: Path) -> EntityPolicy:
@@ -143,10 +148,13 @@ def _binding(snapshot: KnowledgeBaseSnapshot) -> dict[str, str]:
 def _projection_path(
     snapshot: KnowledgeBaseSnapshot, store: str | Path, binding: dict[str, str]
 ) -> Path:
-    path = (Path(store) / _digest(binding)).resolve()
+    root = Path(store).resolve()
+    path = root / _digest(binding)
+    if path.is_symlink():
+        raise KnowledgeBaseError("Entity projection directory must not be a symlink")
     if isinstance(snapshot.location, PublishedFilesystemLocation):
         versions = (snapshot.location.path / VERSIONS_DIR_NAME).resolve()
-        if path.is_relative_to(versions):
+        if root.is_relative_to(versions):
             raise KnowledgeBaseError("Entity store must be outside Published Versions")
     return path
 
@@ -297,12 +305,9 @@ def _entity_candidates(
             pass
         else:
             projection = adapter._open_entity_projection(snapshot, path, binding)
-    if projection is not None and text:
-        lexical = projection.lexical(text, limit)
-        if lexical is None:
-            projection = None
-        else:
-            result.candidates.extend(lexical)
+    lexical = projection.lexical(text, limit) if projection is not None and text else None
+    if lexical:
+        result.candidates.extend(lexical)
     if mode == "semantic" and policy is None:
         return unavailable("semantic_disabled")
     if store is not None and adapter is None:
@@ -310,9 +315,10 @@ def _entity_candidates(
     if projection is None:
         return unavailable(missing)
     if mode == "lexical":
-        return msgspec.structs.replace(
-            result, reason="lexical_only" if result.candidates else "no_candidates"
-        )
+        if lexical is None:
+            return unavailable(missing)
+        reason = "lexical_only" if lexical else "no_candidates"
+        return msgspec.structs.replace(result, reason=reason)
 
     assert policy is not None and encoding is not None
     corpus = projection.manifest.encoding
@@ -320,6 +326,7 @@ def _entity_candidates(
     # Compare identities stage by stage, so model and width take precedence over roles.
     mismatch = _encoding_mismatch(encoding, corpus, corpus.model.dimension)
     if query_vector is not None:
+        result = msgspec.structs.replace(result, query_source="supplied")
         query_mismatch = _encoding_mismatch(
             encoding, query_vector.encoding, len(query_vector.values)
         )
@@ -339,7 +346,6 @@ def _entity_candidates(
     if mismatch:
         return unavailable(mismatch)
     if query_vector is not None:
-        result = msgspec.structs.replace(result, query_source="supplied")
         values = query_vector.values
     else:
         if not policy.allow_query_encoding:

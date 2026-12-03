@@ -561,7 +561,7 @@ class _EntityProjection:
         try:
             rows = (
                 self.table.search(text, query_type="fts")
-                .select(["entity_id"])
+                .select(["entity_id", "_score"])
                 .limit(len(self.entities))
                 .to_list()
             )
@@ -577,7 +577,7 @@ class _EntityProjection:
                 self.table.search(unit, vector_column_name="vector", query_type="vector")
                 .distance_type("cosine")
                 .bypass_vector_index()
-                .select(["entity_id"])
+                .select(["entity_id", "_distance"])
                 .limit(len(self.entities))
                 .to_list()
             )
@@ -593,7 +593,9 @@ class _EntityProjection:
             score = float(row[column])
             if not math.isfinite(score):
                 raise ValueError("nonfinite Entity candidate score")
-            scores.append((1.0 - score if kind == "semantic" else score, row["entity_id"]))
+            if kind == "semantic":
+                score = min(1.0, max(-1.0, 1.0 - score))  # Keep float32 drift within cosine bounds.
+            scores.append((score, row["entity_id"]))
         scores.sort(key=lambda hit: (-hit[0], hit[1]))
         return [
             EntityCandidate(self.entities[entity_id], kind, score) for score, entity_id in scores

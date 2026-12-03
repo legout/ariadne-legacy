@@ -14,6 +14,7 @@ from __future__ import annotations
 import hashlib
 import importlib.util
 import json
+import sys
 import time
 from dataclasses import replace
 from pathlib import Path
@@ -739,8 +740,6 @@ def test_budgeted_plan_preserves_scope_and_resume(workspace):
 def test_plan_entity_resolution_opt_in_respects_visibility_and_global(
     workspace, tmp_path, monkeypatch, capsys
 ):
-    import lumio_wiki.entity_resolution as entity_resolution
-
     config, token, _, _, _, _ = workspace
     with TestClient(create_app(config), base_url="https://workspace.test") as client:
         plain = {"question": "quiesce", "mode": "local", "seeds": ["Restart Runbook"]}
@@ -761,25 +760,35 @@ def test_plan_entity_resolution_opt_in_respects_visibility_and_global(
 
     vectors = {"Restart Runbook": [1.0, 0.0], "Network Topology": [0.0, 1.0]}
 
+    model_dir = tmp_path / "workspace-fixture"
+    model_dir.mkdir()
+
     class FixtureEncoder:
-        model_info = lw.EmbeddingModelInfo("workspace-fixture", 2)
+        def __init__(self, path, *, local_files_only, trust_remote_code, token):
+            assert path == str(model_dir) and local_files_only and not trust_remote_code
+            assert token is False
 
-        def __init__(self, _):
-            pass
+        def get_embedding_dimension(self):
+            return 2
 
-        def embed(self, texts):
+        def encode(self, texts, *, prompt, normalize_embeddings, show_progress_bar):
+            assert prompt == "" and normalize_embeddings and not show_progress_bar
             assert all(fixture.RESTRICTED_ALIAS not in text for text in texts)
-            return [vectors.get(text.splitlines()[0], [-1.0, 0.0]) for text in texts]
+            return SimpleNamespace(
+                tolist=lambda: [vectors.get(text.splitlines()[0], [-1.0, 0.0]) for text in texts]
+            )
 
     encoding = lw.EntityEncoding(
-        FixtureEncoder.model_info,
+        lw.EmbeddingModelInfo(str(model_dir), 2),
         "document:encode",
         "query:encode",
         "entity-title-alias-summary-v1",
     )
     policy_file = tmp_path / "entity-policy.json"
     policy_file.write_bytes(msgspec.json.encode(lw.EntityPolicy(encoding, 0.6, 0.1)))
-    monkeypatch.setattr(entity_resolution, "_LocalEntityEmbedder", FixtureEncoder)
+    monkeypatch.setitem(
+        sys.modules, "sentence_transformers", SimpleNamespace(SentenceTransformer=FixtureEncoder)
+    )
     monkeypatch.setenv("LUMIO_WORKSPACE_ENTITY_POLICY_PATH", str(policy_file))
     assert workspace_main(["prepare-entity-vectors"]) == 0
     assert json.loads(capsys.readouterr().out)["entity_count"] == 3
@@ -797,7 +806,9 @@ def test_plan_entity_resolution_opt_in_respects_visibility_and_global(
             result = ok(client, token, "start", seed, understanding=request)
             trace = result["plan"]["entity_resolution"][0]
             assert (trace["outcome"], trace["seeded_entity_id"], trace["query_source"]) == (
-                "seeded_semantic", "entity:restart-runbook", "supplied"
+                "seeded_semantic",
+                "entity:restart-runbook",
+                "supplied",
             )
             assert trace["top_score"] == pytest.approx(0.8)
             assert trace["runner_up_score"] == pytest.approx(0.6)
