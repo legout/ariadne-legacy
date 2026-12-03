@@ -66,7 +66,14 @@ def _run(argv, capsys):
     return code, captured.out, captured.err
 
 
-def test_preview_returns_the_draft_result_while_query_serves_the_old_definition(served, capsys):
+def test_preview_returns_the_draft_result_while_query_serves_the_old_definition(
+    served, capsys, tmp_path, monkeypatch
+):
+    import duckdb
+
+    from tests.test_approve import _profile_pair
+
+    _profile_pair(served, tmp_path, monkeypatch)
     _edit(served, EDITED)
     _validate(served)
     base = ["--json", "--project", str(served)]
@@ -82,8 +89,19 @@ def test_preview_returns_the_draft_result_while_query_serves_the_old_definition(
     assert result["draft_revision"] == view["candidate_revision"]
     assert result["served_revision"] == view["served_revision"] is not None
 
+    log = served / ".ariadne" / "runs.duckdb"
+    fields = "operation, served_revision, draft_revision, relations, outcome, row_count"
+    metadata = (view["served_revision"], view["candidate_revision"], ["events.events"], "ok", 1)
+    with duckdb.connect(str(log), read_only=True) as con:
+        assert con.execute(f"SELECT {fields} FROM runs").fetchall() == [("preview", *metadata)]
+    # Age the persisted record past the default 90 days. The next operation is
+    # the day's first write and must remove it, not append alongside it.
+    with duckdb.connect(str(log)) as con:
+        con.execute("UPDATE runs SET occurred_at = occurred_at - INTERVAL 91 DAY")
     code, out, _ = _run(["query", "event_count", *base], capsys)
     assert code == 0 and json.loads(out)["rows"] == [{"event_count": 3}]
+    with duckdb.connect(str(log), read_only=True) as con:
+        assert con.execute(f"SELECT {fields} FROM runs").fetchall() == [("query", *metadata)]
 
 
 def test_a_new_source_refuses_before_its_grant_and_previews_after_the_exact_grant(served, capsys):
