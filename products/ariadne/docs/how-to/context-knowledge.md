@@ -76,6 +76,15 @@ Before preparing selected observed-value metadata, show the owner the exact tabl
 
 ## Retain sources for a managed publication
 
+**Owner-review note (#338):** The whole-source-file instruction for generated
+catalog citations below is the existing historical instruction, but conflicts
+with the owner's selected direction to retain reviewed schema/membership evidence
+without source rows. A [detailed replacement is proposed, not approved](../../../../project/specs/2026-11-22-0040-one-cli-simple-governance.md#proposed-catalog-evidence-amendment-for-owner-review-338).
+Do not treat that draft as implemented or as permission to bypass required
+retention; the integrated required-retention catalog-evidence gap remains blocked
+until the detailed contract is approved and implemented. Historical publications
+and their existing exact bindings must not be rewritten.
+
 These are operator actions for a machine-local Lumio profile with
 `retention: required`. Source approval for SQL access does not register or
 retain originals. Core does not register cited sources automatically.
