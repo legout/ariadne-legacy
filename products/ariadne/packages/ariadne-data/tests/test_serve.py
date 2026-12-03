@@ -330,14 +330,112 @@ def test_sql_mcp_returns_cli_success_object(tmp_path, capsys):
     assert actual == expected
 
 
-def test_context_mcp_returns_pack_without_sql_by_default(tmp_path):
+def test_context_mcp_returns_pack_without_sql_by_default(tmp_path, monkeypatch, capsys):
+    import hashlib
+    from datetime import datetime, timedelta
+
+    import duckdb
+    import yaml
+    from lumio_wiki import parse_frontmatter
     from mcp.types import CallToolResult, TextContent
 
+    from ariadne import admission, context, profile_pair, sources
+    from ariadne.authoring import AuthoringProject
+    from ariadne.discovery import DiscoveryRuntime
     from tests.mcp_inproc import build
-    from tests.test_cli import create_git_demo_project
+    from tests.test_cli import _PRIVATE_PROFILE, NAMESPACE, create_git_demo_project, run_cli
+    from tests.test_git_admission import admit
+    from tests.test_git_authoring import worktree_of
 
-    project, _db = create_git_demo_project(tmp_path / "project", 5)
-    response = asyncio.run(build(project).call_tool("context", {"question": "orders"}))
+    served = create_git_demo_project(tmp_path / "project", 5, join_example=True)
+    project, _db = served
+    current, _snapshot = admission.resolve_admission(project)
+    lumio = project.parent / _PRIVATE_PROFILE
+    sibling = profile_pair.sibling_path(lumio)
+    profile_pair.write_private(sibling, json.dumps(profile_pair.default_sibling(NAMESPACE)))
+    profile_pair.record(project, lumio, sibling)
+    example_sql = "SELECT count(*) AS order_count FROM demo.main.orders -- " + "x" * 16_000
+    saved = DiscoveryRuntime.open_project(project).save_example(
+        {
+            "question": "How many orders were billed?",
+            "interpretation": "Count billed orders.",
+            "method": {"operation": "get_metric", "arguments": {"name": "order_count"}},
+            "result": {
+                "metric": "order_count",
+                "columns": ["order_count"],
+                "sql": example_sql,
+                "rows": [{"order_count": 450}],
+                "governed": True,
+            },
+            "submitter": "Ariadne Tests",
+            "attestation": "Illustrative answer shared by the test submitter.",
+            "sources": ["metrics/order_count.md"],
+        }
+    )
+    proposal = saved["proposal"]
+    tree = worktree_of(project, proposal)
+    table = sources.table_resource("demo", "demo", "main", "children")
+    api = AuthoringProject(project)
+    for path in (tree / "knowledge" / "tables").glob("*.md"):
+        meta, body, _ = parse_frontmatter(path.read_text(encoding="utf-8"), path)
+        profile = meta["ariadne_profile"]
+        if profile["core_ref"]["id"] == table:
+            profile["native"]["observed_value_columns"] = {"parent_id": "BIGINT"}
+            edited = api.edit_pages_batch(
+                proposal,
+                saved["candidate_revision"],
+                [
+                    {
+                        "path": path.relative_to(tree).as_posix(),
+                        "content": "---\n" + yaml.safe_dump(meta) + "---" + body,
+                    }
+                ],
+            )
+            break
+    else:
+        pytest.fail("children's exact Table page was not generated")
+    refreshed = api.refresh_schema(
+        proposal,
+        edited["revision"],
+        [
+            {
+                "source": "demo",
+                "catalog": "demo",
+                "schema": "main",
+                "table": "children",
+            }
+        ],
+    )
+    validated = api.validate_proposal(proposal, refreshed["revision"])
+    assert validated["ok"], validated["errors"]
+    review = api.review_proposal(proposal)
+    assert (
+        admit(
+            project,
+            review,
+            destination=tmp_path / "published",
+            extra=(
+                "--context-expected-current",
+                current["commit"],
+            ),
+        )
+        == 0
+    )
+    capsys.readouterr()
+    meta, _, _ = parse_frontmatter(path.read_text(encoding="utf-8"), path)
+    observed_at = meta["ariadne_profile"]["native"]["ariadne"]["observations"]["observed_at"]
+    monkeypatch.setattr(
+        context,
+        "_assessment_now",
+        lambda: datetime.fromisoformat(observed_at) + timedelta(seconds=90),
+    )
+
+    def no_connection(*args, **kwargs):
+        pytest.fail("context must not open a data source")
+
+    monkeypatch.setattr(sources, "build_connection", no_connection)
+    question = "Orders and children for Alice Example"
+    response = asyncio.run(build(project).call_tool("context", {"question": question}))
     assert isinstance(response, CallToolResult)
     assert response.is_error is False
     assert len(response.content) == 1
@@ -357,6 +455,46 @@ def test_context_mcp_returns_pack_without_sql_by_default(tmp_path):
     ):
         assert isinstance(pack[key], list)
     assert all("sql" not in example["provenance"] for example in pack["examples"])
+    assert any(
+        d["identity"] == "osi-dataset:WyJmYW1pbHkiLCJjaGlsZHJlbiJd" for d in pack["datasets"]
+    )
+    assert any(
+        edge["name"] == "children_to_parents" and edge["cardinality"] == "many_to_one"
+        for edge in pack["relationships"]
+    )
+    value = next(
+        v for v in pack["observed_values"] if v["resource"] == table and v["column"] == "parent_id"
+    )
+    assert value["age_seconds"] == 90 and value["observed_at"] == observed_at
+    assert {v["value"]: v["count"] for v in value["top_values"]} == {1: 2, 2: 1}
+    published_id = f"entity:{saved['id']}"
+    assert any(example["id"] == published_id for example in pack["examples"])
+    assert example_sql not in response.content[0].text
+    assert pack["omissions"]
+    assert run_cli(served, tmp_path, "context", question, "--include-sql") == 0
+    cli_pack = json.loads(capsys.readouterr().out)
+    example = next(e for e in cli_pack["examples"] if e["id"] == published_id)
+    assert example["provenance"] == {"sql": {"source": "submitted_result.sql", "text": example_sql}}
+    log = project / ".ariadne" / "runs.duckdb"
+    with duckdb.connect(str(log), read_only=True) as con:
+        assert con.execute("""
+            SELECT DISTINCT question_length, question_sha256, normalized_sql FROM runs
+            WHERE operation = 'context'
+        """).fetchall() == [(len(question), hashlib.sha256(question.encode()).hexdigest(), None)]
+    assert b"Alice Example" not in log.read_bytes()
+
+    registry = project / "ariadne.yaml"
+    registry.write_text(registry.read_text() + "\ncontext:\n  pack_budget_enabled: true\n")
+    assert run_cli(served, tmp_path, "context", question, "--include-sql") == 0
+    capped = json.loads(capsys.readouterr().out)
+    assert len(json.dumps(capped, ensure_ascii=False, separators=(",", ":"))) <= 16_000
+    assert capped["examples"] == []  # the whole SQL-bearing Example, never its prefix
+    assert {
+        "section": "examples",
+        "resource": None,
+        "column": None,
+        "reason": "pack_budget",
+    } in capped["omissions"]
 
 
 @pytest.mark.parametrize("operation", ["define_metric", "query_records"])

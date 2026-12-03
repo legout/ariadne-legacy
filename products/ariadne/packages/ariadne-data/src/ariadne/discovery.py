@@ -799,6 +799,42 @@ class DiscoveryRuntime:
             "DiscoveryRuntime is a project factory; use DiscoveryRuntime.open_project(project)"
         )
 
+    @staticmethod
+    def context(project: str | Path, question: str, *, include_sql: bool = False) -> dict:
+        from ariadne import context, lumio_context, run_log
+        from ariadne.query_results import QueryResultError
+
+        if not question.strip():
+            raise ValueError("context requires a nonempty question")
+        root = Path(project).resolve()
+        enabled = context.pack_budget_enabled(root)
+        with run_log.capture(root, "context", question=question) as run:
+            proposals.refuse_unsupported_project(root)
+            try:
+                record, snapshot = admission.resolve_admission(root)
+                manifest = record.get("bound_release") or {}
+                if manifest.get("support_revision") != 5:
+                    raise ValueError("context requires a served support revision 5 release")
+                metadata = lumio_context.verify_release(record, snapshot)
+            except lumio_context.ServedMetadataUnavailable:
+                raise QueryResultError(
+                    "metadata_unavailable", "required served metadata is unavailable"
+                ) from None
+            run.served_revision = record["commit"]
+            semantic = snapshot / "semantic_layer"
+            graph = load_graph(semantic) if (semantic / "models").is_dir() else None
+            examples = [
+                {key: hit[key] for key in ("id", "path", "question", "interpretation")}
+                | {"provenance": {"sql": hit["provenance"]["sql"]} if include_sql else {}}
+                for hit in lumio_context.search_examples(
+                    manifest, question, limit=len(metadata.pages), include_sql=include_sql
+                )
+            ]
+            result = run.finish(context.served_pack(record, graph, metadata, examples, question))
+        if enabled:
+            context.bound_pack(result)
+        return result
+
     @classmethod
     def open_project(cls, project: str | Path) -> _DiscoverySession:
         root = Path(project).resolve()

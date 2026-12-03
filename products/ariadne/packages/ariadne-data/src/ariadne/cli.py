@@ -169,6 +169,9 @@ def build_parser() -> _Parser:
     p.add_argument("--filter", action="append", default=[], metavar="F")
     p = sub.add_parser("sql", parents=[common], help="run one guarded read-only SELECT")
     p.add_argument("query")
+    p = sub.add_parser("context", parents=[common], help="read a served context pack")
+    p.add_argument("question")
+    p.add_argument("--include-sql", action="store_true", help="include exact Answer Example SQL")
     p = sub.add_parser("detail", parents=[common], help="governed detail query (JSON request)")
     p.add_argument("--file", help="request JSON file (stdin when absent)")
 
@@ -414,6 +417,11 @@ def _dispatch(args: argparse.Namespace, stdin: Any) -> int:
     command = args.command
     if command == "sql":
         return _emit_ungoverned("SQL", QueryRuntime.sql(args.project, args.query), args)
+    if command == "context":
+        if not args.question.strip():
+            raise UsageError("context requires a nonempty question")
+        result = DiscoveryRuntime.context(args.project, args.question, include_sql=args.include_sql)
+        return _emit_ungoverned("Context", result, args)
     if command == "serve":
         from ariadne import serve
 

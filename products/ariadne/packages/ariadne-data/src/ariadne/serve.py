@@ -547,6 +547,16 @@ def build_app(facade: FacadeSource, *, project: str | Path = ".", toolset: str =
             except QueryResultError as exc:
                 return _refusal(exc)
 
+        @app.tool(structured_output=False)
+        @_tool_errors
+        async def context(question: str, include_sql: bool = False) -> dict | CallToolResult:
+            """Read scoped served knowledge for a question without opening a data source."""
+            _refuse_unrepresentable_mcp_ceiling(project)
+            try:
+                return DiscoveryRuntime.context(project, question, include_sql=include_sql)
+            except QueryResultError as exc:
+                return _refusal(exc)
+
         @app.tool()
         @_tool_errors
         async def discover(query: str, limit: int = 5) -> dict:
