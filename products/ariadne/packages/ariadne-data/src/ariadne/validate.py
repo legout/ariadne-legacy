@@ -159,6 +159,7 @@ class ValidationResult:
     ok: bool
     errors: list[str] = field(default_factory=list)
     report: ValidationReport | None = None
+    dataset_lineage: dict[str, list[str]] | None = None
 
 
 def _wrap_source(source: str) -> str:
@@ -706,6 +707,7 @@ def validate(
     sources_path: str | Path | None = None,
     *,
     registry: Registry | None = None,
+    prove_sql_lineage: bool = False,
 ) -> ValidationResult:
     """Normalize, schema-check and render OSI artifact models
     (ADR-0008); with an explicit source binding, additionally EXPLAIN-bind the
@@ -802,6 +804,7 @@ def validate(
                 "definitions only"
             )
 
+    lineage = {} if prove_sql_lineage else None
     bind_outcome = grain_outcome = "not-run"
     relationship_outcome, relationship_detail = (
         "not-run",
@@ -810,23 +813,35 @@ def validate(
             "rechecks participating relationships per request (ariadne.planner.plan_query)"
         ),
     )
-    if graph is not None and not errors and live:
-        # Bind-check and audit only compiled models, through one shared execution owner.
-        execution = _audit_execution(db_path, sources_path, registry)
+    if graph is not None and not errors and (live or prove_sql_lineage):
+        # A tableless v5 model still needs origin and lineage proof.
+        execution = (
+            _audit_execution(db_path, sources_path, registry)
+            if live
+            else DuckDBExecution(Registry([]), locked=True)
+        )
         con = execution.con
         try:
-            bind_errors = _bind_check(rendered, con)
-            errors.extend(bind_errors)
-            bind_outcome = "failed" if bind_errors else "passed"
-            try:
-                grain_errors = _grain_audit(staging_dir, con)
-            except Exception as exc:
-                errors = [f"grain audit failed: {type(exc).__name__}: {exc}"]
-                grain_outcome = "failed"
-            else:
-                errors.extend(grain_errors)
-                grain_outcome = "failed" if grain_errors else "passed"
-            if graph is not None and not errors:
+            if prove_sql_lineage:
+                from ariadne.adhoc_sql import dataset_lineage
+
+                try:
+                    lineage = dataset_lineage(graph.datasets.values(), execution.catalog, con=con)
+                except ValueError as exc:
+                    errors.append(str(exc))
+            if live and not errors:
+                bind_errors = _bind_check(rendered, con)
+                errors.extend(bind_errors)
+                bind_outcome = "failed" if bind_errors else "passed"
+                try:
+                    grain_errors = _grain_audit(staging_dir, con)
+                except Exception as exc:
+                    errors = [f"grain audit failed: {type(exc).__name__}: {exc}"]
+                    grain_outcome = "failed"
+                else:
+                    errors.extend(grain_errors)
+                    grain_outcome = "failed" if grain_errors else "passed"
+            if live and not errors:
                 relationship_errors, relationship_detail = _relationship_audit(graph, con)
                 errors.extend(relationship_errors)
                 relationship_outcome = "failed" if relationship_errors else "passed"
@@ -874,4 +889,4 @@ def validate(
             contract_check,
         ),
     )
-    return ValidationResult(not errors, errors, report=report)
+    return ValidationResult(not errors, errors, report=report, dataset_lineage=lineage)

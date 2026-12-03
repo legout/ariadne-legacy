@@ -1204,8 +1204,11 @@ def validate_proposal(project: str | Path, proposal: str, expected_revision: str
                 # an unauthorizable or unparseable model set never reaches the
                 # audit connection; the structural gate reports the parse error
                 auth_error = str(exc)
+            prove_sql_lineage = (finalize_route or {}).get("support_revision", 1) >= 5
             if auth_error is None:
-                result = validate(tree, registry=approved_registry)
+                result = validate(
+                    tree, registry=approved_registry, prove_sql_lineage=prove_sql_lineage
+                )
                 errors = list(result.errors)
             else:  # never open the audit connection for an unauthorized source
                 result = validate(tree)  # compile-only: the boundary error blocks
@@ -1264,6 +1267,13 @@ def validate_proposal(project: str | Path, proposal: str, expected_revision: str
                 _captured, context_errors = lumio_context.candidate(
                     tree, worktree_root / "knowledge", final
                 )
+                if (
+                    prove_sql_lineage
+                    and _captured is not None
+                    and not errors
+                    and not context_errors
+                ):
+                    lumio_context.require_dataset_metadata(_captured, result.dataset_lineage or {})
             except Exception as exc:
                 context_errors = [f"context integration: {type(exc).__name__}: {exc}"]
             errors.extend(context_errors)
@@ -1361,6 +1371,8 @@ def validate_proposal(project: str | Path, proposal: str, expected_revision: str
             )
             # the report the evidence binds carries the FULL check scope: the
             # compiler/audit outcomes plus the wrapper-level gates
+            if prove_sql_lineage:
+                report_view["sql_dataset_lineage"] = result.dataset_lineage or {}
             report_view["checks"] = [
                 {"name": check.name, "outcome": check.outcome, "detail": check.detail}
                 for check in checks

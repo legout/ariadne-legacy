@@ -190,7 +190,13 @@ def _selector_text(support_revision: int = 4) -> str:
 
 
 def create_git_demo_project(
-    root: Path, support_revision: int = 4, *, native_catalog: Path | None = None
+    root: Path,
+    support_revision: int = 4,
+    *,
+    native_catalog: Path | None = None,
+    dataset_policies: bool = False,
+    join_example: bool = False,
+    file_view: bool = False,
 ) -> tuple[Path, Path]:
     """Build and human-admit the synthetic retail project as one real native
     Knowledge Base: the public initializer scaffolds ``knowledge/`` (explicit
@@ -211,6 +217,9 @@ def create_git_demo_project(
     registry = "sources:\n  - name: demo\n    type: sqlite\n    path: data/demo.db\n"
     if native_catalog is not None:
         registry += f"  - name: cat\n    type: duckdb\n    path: {native_catalog}\n"
+    if file_view:
+        (root / "data" / "sample.csv").write_text("n\n7\n", encoding="utf-8")
+        registry += "  - name: file\n    type: csv\n    path: data/sample.csv\n    table: sample\n"
     (root / "ariadne.yaml").write_text(registry, encoding="utf-8")
     (root / "data" / "seed_notes.md").write_text(
         "# Seed notes\n\nExclude CANCELLED and RETURNED rows. "
@@ -240,14 +249,92 @@ def create_git_demo_project(
             for metric, policies in _METRIC_CLOSURE.items()
         },
     }
+    selector = _selector_text(support_revision)
+    if join_example:
+        import sqlite3
+
+        with sqlite3.connect(db) as con:
+            con.executescript("""
+                CREATE TABLE parents (id INTEGER PRIMARY KEY, amount INTEGER);
+                INSERT INTO parents VALUES (1, 10), (2, 20);
+                CREATE TABLE children (id INTEGER PRIMARY KEY, parent_id INTEGER);
+                INSERT INTO children VALUES (3, 1), (4, 1), (5, 2);
+            """)
+        (model.parent / "family.yml").write_text(
+            """\
+version: 0.3.0.dev0
+name: family
+datasets:
+- name: parents
+  source: demo.main.parents
+  primary_key: [id]
+  fields: [{name: id, expression: {sql: id}}]
+- name: children
+  source: demo.main.children
+  primary_key: [id]
+  fields:
+  - {name: id, expression: {sql: id}}
+  - {name: parent_id, expression: {sql: parent_id}}
+""",
+            encoding="utf-8",
+        )
+        (model.parents[1] / "graph.yml").write_text(
+            """\
+version: 1
+relationships:
+- name: children_to_parents
+  from: children
+  from_columns: [parent_id]
+  to: parents
+  to_columns: [id]
+  cardinality: many_to_one
+""",
+            encoding="utf-8",
+        )
+    if dataset_policies:
+        import yaml
+
+        doc = yaml.safe_load(GOLDEN_OSI)
+        doc["datasets"].append(
+            {
+                "name": "paid_orders",
+                "source": "WITH paid AS (SELECT order_id FROM demo.main.orders "
+                "WHERE status = 'COMPLETED') SELECT order_id FROM paid",
+                "primary_key": ["order_id"],
+                "fields": [{"name": "order_id", "expression": {"sql": "order_id"}}],
+            }
+        )
+        model.write_text(yaml.safe_dump(doc), encoding="utf-8")
+        for name, dataset, policy in (
+            ("billing", "osi-dataset:WyJvcmRlcnMiLCJvcmRlcnMiXQ", "order-status-billing"),
+            ("paid", "osi-dataset:WyJvcmRlcnMiLCJwYWlkX29yZGVycyJd", "emea-currency-cutover"),
+        ):
+            selector += (
+                f"    - subject: {{kind: dataset, identity: {dataset}}}\n"
+                f"      policy: {{namespace: {NAMESPACE}, entity_id: entity:{policy}}}\n"
+                "      operations: [sql]\n      enforcement: null\n"
+            )
+            pages[f"references/{name}-dataset.md"] = (
+                "---\n"
+                f"id: entity:{name}-dataset\ntitle: {name} dataset\n"
+                "entity_types: [reference]\ntags: [orders]\n"
+                "lifecycle: approved\nvisibility: public\n"
+                "sources: [{id: seed-notes, title: Seed notes}]\n"
+                "ariadne_profile:\n  version: 1\n  kind: reference\n"
+                f"  core_ref: {{kind: semantic, id: {dataset}}}\n"
+                f"  required_policies: [{{namespace: {NAMESPACE}, entity_id: entity:{policy}}}]\n"
+                "  native:\n    type: reference\n"
+                f"    title: {name} dataset\n    description: Reviewed orders definition.\n"
+                "    tags: [orders]\n    stale_after: 2027-12-31\n"
+                "    sources: [{id: seed-notes, title: Seed notes, resource: data/seed_notes.md}]\n"
+                f"---\n\n# {name} dataset\n\nReviewed orders definition.\n"
+            )
     kb = root / "knowledge"
     for rel, content in pages.items():
         page = kb / rel
         page.parent.mkdir(parents=True, exist_ok=True)
         page.write_text(content, encoding="utf-8")
-    (root / "context_integration.yaml").write_text(
-        _selector_text(support_revision), encoding="utf-8"
-    )
+    (root / "context_integration.yaml").write_text(selector, encoding="utf-8")
     tracked = [
         "AGENTS.md",
         ".env.example",
@@ -258,14 +345,20 @@ def create_git_demo_project(
         "context_integration.yaml",
         "knowledge",
     ]
+    if join_example:
+        tracked += ["semantic_layer/models/family.yml", "semantic_layer/graph.yml"]
     run_git(root, "add", "--", *tracked)
     run_git(root, "commit", "-q", "-m", "human: synthetic retail project", "--", *tracked)
     api = AuthoringProject(root)
     started = api.start_proposal()
     approved(api, root, started)
-    refreshed = api.refresh_schema(
-        started["proposal"], started["candidate_revision"], [_DEMO_ASSET]
-    )
+    assets = [_DEMO_ASSET]
+    if support_revision >= 5:
+        # The golden OSI dataset's derived source joins orders to these rates.
+        assets.append({**_DEMO_ASSET, "table": "currency_conversion_rate"})
+    if join_example:
+        assets += [{**_DEMO_ASSET, "table": name} for name in ("children", "parents")]
+    refreshed = api.refresh_schema(started["proposal"], started["candidate_revision"], assets)
     validated = api.validate_proposal(started["proposal"], refreshed["revision"])
     assert validated["ok"] is True, validated["errors"]
     review = api.review_proposal(started["proposal"])
@@ -479,7 +572,8 @@ def test_sql_save_flag_is_not_accepted_in_b2(served_v5, tmp_path, capsys):
     assert json.loads(captured.err)["error"]["type"] == "UsageError"
 
 
-def test_sql_discloses_table_and_advisory_policy_shape(served_v5, tmp_path, capsys):
+def test_sql_discloses_table_and_advisory_policy_shape(tmp_path, capsys):
+    served_v5 = create_git_demo_project(tmp_path / "project", 5, dataset_policies=True)
     query = "SELECT count(*) AS n FROM demo.main.orders"
     assert run_cli(served_v5, tmp_path, "sql", query) == 0
     result = json.loads(capsys.readouterr().out)
@@ -496,6 +590,118 @@ def test_sql_discloses_table_and_advisory_policy_shape(served_v5, tmp_path, caps
     assert isinstance(policy["direct"], list)
     assert isinstance(policy["candidates"], list)
     assert "enforced" not in json.dumps(result["policies"])
+    assert policy["policy_applicability"] == "unknown"
+    assert policy["direct"] == []
+    assert {candidate["dataset"]: candidate["policies"] for candidate in policy["candidates"]} == {
+        "osi-dataset:WyJvcmRlcnMiLCJvcmRlcnMiXQ": [
+            {"namespace": NAMESPACE, "entity_id": "entity:order-status-billing"}
+        ],
+        "osi-dataset:WyJvcmRlcnMiLCJwYWlkX29yZGVycyJd": [
+            {"namespace": NAMESPACE, "entity_id": "entity:emea-currency-cutover"}
+        ],
+    }
+    assert {
+        "code": "policy_unknown",
+        "tables": ["demo.main.orders"],
+        "relationship": None,
+    } in result["warnings"]
+
+
+def test_sql_denies_unavailable_file_view_by_exact_reviewed_identity(tmp_path, monkeypatch):
+    from ariadne import sources
+    from ariadne.query_results import QueryResultError
+
+    project, _ = create_git_demo_project(tmp_path / "project", 5, file_view=True)
+    assert QueryRuntime.sql(project, 'SELECT n FROM file."sample"')["rows"] == [{"n": 7}]
+    path = project / "data" / "sample.csv"
+    path.rename(path.with_suffix(".offline"))
+
+    def no_connection(*args, **kwargs):
+        pytest.fail("a request denied from its exact file declaration must not open a source")
+
+    def review_orders_only(ref):
+        if ref["resource"] != sources.table_resource("demo", "demo", "main", "orders"):
+            raise QueryResultError("data_grant_missing", f"No table grant for {ref['name']}")
+
+    monkeypatch.setattr(sources, "build_connection", no_connection)
+    for query, code in (
+        ('SELECT n FROM file."sample"', "data_grant_missing"),
+        ("SELECT n FROM file.absent", "relation_not_served"),
+    ):
+        with pytest.raises(QueryResultError) as raised:
+            QueryRuntime.sql(project, query, authorize_table=review_orders_only)
+        assert raised.value.code == code
+        if code == "data_grant_missing":
+            assert 'file."sample"' in str(raised.value)
+
+
+def test_sql_aggregate_distinguishes_declared_fanout_from_undeclared_join(tmp_path, capsys):
+    served = create_git_demo_project(tmp_path / "project", 5, join_example=True)
+    for key, amount, warning_codes in (
+        ("parent_id", 40, {"fanout"}),  # three matching rows: 10 + 10 + 20
+        ("id", None, {"undeclared_join", "grain_unknown"}),  # disjoint keys
+    ):
+        query = (
+            "SELECT sum(p.amount) AS amount FROM demo.main.parents p "
+            f"JOIN demo.main.children c ON p.id = c.{key}"
+        )
+        assert run_cli(served, tmp_path, "sql", query) == 0
+        result = json.loads(capsys.readouterr().out)
+        assert result["rows"] == [{"amount": amount}]
+        assert {warning["code"] for warning in result["warnings"]} == warning_codes
+        assert all(
+            set(warning["tables"]) == {"demo.main.parents", "demo.main.children"}
+            and warning["relationship"] == ("children_to_parents" if key == "parent_id" else None)
+            for warning in result["warnings"]
+        )
+
+
+def test_sql_output_budget_preserves_duplicate_labels_and_refuses_exhaustion(
+    served_v5, tmp_path, capsys
+):
+    root, _ = served_v5
+    registry = root / "ariadne.yaml"
+    original = registry.read_text(encoding="utf-8")
+    try:
+        registry.write_text(
+            original + "\nquery:\n  output_budget_enabled: true\n  max_rows: 2\n  cell_bytes: 32\n",
+            encoding="utf-8",
+        )
+        query = "SELECT 1 AS x, 2 AS x, 3 AS x_1; -- keep statement terminators valid"
+        assert run_cli(served_v5, tmp_path, "sql", query) == 0
+        result = json.loads(capsys.readouterr().out)
+        assert result["columns"] == ["x", "x_2", "x_1"]
+        assert result["rows"] == [{"x": 1, "x_2": 2, "x_1": 3}]
+
+        query = "SELECT '🦆; -- value' AS v /* trailing comment */ ; -- outside the statement"
+        assert run_cli(served_v5, tmp_path, "sql", query) == 0
+        assert json.loads(capsys.readouterr().out)["rows"] == [{"v": "🦆; -- value"}]
+
+        query = "SELECT 1; SELECT 2"
+        assert run_cli(served_v5, tmp_path, "sql", query) == 1
+        assert json.loads(capsys.readouterr().err)["error"]["code"] == "not_one_statement"
+
+        query = "SELECT rpad('a', 1000000, 'b') AS private_alias"
+        assert run_cli(served_v5, tmp_path, "sql", query) == 1
+        captured = capsys.readouterr()
+        assert captured.out == ""
+        refusal = json.loads(captured.err)
+        assert refusal["error"]["code"] == "result_cell_limit"
+        assert refusal["error"]["exhausted_bound"] == {"cell_bytes": 32}
+        assert "private_alias" not in captured.err
+        assert refusal["rows"] == []
+
+        query = "SELECT order_id FROM demo.main.orders ORDER BY order_id"
+        assert run_cli(served_v5, tmp_path, "sql", query) == 1
+        captured = capsys.readouterr()
+        assert captured.out == ""
+        refusal = json.loads(captured.err)
+        assert refusal["error"]["code"] == "result_row_limit"
+        assert refusal["error"]["exhausted_bound"] == {"max_rows": 2}
+        assert refusal["error"]["observed"] == {"rows_lower_bound": 3}
+        assert refusal["rows"] == []
+    finally:
+        registry.write_text(original, encoding="utf-8")
 
 
 # --- All five commands: parity with the runtime + the one-value JSON contract --

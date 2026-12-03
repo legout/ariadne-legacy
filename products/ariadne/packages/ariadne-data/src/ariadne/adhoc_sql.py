@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import json
 import re
 from string import ascii_lowercase, ascii_uppercase
@@ -228,22 +229,219 @@ def table_ref(table: dict) -> dict:
     return {"name": ".".join(map(quote, table_path(table))), "resource": table["resource"]}
 
 
-def resolve(tree: dict, catalog: list[dict]) -> dict[tuple[str, ...], dict]:
-    """Resolve only against the exact registry-backed table identities of this catalog."""
+def reachable_paths(tree: dict) -> set[tuple[str, ...]]:
+    """Potential reads of the result, excluding checked but unused CTEs."""
+
+    def visit(value, ctes, found):
+        if isinstance(value, list):
+            for item in value:
+                visit(item, ctes, found)
+        elif isinstance(value, dict):
+            if value.get("type") == "BASE_TABLE":
+                path = path_of(value)
+                if len(path) == 1:
+                    body, scope, cache = ctes[path[0]]
+                    if not cache:
+                        tables = set()
+                        visit(body, scope, tables)
+                        cache.append(tables)
+                    found.update(cache[0])
+                else:
+                    found.add(path)
+                return
+            if entries := value.get("cte_map", {}).get("map"):
+                for entry in entries:
+                    key = ident(entry["key"])
+                    ctes = {**ctes, key: (entry["value"]["query_node"], ctes, [])}
+            for key, child in value.items():
+                if key != "cte_map":
+                    visit(child, ctes, found)
+
+    found: set[tuple[str, ...]] = set()
+    visit(tree, {}, found)
+    return found
+
+
+def dataset_id(model: str, dataset: str) -> str:
+    payload = json.dumps([model, dataset], ensure_ascii=False, separators=(",", ":")).encode()
+    return "osi-dataset:" + base64.urlsafe_b64encode(payload).decode().rstrip("=")
+
+
+def dataset_lineage(datasets, catalog, *, con=None) -> dict[str, list[str]]:
+    """Analyze every dataset with the same FROM/SELECT interpretation as validation."""
+    from ariadne.validate import _wrap_source
+
+    result = {}
+    for dataset in datasets:
+        key = dataset_id(dataset.model, dataset.name)
+        try:
+            _, tree = parse(_wrap_source(dataset.source)[1:-1])
+            paths = reachable_paths(tree)
+            if con is not None:
+                resolved = resolve(tree, catalog)
+                check_functions(con, tree)
+            else:
+                # The live validation checked unused CTEs; only result inputs need Table pages.
+                resolved = resolve_paths(paths, catalog)
+            result[key] = sorted({resolved[path]["resource"] for path in paths})
+        except QueryResultError as exc:
+            raise ValueError(f"v5 dataset {key} lineage is unproved: {exc}") from None
+    return result
+
+
+def physical_paths(tree: dict) -> set[tuple[str, ...]]:
+    return {
+        path
+        for node in walk(tree)
+        if node.get("type") == "BASE_TABLE" and len(path := path_of(node)) > 1
+    }
+
+
+def resolve_paths(paths, catalog):
     by_path: dict[tuple[str, ...], list[dict]] = {}
     for source in catalog:
         for table in source["tables"]:
             by_path.setdefault(tuple(map(ident, table_path(table))), []).append(table)
     resolved = {}
-    for node in walk(tree):
-        if node.get("type") == "BASE_TABLE" and len(path := path_of(node)) > 1:
-            matches = by_path.get(path, [])
-            if len(matches) != 1:
-                raise QueryResultError("relation_not_served", "SQL relation is not served")
-            resolved[path] = matches[0]
-    if any(_current_date(node) for node in walk(tree)):
-        _check_date_scope(tree["node"], resolved, {}, [])
+    for path in paths:
+        matches = by_path.get(path, [])
+        if len(matches) != 1:
+            raise QueryResultError("relation_not_served", "SQL relation is not served")
+        resolved[path] = matches[0]
     return resolved
+
+
+def resolve(tree: dict, catalog: list[dict]) -> dict[tuple[str, ...], dict]:
+    """Resolve only against the exact registry-backed table identities of this catalog."""
+    resolved = resolve_paths(physical_paths(tree), catalog)
+    check_date_scope(tree, resolved)
+    return resolved
+
+
+def check_date_scope(tree: dict, resolved: dict, con=None) -> None:
+    if not any(_current_date(node) for node in walk(tree)):
+        return
+    if con is not None:
+        resolved = {
+            path: {
+                **table,
+                "columns": [
+                    {"name": row[0]}
+                    for row in con.execute(f"DESCRIBE {table_ref(table)['name']}").fetchall()
+                ],
+            }
+            for path, table in resolved.items()
+        }
+    _check_date_scope(tree["node"], resolved, {}, [])
+
+
+def join_warnings(tree, graph, lineage, resolved):
+    """Only a matching declared key proves the grain of a physical join."""
+    edges = []
+    if graph is not None:
+        for edge in graph.relationships:
+            left, right = (graph.datasets[name] for name in (edge.from_dataset, edge.to_dataset))
+            many = lineage[dataset_id(left.model, left.name)]
+            one = lineage[dataset_id(right.model, right.name)]
+            if len(many) != 1 or len(one) != 1:
+                continue
+            columns = [
+                tuple(ident(dataset.expressions[field]) for field in fields)
+                for dataset, fields in ((left, edge.from_fields), (right, edge.to_fields))
+            ]
+            edges.append((many[0], one[0], *columns, edge))
+
+    def sides(node):
+        if node.get("type") != "BASE_TABLE" or (table := resolved.get(path_of(node))) is None:
+            return None
+        if node["column_name_alias"]:
+            return None
+        return table["resource"], ident(node["alias"] or table["name"])
+
+    def joins(node):
+        if node["type"] == "JOIN":
+            yield node
+            yield from joins(node["left"])
+            yield from joins(node["right"])
+
+    def equalities(condition):
+        if not condition:
+            return []
+        if condition["type"] == "CONJUNCTION_AND":
+            return [pair for child in condition["children"] for pair in equalities(child)]
+        if condition["type"] == "COMPARE_EQUAL":
+            parts = [condition[key].get("column_names") for key in ("left", "right")]
+            if all(parts):
+                return [frozenset(tuple(map(ident, part)) for part in parts)]
+        return []
+
+    def matching_edge(join, left, right):
+        if left is None or right is None:
+            return None
+        pairs = equalities(join.get("condition"))
+        using_columns = set(map(ident, join["using_columns"]))
+        for many, one, many_keys, one_keys, edge in edges:
+            for first, second in ((left, right), (right, left)):
+                if (first[0], second[0]) != (many, one):
+                    continue
+                if all(
+                    frozenset(((first[1], a), (second[1], b))) in pairs
+                    or a == b
+                    and a in using_columns
+                    for a, b in zip(many_keys, one_keys, strict=True)
+                ):
+                    return edge, second[1]
+        return None
+
+    result = []
+    for node in walk(tree):
+        if node.get("type") != "SELECT_NODE":
+            continue
+        aggregates = [
+            expr
+            for key, value in node.items()
+            if key not in {"cte_map", "from_table"}
+            for expr in walk(value)
+            if ident(expr.get("function_name") or "") in AGGREGATES
+        ]
+        for join in joins(node["from_table"]):
+            left, right = (sides(join[key]) for key in ("left", "right"))
+            matched = matching_edge(join, left, right)
+            tables = sorted(
+                {
+                    table_ref(resolved[path])["name"]
+                    for path in physical_paths(join)
+                    if path in resolved
+                }
+            )
+            if not tables:
+                continue
+            codes = []
+            relationship = None
+            if matched is None:
+                if left is not None and right is not None:
+                    codes.append("undeclared_join")
+                if aggregates:
+                    codes.append("grain_unknown")
+            else:
+                edge, one_side = matched
+                if (
+                    edge.cardinality == "many_to_one"
+                    and any(
+                        len(parts := value.get("column_names") or []) >= 2
+                        and ident(parts[-2]) == one_side
+                        for aggregate in aggregates
+                        for value in walk(aggregate)
+                    )
+                    and join["join_type"] not in {"SEMI", "ANTI"}
+                ):
+                    codes.append("fanout")
+                    relationship = edge.name
+            for code in codes:
+                warning = {"code": code, "tables": tables, "relationship": relationship}
+                if warning not in result:
+                    result.append(warning)
+    return result
 
 
 def _current_date(node: dict) -> bool:

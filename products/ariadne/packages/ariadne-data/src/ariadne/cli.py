@@ -91,6 +91,19 @@ def _emit(result: Any, args: argparse.Namespace) -> int:
     return 0
 
 
+def _emit_ungoverned(label: str, result: dict, args: argparse.Namespace) -> int:
+    if args.json:
+        return _emit(result, args)
+    pairs = [f"governed=false served_revision={result['served_revision']}"]
+    pairs.extend(
+        f"{key}={json.dumps(value, separators=(',', ':'), default=_json_default)}"
+        for key, value in result.items()
+        if key not in {"governed", "served_revision"}
+    )
+    print(label, *pairs)
+    return 0
+
+
 def _read_json(file: str | None, stdin: Any, what: str) -> Any:
     try:
         text = Path(file).read_text(encoding="utf-8") if file else stdin.read()
@@ -154,6 +167,8 @@ def build_parser() -> _Parser:
     p.add_argument("metric")
     p.add_argument("--by", action="append", default=[], metavar="DIM")
     p.add_argument("--filter", action="append", default=[], metavar="F")
+    p = sub.add_parser("sql", parents=[common], help="run one guarded read-only SELECT")
+    p.add_argument("query")
     p = sub.add_parser("detail", parents=[common], help="governed detail query (JSON request)")
     p.add_argument("--file", help="request JSON file (stdin when absent)")
 
@@ -394,6 +409,8 @@ def _query(args: argparse.Namespace) -> dict:
 
 def _dispatch(args: argparse.Namespace, stdin: Any) -> int:
     command = args.command
+    if command == "sql":
+        return _emit_ungoverned("SQL", QueryRuntime.sql(args.project, args.query), args)
     if command == "serve":
         from ariadne import serve
 

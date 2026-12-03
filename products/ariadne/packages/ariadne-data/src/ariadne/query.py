@@ -62,6 +62,7 @@ from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
+import duckdb
 import sqlglot  # pyright: ignore[reportMissingImports] — analysis env may lack site-packages
 from sqlglot import (  # pyright: ignore[reportMissingImports] — same
     expressions as exp,
@@ -83,6 +84,7 @@ from ariadne.discovery import MISSING_CATALOG, _DiscoverySession
 # operation, statement guard and result collection are execution-owned.
 from ariadne.execution import (  # pyright: ignore[reportMissingImports] — drift
     DeadlineBudget,
+    DeadlineExhausted,
     DuckDBExecution,
     NoDeadline,
     assert_single_statement,
@@ -116,6 +118,7 @@ from ariadne.query_results import QueryResultError  # pyright: ignore[reportMiss
 from ariadne.render import Slice, render  # pyright: ignore[reportMissingImports]
 from ariadne.semantic_graph import (  # pyright: ignore[reportMissingImports] — drift
     SemanticGraph,
+    load_graph,
     resolve_metric,
 )
 from ariadne.sources import (  # pyright: ignore[reportMissingImports] — new-module resolver drift
@@ -1516,6 +1519,139 @@ class QueryRuntime:
 
     def __new__(cls, *args, **kwargs):
         raise TypeError("QueryRuntime is a project factory; use QueryRuntime.open_project(project)")
+
+    @classmethod
+    def sql(
+        cls,
+        project: str | Path,
+        query: str,
+        *,
+        admission_record: dict | None = None,
+        authorize_table=None,
+        response_measure=None,
+    ) -> dict:
+        """Guard a caller SELECT before binding it on a request-owned locked session."""
+        from ariadne import adhoc_sql, lumio_context, sources
+
+        root = Path(project).resolve()
+        limits = query_results.load_host_query_limits(root)
+        budget = query_deadline(limits)
+        try:
+            text, tree = adhoc_sql.parse(query, budget)
+            proposals.refuse_unsupported_project(root)
+            try:
+                if admission_record is None:
+                    record, snapshot = admission.resolve_admission(root)
+                else:
+                    if Path(admission_record["project"]).resolve() != root:
+                        raise ValueError("admission record does not pin this project")
+                    record, snapshot = admission.validate_admission_record(root, admission_record)
+                manifest = record.get("bound_release") or {}
+                if manifest.get("support_revision") != 5:
+                    raise ValueError("sql requires a served support revision 5 release")
+                metadata = lumio_context.verify_release(record, snapshot)
+            except lumio_context.ServedMetadataUnavailable:
+                raise QueryResultError(
+                    "metadata_unavailable", "required served metadata is unavailable"
+                ) from None
+            registry = (
+                admission.approved_registry(record) if record.get("sources") else Registry([])
+            )
+            declared = {}
+            for src in registry.sources:
+                if src.type in sources.ATTACH_TYPES:
+                    declared[(adhoc_sql.ident(src.name), 3)] = src
+                else:
+                    table = sources.file_view_table(src)
+                    path = tuple(map(adhoc_sql.ident, adhoc_sql.table_path(table)))
+                    declared[path] = src
+            paths = adhoc_sql.physical_paths(tree)
+            names = set()
+            for path in sorted(paths):
+                key = (path[0], 3) if len(path) == 3 else path
+                if (src := declared.get(key)) is None:
+                    raise QueryResultError("relation_not_served", "SQL relation is not served")
+                names.add(src.name)
+                if len(path) == 2 and authorize_table is not None:
+                    authorize_table(adhoc_sql.table_ref(sources.file_view_table(src)))
+            skipped = admission.binding_states(record, names)
+            if skipped:
+                raise ValueError(next(iter(skipped.values()))[1])
+            registry = replace(
+                registry, sources=[src for src in registry.sources if src.name in names]
+            )
+            reachable = adhoc_sql.reachable_paths(tree)
+            tables: list[dict] = []
+            policies: list[dict] = []
+
+            def authorize(con, catalog):
+                resolved = adhoc_sql.resolve_paths(paths, catalog)
+                refs = [adhoc_sql.table_ref(table) for table in resolved.values()]
+                if authorize_table is not None:
+                    for ref in sorted(refs, key=lambda ref: ref["resource"]):
+                        authorize_table(ref)
+                tables[:] = sorted(
+                    (adhoc_sql.table_ref(resolved[path]) for path in reachable),
+                    key=lambda ref: ref["resource"],
+                )
+                policies[:] = lumio_context.sql_policy_view(record, metadata, tables)
+                adhoc_sql.check_functions(con, tree)
+
+            try:
+                execution = DuckDBExecution(registry, budget=budget, sql_authorize=authorize)
+            except duckdb.Error:
+                if budget.expired():
+                    raise DeadlineExhausted() from None
+                raise QueryResultError(
+                    "relation_not_served", "SQL relation is not served"
+                ) from None
+            try:
+                with budget.guard(execution.con):
+                    authorize(execution.con, execution.catalog)
+                    resolved = adhoc_sql.resolve_paths(paths, execution.catalog)
+                    adhoc_sql.check_date_scope(tree, resolved, con=execution.con)
+                collected = execution.fetch_bounded(text, limits, budget, checked_select=True)
+            finally:
+                execution.close()
+            if collected.row_overflow:
+                max_rows = limits["max_rows"]
+                raise query_results.row_limit_refusal(max_rows, max_rows + 1)
+            if collected.cell_overflow:
+                raise query_results.cell_limit_refusal(
+                    limits["cell_bytes"], collected.cell_overflow
+                )
+            warnings = [
+                {"code": "policy_unknown", "tables": [table["name"]], "relationship": None}
+                for table, policy in zip(tables, policies, strict=True)
+                if policy["policy_applicability"] == "unknown"
+            ]
+            semantic = snapshot / "semantic_layer"
+            graph = load_graph(semantic) if (semantic / "models").is_dir() else None
+            warnings.extend(
+                adhoc_sql.join_warnings(
+                    tree,
+                    graph,
+                    record["validation"]["report"]["sql_dataset_lineage"],
+                    {path: resolved[path] for path in reachable},
+                )
+            )
+            result = {
+                "governed": False,
+                "served_revision": record["commit"],
+                "columns": collected.columns,
+                "rows": collected.rows,
+                "tables": tables,
+                "policies": policies,
+                "warnings": warnings,
+                "result": query_results.completeness(len(collected.rows)),
+            }
+            query_results.account_rows(limits, result, collected.rows)
+            query_results.finalize_response(limits, result, response_measure=response_measure)
+            return result
+        except DeadlineExhausted:
+            raise query_results.deadline_refusal(budget.seconds) from None
+        except duckdb.Error:
+            raise QueryResultError("sql_unsupported", "SQL could not be bound or run") from None
 
     @classmethod
     def open_project(

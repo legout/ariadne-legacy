@@ -535,7 +535,17 @@ def build_app(facade: FacadeSource, *, project: str | Path = ".", toolset: str =
                 return limits["mcp_response_bytes"]
             return query_results.DEFAULT_QUERY_LIMITS["mcp_response_bytes"]
 
-        # --- the five query/ad-hoc tools (unchanged) ---
+        # --- analyst operations ---
+
+        @app.tool(structured_output=False)
+        @_tool_errors
+        async def sql(query: str) -> dict | CallToolResult:
+            """Run one guarded SELECT over the served release; never governed."""
+            _refuse_unrepresentable_mcp_ceiling(project)
+            try:
+                return QueryRuntime.sql(project, query, response_measure=_mcp_result_bytes)
+            except QueryResultError as exc:
+                return _refusal(exc)
 
         @app.tool()
         @_tool_errors
