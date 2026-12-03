@@ -608,28 +608,34 @@ def test_semantic_entity_resolution_preserves_model_scope_and_margin(tmp_path):
     from lumio_wiki.records import EmbeddingModelInfo
     from lumio_wiki.s3_location import S3Pointer, build_published_manifest
 
-    root = tmp_path / "published"
-    version = published_version_path(root, "v1")
-    version.mkdir(parents=True)
     files = {
         "lumio.yaml": _CONTROL_V2.replace("  redirects:\n    entity:old-lumio: entity:lumio\n", ""),
         "concepts/a.md": _entity_page("Alpha", "entity:a", ["library"], aliases=["First"]),
         "concepts/b.md": _entity_page("Beta", "entity:b", ["library"]),
-        "concepts/h.md": _entity_page("Hidden", "entity:h", ["library"]),
     }
-    for name, content in files.items():
-        path = version / name
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(content, encoding="utf-8")
-    manifest = build_published_manifest(
-        "v1", fingerprint_sources(version).digest, canonical_content(_FilesystemKbSource(version))
-    )
-    (version / MANIFEST_OBJECT).write_bytes(msgspec.json.encode(manifest))
-    published_pointer_path(root).write_bytes(msgspec.json.encode(S3Pointer(version="v1")))
-    snapshot = PublishedFilesystemLocation(root).resolve()
-    snapshot = snapshot._authorized_view(
-        [page for page in snapshot.pages if page.title != "Hidden"], "fixture-readers"
-    )
+
+    def publish(root, extra):
+        version = published_version_path(root, "v1")
+        version.mkdir(parents=True)
+        for name, content in (files | extra).items():
+            path = version / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(content, encoding="utf-8")
+        manifest = build_published_manifest(
+            "v1",
+            fingerprint_sources(version).digest,
+            canonical_content(_FilesystemKbSource(version)),
+        )
+        (version / MANIFEST_OBJECT).write_bytes(msgspec.json.encode(manifest))
+        published_pointer_path(root).write_bytes(msgspec.json.encode(S3Pointer(version="v1")))
+        snapshot = PublishedFilesystemLocation(root).resolve()
+        return snapshot._authorized_view(
+            [page for page in snapshot.pages if page.title != "Hidden"], "fixture-readers"
+        )
+
+    root = tmp_path / "published"
+    version = published_version_path(root, "v1")
+    snapshot = publish(root, {"concepts/h.md": _entity_page("Hidden", "entity:h", ["library"])})
 
     class FixtureEmbedder:
         model_info = EmbeddingModelInfo("fixture-v1", 2)
@@ -653,7 +659,9 @@ def test_semantic_entity_resolution_preserves_model_scope_and_margin(tmp_path):
     )
     policy = EntityPolicy(encoding, 0.60, 0.10, allow_query_encoding=True)
     store = tmp_path / "vectors"
-    prepare_entity_vectors(snapshot, store=store, encoding=encoding, embedder=embedder)
+    scoped_manifest = prepare_entity_vectors(
+        snapshot, store=store, encoding=encoding, embedder=embedder
+    )
     assert sorted(text for call in embedder.calls for text in call) == [
         "Alpha\nFirst\nAlpha summary.",
         "Beta\nBeta summary.",
@@ -735,11 +743,30 @@ def test_semantic_entity_resolution_preserves_model_scope_and_margin(tmp_path):
         "query_encoding_denied",
         None,
     )
+    absent = publish(tmp_path / "published-without-hidden", {})
+    control_store = tmp_path / "control-vectors"
+    control_manifest = prepare_entity_vectors(
+        absent, store=control_store, encoding=encoding, embedder=embedder
+    )
+    assert control_manifest == scoped_manifest
+    embedder.calls.clear()
+    vector = EntityQueryVector(encoding, [4.0, 3.0])
+    compared = entity_candidates(snapshot, "library", query_vector=vector, **args)
+    assert [row.match_kind for row in compared.candidates] == ["lexical"] * 2 + ["semantic"] * 2
+    assert compared == entity_candidates(
+        absent, "library", query_vector=vector, **{**args, "store": control_store}
+    )
+
+    def store_tree():
+        return {p: p.read_bytes() if p.is_file() else None for p in tmp_path.rglob("*")}
+
+    before_miss = store_tree()
     missing = entity_candidates(
         snapshot,
         query_vector=EntityQueryVector(encoding, [4.0, 3.0]),
         **{**args, "store": tmp_path / "missing"},
     )
+    assert store_tree() == before_miss
     assert (missing.outcome, missing.reason, missing.seeded_entity_id) == (
         "capability_unavailable",
         "corpus_vectors_unavailable",

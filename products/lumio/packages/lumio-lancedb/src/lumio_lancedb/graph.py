@@ -19,18 +19,24 @@ The projections are disposable and fingerprint-bound, never canonical:
   ``load_graph_state`` returns ``None`` so the caller falls back to the
   MessagePack artifact or deterministic in-memory derivation.
 
-Semantic candidate retrieval (vectors over these tables) requires an
-embedder and is deliberately not built here; scalar and lexical graph use
-needs no embedder.
+The opt-in scoped Entity projection is separate from the legacy graph and
+Evidence tables. Preparing vectors requires an embedder; lexical reads do not.
 """
 
 from __future__ import annotations
 
+import math
 from pathlib import Path
 from typing import Any
 
 import msgspec
+from lumio_wiki.embeddings import Embedder
+from lumio_wiki.entity_resolution import _unit_vector
+from lumio_wiki.entity_resolution import entity_candidates as entity_candidates
+from lumio_wiki.entity_resolution import prepare_entity_vectors as prepare_entity_vectors
 from lumio_wiki.graph_state import GRAPH_ARTIFACT_VERSION
+from lumio_wiki.location import KnowledgeBaseSnapshot
+from lumio_wiki.mutation import mutation_lock
 from lumio_wiki.records import (
     CLAIM_STATUS_ACCEPTED,
     EXTRACTOR_VERSION,
@@ -40,7 +46,10 @@ from lumio_wiki.records import (
     GRAPH_EDGE_SCOPE_CANONICAL,
     GRAPH_EDGE_SCOPE_DISCOVERY,
     Entity,
+    EntityCandidate,
+    EntityEncoding,
     EntityResolutionCandidate,
+    EntityVectorManifest,
     GraphEdge,
     GraphState,
     SourceFingerprint,
@@ -145,7 +154,7 @@ def _literal_text(value: str | float | int | bool | None) -> str:
     return "" if value is None else str(value)
 
 
-def _entity_rows(kb: Any, fingerprint: SourceFingerprint) -> list[dict]:
+def _entity_rows(kb: Any, fingerprint: SourceFingerprint, *, redirects: bool = True) -> list[dict]:
     """One row per page-owning Entity plus one row per retired redirect."""
     digest = fingerprint.digest
     rows: list[dict] = []
@@ -166,7 +175,7 @@ def _entity_rows(kb: Any, fingerprint: SourceFingerprint) -> list[dict]:
                 "fingerprint": digest,
             }
         )
-    ontology = kb.control.ontology if kb.control is not None else None
+    ontology = kb.control.ontology if redirects and kb.control is not None else None
     for redirect in getattr(ontology, "redirects", None) or ():
         rows.append(
             {
@@ -489,6 +498,148 @@ def load_graph_state(
         incoming=incoming,
         edge_count=sum(len(bucket) for bucket in outgoing.values()),
     )
+
+
+_ENTITY_MANIFEST = b"lumio.entity_vectors.v1"
+
+
+def _scoped_entity_schema(manifest: EntityVectorManifest) -> Any:
+    vector = pa.field("vector", pa.list_(pa.float32(), manifest.encoding.model.dimension))
+    return (
+        _entity_schema()
+        .append(vector)
+        .with_metadata({_ENTITY_MANIFEST: msgspec.json.encode(manifest)})
+    )
+
+
+def _scoped_entity_rows(snapshot: KnowledgeBaseSnapshot, binding: dict[str, str]) -> list[dict]:
+    fingerprint = msgspec.structs.replace(snapshot.fingerprint, digest=binding["input_digest"])
+    return _entity_rows(snapshot.knowledge_base, fingerprint, redirects=False)
+
+
+def _prepare_entity_projection(
+    snapshot: KnowledgeBaseSnapshot,
+    path: Path,
+    binding: dict[str, str],
+    encoding: EntityEncoding,
+    embedder: Embedder,
+) -> EntityVectorManifest:
+    rows = _scoped_entity_rows(snapshot, binding)
+    pages = {page.id: page for page in snapshot.pages if page.id}
+    texts = []
+    for row in rows:
+        page = pages[row["entity_id"]]
+        fields = [page.title, *page.aliases, page.summary or ""]
+        texts.append("\n".join(text for field in fields if (text := field.strip())))
+    vectors = embedder.embed(texts) if texts else []
+    if len(vectors) != len(rows) or any(len(v) != encoding.model.dimension for v in vectors):
+        raise ValueError("invalid Entity document vector count or dimension")
+    for row, vector in zip(rows, vectors, strict=True):
+        row["vector"] = _unit_vector(vector)
+    manifest = EntityVectorManifest(**binding, encoding=encoding, entity_count=len(rows))
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    with mutation_lock(path):
+        path.mkdir(mode=0o700, exist_ok=True)
+        db = as_location(path).connect()
+        table = db.create_table(
+            ENTITY_TABLE_NAME, data=rows, schema=_scoped_entity_schema(manifest), mode="overwrite"
+        )
+        if rows:
+            table.create_index("search_text", config=FTS())
+    return manifest
+
+
+class _EntityProjection:
+    def __init__(self, table: Any, manifest: EntityVectorManifest, entities: dict[str, Entity]):
+        self.table = table
+        self.manifest = manifest
+        self.entities = entities
+
+    def lexical(self, text: str, limit: int) -> list[EntityCandidate] | None:
+        if not self.entities:
+            return []
+        try:
+            rows = (
+                self.table.search(text, query_type="fts")
+                .select(["entity_id"])
+                .limit(len(self.entities))
+                .to_list()
+            )
+            return self._rank(rows, "lexical", "_score")[:limit]
+        except Exception:
+            return None
+
+    def semantic(self, unit: list[float]) -> list[EntityCandidate] | None:
+        if not self.entities:
+            return []
+        try:
+            rows = (
+                self.table.search(unit, vector_column_name="vector", query_type="vector")
+                .distance_type("cosine")
+                .bypass_vector_index()
+                .select(["entity_id"])
+                .limit(len(self.entities))
+                .to_list()
+            )
+            if {r["entity_id"] for r in rows} != self.entities.keys():
+                return None
+            return self._rank(rows, "semantic", "_distance")
+        except Exception:
+            return None
+
+    def _rank(self, rows: list[dict], kind: str, column: str) -> list[EntityCandidate]:
+        scores = []
+        for row in rows:
+            score = float(row[column])
+            if not math.isfinite(score):
+                raise ValueError("nonfinite Entity candidate score")
+            scores.append((1.0 - score if kind == "semantic" else score, row["entity_id"]))
+        scores.sort(key=lambda hit: (-hit[0], hit[1]))
+        return [
+            EntityCandidate(self.entities[entity_id], kind, score) for score, entity_id in scores
+        ]
+
+
+def _open_entity_projection(
+    snapshot: KnowledgeBaseSnapshot, path: Path, binding: dict[str, str]
+) -> _EntityProjection | None:
+    # LanceDB connect can create a directory, so never call it on a cache miss.
+    if not (path / f"{ENTITY_TABLE_NAME}.lance").is_dir():
+        return None
+    try:
+        table = as_location(path).connect().open_table(ENTITY_TABLE_NAME)
+        table.checkout(table.version)
+        schema = table.schema
+        manifest = msgspec.json.decode(schema.metadata[_ENTITY_MANIFEST], type=EntityVectorManifest)
+        if any(getattr(manifest, key) != value for key, value in binding.items()):
+            return None
+        if not schema.equals(_scoped_entity_schema(manifest)):
+            return None
+        expected = _scoped_entity_rows(snapshot, binding)
+        actual = table.to_arrow().to_pylist()
+        if manifest.entity_count != len(expected) or len(actual) != len(expected):
+            return None
+        if expected:
+            # A preparation interrupted before FTS completes cannot serve.
+            fts = next(
+                i
+                for i in table.list_indices()
+                if i.columns == ["search_text"] and i.index_type == "FTS"
+            )
+            stats = table.index_stats(fts.name)
+            if stats is None or stats.num_unindexed_rows or stats.num_indexed_rows != len(expected):
+                return None
+        for row, reference in zip(
+            sorted(actual, key=lambda r: r["entity_id"]), expected, strict=True
+        ):
+            vector = row.pop("vector")
+            if row != reference or len(vector) != manifest.encoding.model.dimension:
+                return None
+            _unit_vector(vector)
+        entities = {entity.id: entity for entity in snapshot.knowledge_base.entities()}
+        return _EntityProjection(table, manifest, entities)
+    except Exception:
+        return None
 
 
 def search_entity_candidates(

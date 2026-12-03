@@ -17,10 +17,14 @@ from lumio_lancedb.graph import (
     ENTITY_TABLE_NAME,
     GRAPH_EDGE_TABLE_NAME,
     build_graph_tables,
+    entity_candidates,
     has_graph_tables,
     load_graph_state,
+    prepare_entity_vectors,
     search_entity_candidates,
 )
+from lumio_lancedb.graph import _open_entity_projection as _open_entity_projection
+from lumio_lancedb.graph import _prepare_entity_projection as _prepare_entity_projection
 from lumio_lancedb.index import (
     PAGE_TABLE_NAME,
     TABLE_NAME,
@@ -53,6 +57,8 @@ __all__ = [
     "TABLE_NAME",
     "VECTOR_TABLE_NAME",
     "build_graph_tables",
+    "entity_candidates",
+    "prepare_entity_vectors",
     "build_lancedb_index",
     "build_lexical_index",
     "build_semantic_index",

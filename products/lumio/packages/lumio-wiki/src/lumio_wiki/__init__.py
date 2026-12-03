@@ -260,6 +260,11 @@ from lumio_wiki.records import (
     ClaimEvidence,
     ContentCategory,
     EmbeddingModelInfo,
+    EntityCandidateResult,
+    EntityEncoding,
+    EntityPolicy,
+    EntityQueryVector,
+    EntityVectorManifest,
     ENTITY_MATCH_ALIAS,
     ENTITY_MATCH_CANONICAL_TITLE,
     ENTITY_MATCH_ENTITY_ID,
@@ -317,6 +322,7 @@ from lumio_wiki.location import (
     published_pointer_path,
     published_version_path,
 )
+from lumio_wiki.entity_resolution import entity_candidates, prepare_entity_vectors
 from lumio_wiki.community_reports import (
     activate_community_reports,
     delete_report_set,
@@ -651,6 +657,13 @@ __all__ = [
     "EmbeddingDimensionMismatch",
     "EmbeddingError",
     "EmbeddingModelInfo",
+    "EntityCandidateResult",
+    "EntityEncoding",
+    "EntityPolicy",
+    "EntityQueryVector",
+    "EntityVectorManifest",
+    "entity_candidates",
+    "prepare_entity_vectors",
     "EmbeddingNotBuiltError",
     "SourceDriftFinding",
     "SourceDriftReport",
