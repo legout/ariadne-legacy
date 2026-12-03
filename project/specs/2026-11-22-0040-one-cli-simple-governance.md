@@ -495,14 +495,21 @@ The guarantees these surfaces protected stay tested through `approve`:
       only**; containment is the job of guards 1 and 2.
 4. **Authorization and execution use the same resolution.** After guards 1 and 2, every
    qualified relation is resolved against the session's catalog. It must resolve to
-   exactly the registry entry the guard accepted. The caller's SELECT runs verbatim as
-   checked and is never reparsed or rewritten after authorization. When output budgets
-   are enabled, a fixed trusted outer DuckDB output projection/limit may wrap that SELECT
-   on the same authorized session and resolved catalog. It guards oversized variable
-   cells inside DuckDB before transfer to Python and preserves output values by position
-   and the distinct presentation labels in §4.8. This exception preserves all existing
-   limits, typed refusals, authorization and deadline requirements; it does not change
-   governed operation contracts. (Owner decision 2026-12-03, [#338](https://github.com/legout/ariadne/issues/338#issuecomment-7377700719), following the [builder report](https://github.com/legout/ariadne/issues/338#issuecomment-7377542819).)
+   exactly the registry entry the guard accepted. Before authorization extract the exact
+   SELECT source span, excluding only the statement delimiter and trailing trivia;
+   authorize that exact inner text. There is no second application-level parse or rewrite
+   of the inner SELECT after authorization and no preauthorization bind. When output
+   budgets are enabled, a fixed trusted outer DuckDB output projection/limit may wrap
+   the authorized text byte-for-byte on the same authorized locked session and resolved
+   catalog. DuckDB itself may parse the final wrapper and its inner SELECT. The guard
+   bounds oversized variable cells inside DuckDB before transfer to Python and preserves
+   output values by position and the distinct presentation labels in §4.8. This exception
+   preserves source resolution, all existing limits, typed refusals, authorization and
+   deadline requirements; it does not change governed operation contracts. (Owner decision
+   2026-12-03, [#338](https://github.com/legout/ariadne/issues/338#issuecomment-7377700719),
+   following the [builder report](https://github.com/legout/ariadne/issues/338#issuecomment-7377542819);
+   [owner clarification](https://github.com/legout/ariadne/issues/338#issuecomment-7378077861)
+   following the [engine-parse blocker](https://github.com/legout/ariadne/issues/338#issuecomment-7377960177).)
 5. **Budgets.** An enabled deadline covers parse, guard, bind and fetch. Results use the row and byte caps only when enabled. **When a cap is exhausted, the call returns the existing
    typed refusal**, not a truncated success, and it does not count the full size.
 6. **Result.** The result carries:
@@ -731,7 +738,7 @@ Approved by the owner on 2026-12-02 with all thirteen open choices as proposed b
 | S only: run and save | `ariadne sql QUERY --save NAME [--description TEXT] [--replace] [--project DIR] [--json]` | extend `sql` with `save_as?: string, description?: string, replace?: boolean = false` |
 | S only: rerun | `ariadne sql --saved NAME [--project DIR] [--json]` | `sql(saved: string)`, no `query` |
 
-QUERY and QUESTION are each **one required string**, quoted by the shell if needed; no file, stdin, second positional, request wrapper or caller-supplied scope. No empty/whitespace-only question. SQL is passed as submitted; zero statements is a refusal below. Project defaults to `.`; MCP gets its project and audience from the server. Both tools are analyst/combined, not authoring-only. In B2 **do not advertise or accept** S flags/arguments, and never silently ignore a save request while running the SQL. In S exactly one of `query` and `saved` is required; description and replacement require save; saved and save are exclusive. S owns §4.7's name grammar, store, lookup, extra `saved` provenance and S-only codes (`name_exists`, `saved_query_unknown`); no success stub in B2.
+QUERY and QUESTION are each **one required string**, quoted by the shell if needed; no file, stdin, second positional, request wrapper or caller-supplied scope. No empty/whitespace-only question. SQL is passed as submitted; the authorized inner span and permitted wrapper follow §4.1.4. A valid terminating semicolon and trailing comment are accepted, while a malicious second statement is refused; zero statements is a refusal below. Project defaults to `.`; MCP gets its project and audience from the server. Both tools are analyst/combined, not authoring-only. In B2 **do not advertise or accept** S flags/arguments, and never silently ignore a save request while running the SQL. In S exactly one of `query` and `saved` is required; description and replacement require save; saved and save are exclusive. S owns §4.7's name grammar, store, lookup, extra `saved` provenance and S-only codes (`name_exists`, `saved_query_unknown`); no success stub in B2.
 
 Success: CLI exit **0**, stdout only; `--json` prints one object. Text mode, one physical line each (values are compact JSON with embedded newlines escaped, not Python repr; brackets below denote conditional suffix):
 - `SQL governed=false served_revision=<s> columns=<a> rows=<a> tables=<a> policies=<a> warnings=<a> result=<o> [run_log="unavailable"]`
