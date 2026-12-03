@@ -165,6 +165,8 @@ Prospective acceptance (not tests run): (1) absent selection and empty Workspace
 
 **Capture checkpoint:** Planning-contract v1; installed provenance unknown. Existing project, Workspace, private profile, Source Approval and Bound Release vocabulary suffices; the common target is an operator selection of existing resources, not a new domain concept. Shared ADR-0029 and existing source/retention decisions cover the architecture; this scoped operational authority requires no separate ADR. The separately planned Ariadne ADR-0030 and glossary reconciliation remain T5 work. The [B2 plan](../plans/2026-11-22-0040-b2-guarded-sql-context-run-log.md#approved-338-common-target-prerequisite) maps implementation and evidence; no current runtime behavior or live qualification is claimed.
 
+> **Amended 2026-12-03 by [spec 0042 r5](2026-11-24-0042-knowledge-changes-review-revert.md) (B3, owner-approved), effective in the B3 + C candidate:** §2 "served state changes only through `approve`" now holds for calculation changes; knowledge changes are served by `publish` (0042 §4.1). §3.3: the draft slot also pins the `knowledge_revision`; a knowledge-stale draft is rebased automatically when disjoint, else refuses `stale_knowledge` (0042 §5). §3.4.1: a calculation approval covers pinned pages and every page edited through the draft. §3.4.2: the approval's single record rewrite also carries the `knowledge_revision`. §3.5/§3.7: the workspace serves the same tiers and its browser review publishes knowledge changes (0042 §6). §4.8: see the note there. B1, B2 and candidate S are unaffected.
+
 ## 1. Goal
 
 **Owner path, new data:**
@@ -825,6 +827,8 @@ Answer Example (a method reference, spec 0041) nor a metric, and it never carrie
    workspace, and turning a saved query into a metric (that is `promote`, spec 0041).
 
 ### 4.8 Public interface contract for `sql` and `context` (r4, owner-approved 2026-12-02)
+
+> **Additive amendment 2026-12-03 by [spec 0042 r5](2026-11-24-0042-knowledge-changes-review-revert.md) §3.4.8 (owner-approved), effective in the B3 + C candidate only; B2 and S do not emit these keys:** the `sql` and `context` success objects gain two required keys, `knowledge_revision` (string, or `"unavailable"`) and `unreviewed` (array of page IDs; always `[]` for `sql`), and both text lines append ` knowledge_revision=<s> unreviewed=<a>`. No other key, array, refusal or code below changes.
 
 Approved by the owner on 2026-12-02 with all thirteen open choices as proposed by the read-only oracle on [#338](https://github.com/legout/ariadne/issues/338#issuecomment-7355911323) (attempt `fea9f0c6`, base `40f7d44`). It fixes the CLI arguments, MCP arguments, success envelopes and refusal codes that §4.1–§4.5 left open; it adds no behavior beyond them. Code references are relative to `products/ariadne/packages/ariadne-data/src/ariadne/` at `40f7d44` and are precedents, not requirements. The S-only spellings are reserved for §4.7 and are neither advertised nor accepted in B2.
 

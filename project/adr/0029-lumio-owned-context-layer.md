@@ -4,6 +4,8 @@ status: accepted
 
 # ADR-0029: Lumio is Ariadne's mandatory Context Layer foundation
 
+> **Amended 2026-12-03 by [spec 0042 r5](../specs/2026-11-24-0042-knowledge-changes-review-revert.md) / Ariadne ADR-0034 (owner-approved):** the exact admitted knowledge association and "no moving-latest" now hold for **pinned pages** only (required Policies, metric/Computation pages, structured References). Ordinary pages float from Ariadne's served `knowledge_revision`, marked `unreviewed` until countersigned. Refusal before SQL on missing required Context is unchanged.
+
 Owner decision, Pi conversation 2026-11-09: “ariadne soll IMMER lumio-wiki nutzen. ABER lumio-wiki soll auch ohne ariadne existieren können.” The owner subsequently excluded backward compatibility, selected fresh project setup, Answer Examples through Lumio, ordinary knowledge pages for operational guides, structurally valid page batches, and approved the complete in-chat design including refusal on missing required Context with “Zielbild freigeben (Recommended)”. This accepts the architectural direction and authorizes ADR/specification capture, not implementation. [Shared specification 0035](../specs/2026-11-09-0035-lumio-owned-context-layer.md) owns behavior; its written revision awaits owner review.
 
 Ariadne always uses `lumio-wiki` for creation and management of its Context Layer. Lumio remains a general-purpose Knowledge Base foundation installable and usable without Ariadne. The dependency is one-way: `ariadne-data -> lumio-wiki`. The private Lumio application, a hosted service, LanceDB, S3, MCP and model-provider integrations are not made mandatory by this decision.

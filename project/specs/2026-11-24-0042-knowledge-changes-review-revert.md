@@ -1,6 +1,8 @@
 # Specification 0042: Knowledge changes, `unreviewed`, `review`/`revert`, workspace tiers (B3)
 
-**Status:** proposed, revision 4, 2026-11-24. Not approved. Review trail: r1 fix-first (six
+**Status:** owner-approved 2026-12-03 ("approved", Pi conversation, after the joint review of PR #349), revision 5. r5 applies the joint 0041 r3 +
+0042 r4 review (`~/.local/state/ariadne-runs/s0042-review/review-r4-0041r3.md`, fix-first:
+one P1, two P2) and the owner decisions of 2026-12-03 below. Earlier trail: r1 fix-first (six
 findings), r2 delta recheck fix-first (six findings), r3 independent full check fix-first
 (one P1, two P2, four notes; `~/.local/state/ariadne-runs/s0042-review/review-r3.md`),
 r4 incorporates them. No further reviewer round has run. Approval authorizes the joint
@@ -43,6 +45,23 @@ laden", one candidate).
 - **Knowledge-stale drafts (r4):** `validate` and `approve` rebase a knowledge-stale
   draft automatically when its changes are disjoint from the publications since its base;
   an overlap refuses (§5.2).
+
+**Owner decisions (Pi conversation 2026-12-03):**
+
+- **Additive amendment of 0040 §4.8:** `sql` and `context` success objects gain two
+  required keys, `knowledge_revision` and `unreviewed` (§3.4.8). Nothing else in §4.8
+  changes; `context` gets no array for ordinary guides.
+- **Remote `save_example` without a review backend** refuses
+  `review_backend_unavailable` and writes nothing (§4.5.2).
+
+**Review resolutions (r4 → r5):**
+
+1. (P1) B3's markers conflicted with the frozen `sql`/`context` contract → explicit
+   additive §4.8 amendment; guides are checked through `search`/`page` (§3.4.8, §8.1, §9).
+2. (P2) Retained originals were part of the Git commit → Git deltas and private retention
+   effects are separated (§3.3.2, §3.5.1).
+3. (P2) Remote `save_example` had no outcome without a review backend → refusal (§4.5.2,
+   §8.23).
 
 **Review resolutions (r1 → r2):**
 
@@ -124,7 +143,7 @@ ariadne publish --grant               # once per project, on a TTY
 $EDITOR knowledge/guides/returns.md   # or: ariadne add notes.md, ariadne save-example
 ariadne publish                       # validate, publish, serve as unreviewed
 ariadne query retail::orders.sum_amount  # governed:true; unreviewed: [] (bound pages only)
-ariadne context "how are returns booked" # the guide, with unreviewed: [<page id>]
+ariadne search "returns booked"         # the guide, with unreviewed: [<page id>]
 ariadne review knowledge/guides/returns.md   # human countersignature (TTY)
 ariadne revert knowledge/guides/returns.md   # back to the last countersigned text
 ```
@@ -191,9 +210,14 @@ A change is a **knowledge change** if and only if it consists only of:
      page's content. A dependent page that only loses a reference is a **companion
      change** and is listed;
 2. **companion deltas** that the native writer produces for exactly these pages and
-   nothing else: the page's Source/Entity binding and original registration in
-   `knowledge/.lumio-authoring.yaml` and the Source Reference Manifest, the retained
-   original, and the publication manifest entry.
+   nothing else. They are of two kinds:
+   - **Git deltas**, part of the publication commit: the page's Source/Entity binding
+     and original registration in `knowledge/.lumio-authoring.yaml` and the Source
+     Reference Manifest, and the publication manifest entry;
+   - **private retention effects**, never in Git (Lumio ADR-0029): the retained original
+     and its Source Version in the private registry and artifact store. Publication
+     verifies that each Git binding names exactly such a retained original; it never
+     commits original bytes, private registries or artifact stores.
 
 For classification, a page's content is all of it, Lifecycle included; only the
 countersignature identity (§4.2.6) leaves the Lifecycle out.
@@ -230,8 +254,9 @@ exactly as in B1.
    difference, or an `approve`, which displays it, accounts for it. Until then the named
    mode, the producers, `review` and `revert` refuse with `knowledge_pending`.
 6. **Unavailable.** If `knowledge_revision` is `null`, or names a version that is neither
-   the native current nor in its predecessor chain, ordinary pages are
-   `knowledge: unavailable` and `status` names both versions. There is no fallback to
+   the native current nor in its predecessor chain, no ordinary page is returned, every
+   result reports `knowledge_revision: "unavailable"` (the same key as §3.4.3 and
+   §3.4.8; no separate `knowledge` field), and `status` names both versions. There is no fallback to
    another destination, to another version, or to a second source.
 7. **Whole-difference rule.** Each route accounts for the complete difference between the
    version it publishes and the record's `knowledge_revision`: `publish` classifies it
@@ -241,7 +266,15 @@ exactly as in B1.
 8. **`unreviewed`** lists the page IDs among the returned or attached pages that have no
    countersignature for their exact published content and source bindings (§4.2.6). It
    appears on `query`, `detail`, `context`, `sql`, `search`, `page` and discovery, and is
-   `[]` when nothing unreviewed was used.
+   `[]` when nothing unreviewed was used. **For `sql` and `context` this is an explicit,
+   additive amendment of the approved interface contract 0040 §4.8** (owner decision
+   2026-12-03): both success objects gain the required keys `knowledge_revision`
+   (string, or `"unavailable"` under §3.4.6) and `unreviewed` (array of page IDs), and
+   the one-line text forms append ` knowledge_revision=<s> unreviewed=<a>`. `sql`
+   attaches no page, so its `unreviewed` is always `[]`; in `context` it lists the IDs
+   of returned Answer Examples (and other pages behind returned items) without a
+   countersignature. No other §4.8 key, array, refusal or code changes; ordinary guides
+   are not added to `context` and are reached through `search` and `page`.
 9. Governed numbers never depend on ordinary pages (0035 AC9). A governed answer
    therefore normally carries `unreviewed: []`; the list is non-empty only when the
    answer attaches an ordinary page.
@@ -250,7 +283,8 @@ exactly as in B1.
 
 1. **Sequence of every publication route** (`publish`, `review`, `revert`, `approve`):
    1. under the project lock, create the candidate — the Content Repository commit of
-      the batch and its companion deltas — and write a **recovery journal**
+      the batch and its Git deltas (§3.3.2), after verifying its retention effects — and
+      write a **recovery journal**
       (`.ariadne/knowledge_pending.json`) naming the route, the exact candidate, the
       authority it rests on (§4.1.2), the expected native predecessor and the digest of
       the served record it read (`none` for a first publication);
@@ -410,7 +444,9 @@ or a removal whose repairs touch one, is a calculation change.
 ### 4.5 MCP `save_example`, per deployment
 
 1. **Local** is the operator's own `ariadne serve` reached over stdio or loopback `--http`,
-   running with the project's private profile. In a project with a served record and a
+   running with the project's private profile. A loopback `--http` that a reverse proxy
+   or tunnel exposes to other machines is not local: such a deployment must run with
+   `--http-container` and is remote under item 2 (clarification, owner 2026-12-03, #18). In a project with a served record and a
    grant, and without unserved knowledge, `save_example` publishes its page immediately
    through the named mode of §4.1, served `unreviewed`. Without a served record (the
    first publication needs a TTY, §4.1.3), without a grant, or with unserved knowledge,
@@ -420,6 +456,11 @@ or a removal whose repairs touch one, is a calculation change.
    workspace-hosted server. There `save_example` submits a **pending contribution**. It is
    invisible to Readers until the browser review publishes it (§6.2). Token holders are
    configured clients, not processes under the operator's account (0040 §3.5.2).
+   A remote deployment with no workspace review backend bound to the project (for
+   example a standalone Core `serve --http-container`) refuses `save_example` with
+   `review_backend_unavailable` and writes nothing, no page, queue or file; the message
+   names the operator's local `ariadne save-example`. It never publishes immediately and
+   never falls back to the local route.
 3. No other MCP tool publishes. Nothing reviews or reverts through MCP.
 
 ## 5. Coexistence with calculation drafts
@@ -513,8 +554,9 @@ Policy page `knowledge/policies/recognized-revenue.md`, one ordinary guide
    reports it with `unreviewed: true`. `ariadne page knowledge/guides/returns.md` returns
    the new text. `status --json` shows the served revision and release digest unchanged
    and a new `knowledge_revision`. `query retail::orders.sum_amount` returns **200**,
-   `governed: true`, `unreviewed: []`. `ariadne context "how are returns booked"`
-   returns the guide with `unreviewed: [<id>]`.
+   `governed: true`, `unreviewed: []`. `ariadne search "returns booked"` returns the
+   guide with `unreviewed: [<id>]`. `ariadne context "how are returns booked"` carries
+   the new `knowledge_revision` and `unreviewed: []` (it returns no guide; §3.4.8).
 2. **Re-marked.** After `review` the file carries `approved`. A second edit and `publish`
    demote it to `review` and serve it unreviewed; the report lists the demotion. A
    changed source binding alone is an edit and does too.
@@ -585,8 +627,9 @@ Policy page `knowledge/policies/recognized-revenue.md`, one ordinary guide
     the draft changed are countersigned. The record rewrite carries the new release and
     the new `knowledge_revision` together.
 21. **Floating read unavailable.** With `knowledge_revision: null` or a version outside
-    the native chain, `context` and `search` report `knowledge: unavailable`; `query`
-    answers from its bound Context with `knowledge_revision: unavailable`; a missing
+    the native chain, `context` and `search` return no ordinary page and report
+    `knowledge_revision: "unavailable"`; `query` answers from its bound Context with
+    `knowledge_revision: "unavailable"`; a missing
     required Policy still refuses before SQL.
 22. **Draft pin is not a reader pin.** A draft that binds the guide as a required Policy
     makes `publish` of the guide refuse `calculation_change`, while readers keep getting
@@ -596,7 +639,10 @@ Policy page `knowledge/policies/recognized-revenue.md`, one ordinary guide
     grant, without a served record, or with unserved knowledge it is pending and
     reported. From `--http-container`, any other non-loopback `--http` deployment or the
     workspace it is a pending contribution, invisible until the reviewer's `approve`, then
-    served reviewed with the reviewer as attribution.
+    served reviewed with the reviewer as attribution. A standalone `serve
+    --http-container` with no workspace review backend refuses
+    `review_backend_unavailable`; the working tree, the served record and the native
+    current are byte-identical afterwards.
 24. **Upgrade.** A release admitted before B3, on the B3 build: `status` names the
     build-identity refusal and governed queries refuse before SQL, exactly as for any
     build change (0040 AC19). Ordinary knowledge is unavailable until a publication
@@ -617,7 +663,7 @@ Policy page `knowledge/policies/recognized-revenue.md`, one ordinary guide
 ## 9. Artifact reconciliation
 
 - **ADR-0034 "Knowledge changes are served unreviewed; the release pins bound pages"**
-  is written as proposed
+  is accepted with this spec
   ([file](../../products/ariadne/project/adr/0034-knowledge-tier-pinned-release.md)).
   It amends ADR-0026 and, for ordinary pages only, shared ADR-0029.
 - **Lumio ADR-0029, explicit amendment at approval:** "In an Ariadne-integrated project,
@@ -638,9 +684,15 @@ Policy page `knowledge/policies/recognized-revenue.md`, one ordinary guide
   - spec 0019's `ariadne review` (the retired pre-admission walkthrough) is superseded;
     the name now means countersignature;
   - umbrella 0037 §4 B tier-K paragraph stands; §8's `review` question is resolved.
-- **Spec 0041 at approval:** §3.4.7 and §4.1 name the publication grant, the pending
-  outcome without it or without a served record, and §4.5's deployment rule for
-  `save_example`, and drop their "via B3" wording.
+- **Spec 0040 §4.8, additive amendment at approval** (owner decision 2026-12-03): add
+  `knowledge_revision` and `unreviewed` to the `sql` and `context` success tables and
+  text lines, with a one-line header naming this spec (§3.4.8); `review_backend_unavailable`
+  is a `save_example` code, not a §4.8 code.
+- **Spec 0041:** done in 0041 r3 (2026-12-03): §3.4.7 and §4.1 name the publication
+  grant, the pending outcome without it or without a served record, and §4.5's
+  deployment rule for `save_example`; the "via B3" wording is gone. Shared Saved
+  Queries (`queries/`, 0040 §4.7) are non-page paths and therefore calculation changes
+  under §3.3.
 - **At landing:** #89 and #90 get a note that the browser review of knowledge changes is
   delivered here; their remaining scope is the calculation approval and binary formats.
 - **CONTEXT.md (Ariadne):** add *Knowledge Change*, *Calculation Change*, *Pinned Page*,

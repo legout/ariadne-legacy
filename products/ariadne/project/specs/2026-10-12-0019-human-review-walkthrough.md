@@ -1,5 +1,7 @@
 # Specification: Human review walkthrough
 
+> **Superseded 2026-12-03 by [spec 0042 r5](../../../../project/specs/2026-11-24-0042-knowledge-changes-review-revert.md) §4.2 (owner-approved):** the retired pre-admission walkthrough is history; `ariadne review` now means the human countersignature of knowledge changes.
+
 **Accepted scoped Git-only amendment (2026-10-16):** [Specification 0027, written revision 1](2026-10-16-0027-core-git-only-authoring.md) captures the owner-approved bounded Core direction; the owner approved the complete written revision and these scoped amendments with “Schriftliche Fassung freigeben (Recommended)”. Common Git Review Admission replaces the legacy Promotion and separate Example-review branches; explicit human decisions and exact displayed revision/digest remain. Unaffected original approval remains; no implementation or shared #76 contract is approved by this notice.
 
 | | |
