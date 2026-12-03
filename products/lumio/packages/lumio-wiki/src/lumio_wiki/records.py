@@ -9,6 +9,7 @@ the YAML boundary; unchanged canonical content therefore yields byte-identical
 artifacts and stable fingerprints.
 """
 
+from pathlib import PureWindowsPath
 from typing import Literal
 
 import msgspec
@@ -475,7 +476,7 @@ class EmbeddingModelInfo(msgspec.Struct, frozen=True):
 
 
 class EntityEncoding(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
-    """Model and role/preprocessing identities for one Entity encoding space."""
+    """Public model identity (not a local path) and the role/preprocessing identities."""
 
     model: EmbeddingModelInfo
     document_role: str
@@ -483,8 +484,11 @@ class EntityEncoding(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
     preprocessing: str
 
     def __post_init__(self) -> None:
+        name = self.model.name.strip()
         if (
-            not self.model.name.strip()
+            not name
+            or PureWindowsPath(name).anchor
+            or name.lower().startswith(("./", "../", ".\\", "..\\", "~", "file:"))
             or type(self.model.dimension) is not int
             or self.model.dimension <= 0
             or not all(s.strip() for s in (self.document_role, self.query_role, self.preprocessing))

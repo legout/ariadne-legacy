@@ -548,6 +548,7 @@ def test_global_plan_keeps_authorized_pin_and_budgets_exact_reads(
         saved = state.get_retry_operation(
             config.workspace_id, actor, "plan_knowledge", "entity-refined"
         )
+        assert saved is not None
 
         authoring = tmp_path / "authoring-repo" / "kb"
         review = fixture.preview_publication(authoring, next_version, config.published_path, v2)
@@ -817,23 +818,48 @@ def test_plan_entity_resolution_opt_in_respects_visibility_and_global(
                 tolist=lambda: [vectors.get(text.splitlines()[0], [-1.0, 0.0]) for text in texts]
             )
 
+    model_name = "workspace-fixture@v1"
     encoding = lw.EntityEncoding(
-        lw.EmbeddingModelInfo(str(model_dir), 2),
+        lw.EmbeddingModelInfo(model_name, 2),
         "document:encode",
         "query:encode",
         "entity-title-alias-summary-v1",
     )
+    with pytest.raises(ValueError, match="invalid Entity encoding descriptor"):
+        msgspec.structs.replace(encoding, model=lw.EmbeddingModelInfo(str(model_dir), 2))
     policy_file = tmp_path / "entity-policy.json"
     policy_file.write_bytes(msgspec.json.encode(lw.EntityPolicy(encoding, 0.6, 0.1)))
     monkeypatch.setitem(
         sys.modules, "sentence_transformers", SimpleNamespace(SentenceTransformer=FixtureEncoder)
     )
     monkeypatch.setenv("LUMIO_WORKSPACE_ENTITY_POLICY_PATH", str(policy_file))
+    monkeypatch.setenv("LUMIO_ENTITY_MODEL_PATH", str(model_dir))
+    with monkeypatch.context() as patch:
+        patch.setenv("LUMIO_ENTITY_MODEL_NAME", "workspace-fixture@v2")
+        with pytest.raises(SystemExit) as mismatch:
+            workspace_main(["prepare-entity-vectors"])
+        assert mismatch.value.code == 2
+        assert "does not match the configured model" in capsys.readouterr().err
+    monkeypatch.setenv("LUMIO_ENTITY_MODEL_NAME", model_name)
     assert workspace_main(["prepare-entity-vectors"]) == 0
-    assert json.loads(capsys.readouterr().out)["entity_count"] == 3
+    manifest = json.loads(capsys.readouterr().out)
+    assert manifest["entity_count"] == 3
+    assert manifest["encoding"]["model"] == {"name": model_name, "dimension": 2}
+    assert str(model_dir) not in json.dumps(manifest)
     configured = WorkspaceConfig.from_env()
-    supplied = msgspec.to_builtins(lw.EntityQueryVector(encoding, [4.0, 3.0]))
     with TestClient(create_app(configured), base_url="https://workspace.test") as client:
+        exact = ok(
+            client,
+            token,
+            "start",
+            "semantic-exact",
+            understanding={**plain, "entity_resolution": {"mode": "semantic"}},
+        )
+        (trace,) = exact["plan"]["entity_resolution"]
+        assert trace["outcome"] == "seeded_exact"
+        assert trace["encoding"] == msgspec.to_builtins(encoding)
+        assert str(model_dir) not in json.dumps(exact)
+        supplied = {"encoding": trace["encoding"], "values": [4.0, 3.0]}
         seen = []
         # Both mention the visible token “escalation”; only the first is a restricted alias.
         for seed in (fixture.RESTRICTED_ALIAS, "zebra-escalation-absent"):

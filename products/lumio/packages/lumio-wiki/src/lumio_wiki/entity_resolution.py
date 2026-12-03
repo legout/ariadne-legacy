@@ -6,6 +6,7 @@ import hashlib
 import importlib
 import json
 import math
+import os
 from collections.abc import Callable
 from functools import cached_property
 from pathlib import Path
@@ -38,12 +39,12 @@ _ENTITY_ROLES = ("document:encode", "query:encode", "entity-title-alias-summary-
 class _LocalEntityEmbedder:
     """The symmetric sentence-transformers adapter, with no provider or download path."""
 
-    def __init__(self, model_name: str) -> None:
-        self._model_name = model_name
+    def __init__(self, path: Path, model_name: str) -> None:
+        self._path, self._model_name = path, model_name
 
     @cached_property
     def _model(self) -> Any:
-        path = Path(self._model_name)
+        path = self._path
         if not path.is_absolute() or not path.is_dir():
             raise KnowledgeBaseError("Entity encoding requires an immutable local model directory")
         try:
@@ -84,15 +85,18 @@ def _load_entity_policy(path: Path) -> EntityPolicy:
     return msgspec.json.decode(path.read_bytes(), type=EntityPolicy)
 
 
+def _configured_entity_embedder() -> _LocalEntityEmbedder | None:
+    # The operator binds this provisioned snapshot to its immutable public identity.
+    name = os.environ.get("LUMIO_ENTITY_MODEL_NAME", "").strip()
+    path = os.environ.get("LUMIO_ENTITY_MODEL_PATH")
+    return _LocalEntityEmbedder(Path(path), name) if path and name else None
+
+
 def _entity_query_settings(
     path: Path | None,
 ) -> tuple[EntityPolicy | None, _LocalEntityEmbedder | None]:
     policy = _load_entity_policy(path) if path is not None else None
-    embedder = (
-        _LocalEntityEmbedder(policy.encoding.model.name)
-        if policy and policy.allow_query_encoding
-        else None
-    )
+    embedder = _configured_entity_embedder() if policy and policy.allow_query_encoding else None
     return policy, embedder
 
 
@@ -100,11 +104,13 @@ def _prepare_local_entity_vectors(
     snapshot: KnowledgeBaseSnapshot, *, store: Path, policy_path: Path
 ) -> EntityVectorManifest:
     policy = _load_entity_policy(policy_path)
+    embedder = _configured_entity_embedder()
+    if embedder is None:
+        raise KnowledgeBaseError(
+            "Local Entity preparation needs LUMIO_ENTITY_MODEL_NAME and LUMIO_ENTITY_MODEL_PATH"
+        )
     return prepare_entity_vectors(
-        snapshot,
-        store=store,
-        encoding=policy.encoding,
-        embedder=_LocalEntityEmbedder(policy.encoding.model.name),
+        snapshot, store=store, encoding=policy.encoding, embedder=embedder
     )
 
 
