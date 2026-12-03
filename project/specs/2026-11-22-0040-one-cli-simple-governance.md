@@ -414,6 +414,8 @@ B1 moves the workspace source-grant caller to the human-only `grant_candidate` l
 
 **Owner clarification, 2026-12-03 (#338):** The data-grant review also explicitly shows and authorizes the task's one exact source and table as the Workspace `sql` restriction (§4.2.4); the existing profiling selection alone is not SQL authority. A grant without that explicit review is not sufficient for Workspace `sql`. Governed routes retain the existing complete-source-set grant behavior.
 
+**Owner decision, 2026-12-03:** [#338](https://github.com/legout/ariadne/issues/338#issuecomment-7378614086), following the [builder blocker](https://github.com/legout/ariadne/issues/338#issuecomment-7378392855), adds optional canonical credential-free `sql_table_resource` to Workspace `prepare_data_source` and its MCP adapter (`app.py`). Supplying it alone grants nothing: the existing human data-grant review explicitly displays and binds that exact resource to the task and source. An absent scope grants no SQL. The existing profiling `table` and governed grant behavior remain unchanged; neither pre-grant source opening nor leaf-name inference is permitted.
+
 B1 retains `query_records` and `define_metric`. B2 removes both workspace dispatches in the same candidate that removes the operations and reports `operation_removed`; ~~B adds no workspace `sql`~~ (superseded by r4: the workspace dispatches `sql` behind the caller's data grant, §4.2.4). Keep the workspace journey checks for role separation, private originals and curated scope (shared ADR-0028).
 
 ### 3.8 Removals in B1, and the guarantees they keep
@@ -554,7 +556,9 @@ The guarantees these surfaces protected stay tested through `approve`:
    additionally, every resolved table must equal the task's one explicitly reviewed
    SQL source and table. The data-grant review must display this SQL restriction and
    bind it to the decision; the profiling selection is not implicitly a table grant.
-   Identify the table by its canonical credential-free `ariadne://table/…` resource:
+   The optional `prepare_data_source` input `sql_table_resource` supplies the exact
+   resource for this review (§3.7); input alone is not a grant. Identify the table by
+   its canonical credential-free `ariadne://table/…` resource:
    the exact case-sensitive `[source, catalog, schema, table]` tuple (catalog null for
    file views). Display its registry-qualified SQL name as well. If the task selection
    does not identify exactly one such resource, it cannot authorize SQL; do not infer
@@ -737,6 +741,8 @@ Approved by the owner on 2026-12-02 with all thirteen open choices as proposed b
 | B2 context | `ariadne context QUESTION [--include-sql] [--project DIR] [--json]` | `context(question: string, include_sql: boolean = false)` |
 | S only: run and save | `ariadne sql QUERY --save NAME [--description TEXT] [--replace] [--project DIR] [--json]` | extend `sql` with `save_as?: string, description?: string, replace?: boolean = false` |
 | S only: rerun | `ariadne sql --saved NAME [--project DIR] [--json]` | `sql(saved: string)`, no `query` |
+
+Workspace's separate MCP `prepare_data_source` adapter accepts the optional canonical credential-free `sql_table_resource` for human review, not as a grant; it is not an argument to `sql` (§3.7, §4.2.4).
 
 QUERY and QUESTION are each **one required string**, quoted by the shell if needed; no file, stdin, second positional, request wrapper or caller-supplied scope. No empty/whitespace-only question. SQL is passed as submitted; the authorized inner span and permitted wrapper follow §4.1.4. A valid terminating semicolon and trailing comment are accepted, while a malicious second statement is refused; zero statements is a refusal below. Project defaults to `.`; MCP gets its project and audience from the server. Both tools are analyst/combined, not authoring-only. In B2 **do not advertise or accept** S flags/arguments, and never silently ignore a save request while running the SQL. In S exactly one of `query` and `saved` is required; description and replacement require save; saved and save are exclusive. S owns §4.7's name grammar, store, lookup, extra `saved` provenance and S-only codes (`name_exists`, `saved_query_unknown`); no success stub in B2.
 
@@ -973,7 +979,12 @@ Check count/type, then supported tree/lexical references/call membership and ori
     `sql` over `orders` answers `governed:false`; a join with `customers` refuses
     with `data_grant_missing` naming its registry-qualified name before binding or
     reading. A missing, stale or unreviewed SQL scope cannot authorize the query;
-    same-named tables in other schemas are not the reviewed resource.
+    same-named tables in other schemas are not the reviewed resource. The Workspace
+    `prepare_data_source` MCP adapter passes the optional canonical `sql_table_resource`;
+    input alone cannot authorize SQL. The human review displays and binds it to the task
+    and source, and execution rechecks the resolved resource. Missing scope grants no SQL;
+    profiling `table` and governed grants are unchanged, with no pre-grant source opening
+    or leaf-name inference.
 22. **Saved query, private (r4).** A successful `sql … --save top_regions` is listed by
     `queries list`; `sql --saved top_regions` returns the same rows as the original run
     on unchanged data. A refused query with `--save` stores nothing. A second
