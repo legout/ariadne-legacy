@@ -27,8 +27,13 @@ RECORD_REL = proposals.ARIADNE_STATE_DIR / "profile.json"
 TARGET_REL = proposals.ARIADNE_STATE_DIR / "target.json"
 _TARGET_LOCK_REL = proposals.LOCKS_REL / "target.lock"
 _TARGET_DECLARATION = (
-    "checkout", "knowledge_base", "lumio_profile", "ariadne_settings", "profile",
-    "publication_destination", "visibility_scope",
+    "checkout",
+    "knowledge_base",
+    "lumio_profile",
+    "ariadne_settings",
+    "profile",
+    "publication_destination",
+    "visibility_scope",
 )
 
 
@@ -280,8 +285,10 @@ def configure_target(project: Path, stdin, display) -> dict:
     before = inspect_target(project)
     versions = {release["receipt"]["version"] for release in before["history"]}
     if (
-        before["served_revision"] and before["served_version"] not in versions
-        or before["active_version"] and before["active_version"] not in versions
+        before["served_revision"]
+        and before["served_version"] not in versions
+        or before["active_version"]
+        and before["active_version"] not in versions
     ):
         raise ProfileError("publication history cannot be verified; resolve it before confirming")
     display.write(json.dumps(before, indent=2) + "\n")
@@ -290,7 +297,8 @@ def configure_target(project: Path, stdin, display) -> dict:
     if stdin.readline().strip() != "operator-only":
         raise ProfileError("no operator-only target selected; nothing was changed")
     if not approve.ask(
-        stdin, display,
+        stdin,
+        display,
         "Have you quiesced all writers and reviewed this exact target and its history?",
     ):
         raise ProfileError("retention target confirmation declined; nothing was changed")

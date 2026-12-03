@@ -597,7 +597,11 @@ def _effective_error_budget(args: argparse.Namespace | None) -> float:
 def main(argv: list[str] | None = None, stdin: Any = None) -> int:
     """Console-script entry point: 0 on success, 1 after one JSON error object on stderr."""
     args = None
+    argv = sys.argv[1:] if argv is None else argv
     try:
+        operation = argv[0].replace("-", "_") if argv else ""
+        if operation in query_results.REMOVED_QUERY_OPERATIONS:
+            raise query_results.operation_removed(operation)
         args = build_parser().parse_args(argv)
         return _dispatch(args, sys.stdin if stdin is None else stdin)
     except QueryResultError as exc:

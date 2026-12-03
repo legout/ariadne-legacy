@@ -1,8 +1,7 @@
 """MCP adapter boundaries and the governed native-session contract tests.
 
 The governed seam is one admitted native retail demo project (the S2
-journey); the standalone ad-hoc ``define_metric`` guards keep the sanctioned
-private numerical session (models + demo DB, no admission). Numerical
+journey); guarded ``sql`` runs over revision-5 served projects. Numerical
 expectations come from ``tests/fixtures/expected_metrics.json`` or
 independent SQL; public project admission is exercised in the Git lifecycle
 tests.
@@ -14,7 +13,6 @@ import json
 import sys
 from pathlib import Path
 
-import duckdb  # pyright: ignore[reportMissingImports] — analysis env may lack site-packages
 import pytest  # pyright: ignore[reportMissingImports] — analysis env may lack site-packages
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -273,7 +271,7 @@ def served(tmp_path_factory):
     from tests.test_git_admission import admit
     from tests.test_git_authoring import approved
 
-    project, db = create_git_demo_project(tmp_path_factory.mktemp("demo") / "project")
+    project, db = create_git_demo_project(tmp_path_factory.mktemp("demo") / "project", 5)
     api = AuthoringProject(project)
     started = api.start_proposal()
     approved(api, project, started)
@@ -295,19 +293,6 @@ def facade(served):
 
     project, _db = served
     return QueryRuntime.open_project(project)
-
-
-@pytest.fixture(scope="module")
-def private(tmp_path_factory):
-    """The sanctioned private numerical session (models + demo DB, no
-    admission): the standalone ad-hoc ``define_metric`` route's seam."""
-    tmp = tmp_path_factory.mktemp("adhoc-fixture")
-    db = seed_demo_db(tmp / "demo.db")
-    models = tmp / "semantic_layer" / "models"
-    models.mkdir(parents=True)
-    (models / "orders.yml").write_text(GOLDEN_OSI, encoding="utf-8")
-    (tmp / "context_layer").mkdir()
-    return Facade(tmp / "semantic_layer", tmp / "context_layer", db), db
 
 
 def test_sql_mcp_returns_cli_success_object(tmp_path, capsys):
@@ -572,16 +557,16 @@ def test_unknown_metric_errors_listing_available(facade):
     message = str(excinfo.value)
     assert "gross_margin" in message and "order_count" in message
     # spec rev 4 §7/§8.12: the error names the ad-hoc path for unmodeled questions
-    assert "list_datasets" in message and "define_metric" in message
+    assert "list_datasets" in message and "sql" in message
 
 
 def test_list_metrics_includes_dimensions_and_routing_hint(facade):
     """Spec rev 4 §8.12: entries carry available dimensions; the response ends
-    with the explicit routing hint to list_datasets() + define_metric."""
+    with the explicit routing hint to list_datasets() + sql."""
     result = asyncio.run(facade.list_metrics())
     hint = result[-1]
     assert isinstance(hint, str)
-    assert "list_datasets" in hint and "define_metric" in hint
+    assert "list_datasets" in hint and "sql" in hint
     by_name = {m["name"]: m for m in result[:-1]}
     assert "region" in by_name["orders::gross_margin"]["dimensions"]
     assert "status" in by_name["orders::orders.order_count"]["dimensions"]
@@ -607,8 +592,8 @@ def test_tool_descriptions_carry_routing_language(served):
     project, _db = served
     app = build_app(QueryRuntime, project=str(project))
     desc = {tool.name: tool.description or "" for tool in asyncio.run(app.list_tools())}
-    assert "no governed metric answers" in desc["define_metric"]
-    assert "define_metric" in desc["list_datasets"]
+    assert "guarded SELECT" in desc["sql"]
+    assert "sql" in desc["list_datasets"]
     assert "dimensions" in desc["list_metrics"]
 
 
@@ -628,27 +613,9 @@ def test_http_body_bound_is_independent_of_document_uploads():
     assert server.options["max_request_body_size"] == (5 * 1024 * 1024 * 4 // 3) + 65_536
 
 
-def test_server_registers_five_query_and_five_authoring_tools(served):
-    """Spec 2026-09-23-0001 §4 keeps exactly the five legacy query/ad-hoc tools;
-    spec 2026-09-24-0005 adds the authoring registration (issue #16); issue #21
-    adds exactly the two answer-example tools over the shared runtime; issue #30
-    adds exactly the two admitted multi-fact query tools (query_metrics/
-    query_detail, thin adapters over the same transport-neutral runtime the
-    local CLI calls); issue #38/G6 REPLACES the legacy complete-bundle authoring
-    wrappers with the plan §2 Git authoring contract (eight
-    ``authoring_``-prefixed tools over AuthoringProject), issue #41/K1 adds
-    exactly one more — ``authoring_refresh_schema`` (the explicit physical
-    schema refresh) — and issue #42/K2 adds exactly one on each side
-    (``resolve_term`` over the served context and
-    ``authoring_resolve_term`` over an explicitly selected proposal); issue
-    #43/K3 adds exactly one more — ``authoring_inspect_mapping`` (the bounded
-    mapping inspection with authentic retained receipts); issue #57/S2 adds
-    exactly one more — ``query_records`` (the bounded Ad-hoc Record Query over
-    one known catalog table, spec 0014 §3); spec 0015/issue #60 adds exactly
-    two more — ``list_context_pages`` and ``read_context_page`` (the token-free
-    Context Layer page listing and path-addressed reading, ADR-0020); never a
-    source-approval, Git Review Admission or example-review tool (ADR-0013/#20:
-    review is human-only; the surfaces are tool-surface separation, spec §6)."""
+def test_server_registers_supported_query_and_authoring_tools(served):
+    """Spec 0040: guarded SQL/context replace the two retired operations;
+    human review, approval and promotion remain outside the tool surface."""
     from ariadne.query import QueryRuntime
     from ariadne.serve import build_app
 
@@ -663,10 +630,10 @@ def test_server_registers_five_query_and_five_authoring_tools(served):
         "discover",
         "get_metric",
         "list_datasets",
-        "define_metric",
+        "sql",
+        "context",
         "query_metrics",
         "query_detail",
-        "query_records",
         "save_example",
         "search_examples",
         "resolve_term",
@@ -763,24 +730,6 @@ def test_governed_answer_refuses_before_sql_when_required_context_is_missing(ser
     # the metric whose Context is intact still answers on the same release
     monkeypatch.undo()
     assert asyncio.run(runtime.get_metric("order_count", ["region"]))["governed"] is True
-
-
-def test_adhoc_define_metric_carries_context_null(private):
-    """Ad-hoc metrics have no served page: context is exactly null."""
-    session, _db = private
-    result = asyncio.run(
-        session.define_metric(
-            {
-                "name": "context_probe_metric",
-                "description": "ad-hoc answers carry no served context",
-                "source": "orders",
-                "expression": "SUM(amount)",
-                "dimensions": [],
-            }
-        )
-    )
-    assert result["governed"] is False
-    assert result["context"] is None
 
 
 # C6 fallback retirement: native write, browsing and pinned-digest guards replace raw reads.
@@ -928,293 +877,15 @@ def test_get_metric_discloses_expired_and_deprecated_policy_signals(tmp_path):
     assert {page: page.read_bytes() for page in before} == before
 
 
-_JOIN_SOURCE = (
-    "SELECT o.customer_id, c.name AS customer_name, o.amount, o.status "
-    "FROM orders o JOIN customers c ON o.customer_id = c.id"
-)
-_MEAN_EXPR = "AVG(CASE WHEN NOT status IN ('CANCELLED', 'RETURNED') THEN amount END)"
-
-
-def test_define_metric_adhoc_mean_per_customer(private):
-    """§8.8: ephemeral agent-authored join source, fixture-checked."""
-    session, db = private
-    result = asyncio.run(
-        session.define_metric(
-            {
-                "name": "mean_order_amount_per_customer",
-                "description": "Mean order amount per customer over billable orders",
-                "source": _JOIN_SOURCE,
-                "expression": _MEAN_EXPR,
-                "dimensions": ["customer_name"],
-            }
-        )
-    )
-    assert result["governed"] is False
-    assert result["sql"].upper().count("SELECT") >= 1  # provenance SQL present
-    assert "CANCELLED" in result["sql"]  # the definition's filter is visible provenance
-    assert result["definition"]["source"] == _JOIN_SOURCE  # echoed params
-
-    # Independently computed expectation: direct DuckDB SQL, no facade logic.
-    con = duckdb.connect()
-    con.execute(f"ATTACH '{db}' AS demo (TYPE SQLITE, READ_ONLY)")
-    expected_rows = con.execute(
-        "SELECT c.name, AVG(o.amount) FROM demo.main.orders o "
-        "JOIN demo.main.customers c ON o.customer_id = c.id "
-        "WHERE o.status NOT IN ('CANCELLED', 'RETURNED') GROUP BY c.name"
-    ).fetchall()
-    con.close()
-    expected = {name: round(avg, 6) for name, avg in expected_rows}
-    actual = {
-        row["customer_name"]: round(row["mean_order_amount_per_customer"], 6)
-        for row in result["rows"]
-    }
-    assert actual == expected
-
-
-def test_define_metric_nonexistent_column_refuses(private):
-    session, _db = private
-    with pytest.raises(ValueError, match="nonexistent_col"):
-        asyncio.run(
-            session.define_metric(
-                {
-                    "name": "broken_metric",
-                    "description": "references a column that does not exist",
-                    "source": "orders",
-                    "expression": "SUM(nonexistent_col)",
-                    "dimensions": [],
-                }
-            )
-        )
-
-
-def test_define_metric_compile_error_surfaced_verbatim(private):
-    session, _db = private
-    """A definition rejected by the compiler surfaces its error verbatim."""
-    with pytest.raises(ValueError, match="could not parse expression"):
-        asyncio.run(
-            session.define_metric(
-                {
-                    "name": "syntax_error_metric",
-                    "description": "malformed aggregate",
-                    "source": "orders",
-                    "expression": "SUM((",
-                    "dimensions": [],
-                }
-            )
-        )
-
-
-def test_define_metric_rejects_unsane_name(private):
-    session, _db = private
-    with pytest.raises(ValueError, match="lowercase snake_case"):
-        asyncio.run(
-            session.define_metric(
-                {
-                    "name": "Bad Name!",
-                    "description": "not a slug",
-                    "source": "orders",
-                    "expression": "SUM(amount)",
-                }
-            )
-        )
-
-
-def test_define_metric_repeated_calls_are_ephemeral(private):
-    session, _db = private
-    definition = {
-        "name": "collision_probe_metric",
-        "description": "same name twice",
-        "source": "orders",
-        "expression": "SUM(amount)",
-        "dimensions": [],
-    }
-    first = asyncio.run(session.define_metric(dict(definition)))
-    second = asyncio.run(session.define_metric(dict(definition)))
-    assert first["rows"] == second["rows"]
-    assert first["persistence"] == second["persistence"] == {"status": "not_saved"}
-    assert "staged_as" not in first and "staged_context_as" not in first
-    assert "staged_as" not in second and "staged_context_as" not in second
-
-
-def test_define_metric_does_not_create_a_context_draft(facade):
-    description = "probe for an unsaved ad-hoc definition"
-    result = asyncio.run(
-        facade.define_metric(
-            {
-                "name": "page_probe_metric",
-                "description": description,
-                "source": "demo.main.orders",  # the catalog's exact identity
-                "expression": "SUM(amount)",
-                "dimensions": ["status"],
-            }
-        )
-    )
-    assert result["persistence"] == {"status": "not_saved"}
-    assert "staged_as" not in result and "staged_context_as" not in result
-    hits = asyncio.run(facade.search_context(description))
-    assert not any(hit["path"] == "metrics/page_probe_metric.md" for hit in hits)
-
-
-_INJECTION_SOURCE = "orders) ; CREATE TEMP TABLE pwned(x int); SELECT * FROM (SELECT 1"
-
-
-def test_define_metric_rejects_multi_statement_compiled_sql(private):
-    session, _db = private
-    """A crafted multi-statement source is rejected before any DuckDB call."""
-    with pytest.raises(ValueError, match="exactly one statement"):
-        asyncio.run(
-            session.define_metric(
-                {
-                    "name": "pwned_metric",
-                    "description": "injection probe",
-                    "source": _INJECTION_SOURCE,
-                    "expression": "SUM(amount)",
-                    "dimensions": [],
-                }
-            )
-        )
-    tables = {
-        row[0] for row in session.con.execute("SELECT table_name FROM duckdb_tables()").fetchall()
-    }
-    assert "pwned" not in tables  # the smuggled DDL never ran
-
-
-def test_define_metric_allows_semicolon_inside_string_literal(private):
-    session, _db = private
-    """Parser correctness: a quoted semicolon in the compiled SQL must not trip
-    the single-statement guard — the definition still compiles and executes."""
-    result = asyncio.run(
-        session.define_metric(
-            {
-                "name": "quoted_semicolon_metric",
-                "description": "semicolon inside a string literal",
-                "source": "orders",
-                "expression": (
-                    "SUM(CASE WHEN NOT status IN "
-                    "('CANCELLED', 'RETURNED', 'no;match') THEN amount END)"
-                ),
-                "dimensions": [],
-            }
-        )
-    )
-    assert result["governed"] is False
-    assert result["rows"]  # executed: SUM(amount) over billable orders is nonzero
-
-
-def test_define_metric_rejects_fanned_out_join_source(private):
-    session, _db = private
-    """A non-unique join key violates the grain-preservation guard."""
-    with pytest.raises(ValueError, match="grain-preservation invariant.*pivot"):
-        asyncio.run(
-            session.define_metric(
-                {
-                    "name": "fanned_metric",
-                    "description": "join key not unique on the joined side",
-                    "source": (
-                        "SELECT o.order_id, o.amount, x.order_id AS x_id "
-                        "FROM orders o JOIN orders x ON x.region_code = o.region_code"
-                    ),
-                    "expression": "SUM(amount)",
-                    "dimensions": [],
-                }
-            )
-        )
-
-
 def test_grain_guidance_names_the_adr_0006_rubric():
     """Spec rev 6: the rejection guidance names the ADR-0006 resolution rubric by
     pattern (pivot / child-grain fact model / fact weight allocation) instead of
-    the bare GROUP BY phrasing — end-to-end through a real define_metric
-    rejection and in the shared constant the tool description derives from."""
+    the bare GROUP BY phrasing in the shared constant governed grain refusals use."""
     from ariadne.serve import GRAIN_GUIDANCE
 
     for pattern in ("pivot", "child-grain fact model", "weight allocation", "ADR-0006"):
         assert pattern in GRAIN_GUIDANCE
     assert "GROUP BY" not in GRAIN_GUIDANCE  # rubric names replaced the bare phrasing
-
-
-def test_define_metric_rejects_cross_join_source(private):
-    session, _db = private
-    """§13 grain guard: a CROSS (or comma) join has no key to prove unique —
-    unbounded row multiplication is rejected outright."""
-    with pytest.raises(ValueError, match="grain-preservation invariant"):
-        asyncio.run(
-            session.define_metric(
-                {
-                    "name": "cross_metric",
-                    "description": "cross join fans out unboundedly",
-                    "source": "SELECT o.order_id, c.name FROM orders o CROSS JOIN customers c",
-                    "expression": "SUM(o.amount)",
-                    "dimensions": [],
-                }
-            )
-        )
-
-
-def test_define_metric_rejects_on_true_cartesian_source(private):
-    session, _db = private
-    """§13 grain guard correction: `ON TRUE` has zero equality keys — the old
-    per-key loop never ran, so the cartesian product passed the guard and
-    executed, returning inflated aggregates. Fail closed before compile."""
-    with pytest.raises(ValueError, match="grain-preservation invariant"):
-        asyncio.run(
-            session.define_metric(
-                {
-                    "name": "on_true_metric",
-                    "description": "ON TRUE fans out unboundedly",
-                    "source": (
-                        "SELECT o.order_id, l.line_amount FROM orders o JOIN customers l ON TRUE"
-                    ),
-                    "expression": "SUM(o.amount)",
-                    "dimensions": [],
-                }
-            )
-        )
-
-
-def test_define_metric_rejects_non_equality_join_predicate(private):
-    session, _db = private
-    """§13 grain guard correction: an ON with only a non-equality predicate has
-    no attributable equality key to prove — the guard cannot establish grain
-    preservation, so it fails closed with the grain guidance."""
-    with pytest.raises(ValueError, match="grain-preservation invariant"):
-        asyncio.run(
-            session.define_metric(
-                {
-                    "name": "inequality_metric",
-                    "description": "inequality ON fans out without a provable key",
-                    "source": (
-                        "SELECT o.order_id, l.line_amount "
-                        "FROM orders o JOIN customers l ON l.customer_id > o.customer_id"
-                    ),
-                    "expression": "SUM(o.amount)",
-                    "dimensions": [],
-                }
-            )
-        )
-
-
-def test_define_metric_allows_grain_preserving_join(private):
-    session, _db = private
-    """§13 grain guard upside: the many-to-one direction (orders ⋈ customers on
-    the customers primary key) stays legitimate — same shape as the ad-hoc
-    acceptance definition; the guard must not reject it."""
-    result = asyncio.run(
-        session.define_metric(
-            {
-                "name": "guard_probe_metric",
-                "description": "many-to-one join on the unique side",
-                "source": (
-                    "SELECT o.order_id, c.name AS customer_name, o.amount "
-                    "FROM orders o JOIN customers c ON o.customer_id = c.id"
-                ),
-                "expression": "SUM(amount)",
-                "dimensions": [],
-            }
-        )
-    )
-    assert result["governed"] is False
-    assert result["persistence"] == {"status": "not_saved"}
 
 
 def test_startup_fails_fast_without_models(tmp_path):

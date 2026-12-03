@@ -23,7 +23,7 @@ from tests.test_git_authoring import (
 
 
 def test_ad_hoc_is_ephemeral_and_explicit_authoring_retains_definition(tmp_path, capsys):
-    """Ad-hoc success/refusal write nothing; explicit Authoring retains a definition."""
+    """The retired ad-hoc metric writes nothing; explicit Authoring retains a definition."""
     project = complete_bundle_project(tmp_path)
     select_revision4_fixture(project)
     authoring = AuthoringProject(project)
@@ -36,46 +36,20 @@ def test_ad_hoc_is_ephemeral_and_explicit_authoring_retains_definition(tmp_path,
     capsys.readouterr()
 
     runtime = QueryRuntime.open_project(project)
-    runtime._limits.update(output_budget_enabled=True, max_rows=2)
     staging = project / "staging"
     refs_before = run_git(
         project, "for-each-ref", "--format=%(refname)=%(objectname)", "refs/heads"
     ).splitlines()
-    proposal_records_before = sorted(
-        path.name for path in (project / ".ariadne" / "proposals").glob("*.json")
-    )
-    definition = {
-        "name": "one_time_event_count",
-        "description": "Count event rows once",
-        "source": "events.events",
-        "expression": "COUNT(id)",
-    }
-
-    # The admitted fixture contains exactly three event rows.
-    result = asyncio.run(runtime.define_metric(definition))
-    assert result["rows"] == [{"one_time_event_count": 3}]
-    assert result["governed"] is False and result["context"] is None
-    assert result["definition"]["name"] == definition["name"]
-    assert "COUNT" in result["sql"].upper()
-    assert result["result"]["complete"] is True
-    assert result["persistence"] == {"status": "not_saved"}
-    assert "staged_as" not in result and "staged_context_as" not in result
-
-    # Three label groups exceed the independently configured two-row ceiling.
+    # Spec 0040 §4.6: the retired ad-hoc metric names sql and writes nothing.
     try:
-        asyncio.run(runtime.define_metric({**definition, "dimensions": ["label"]}))
+        asyncio.run(runtime.define_metric({"name": "one_time_event_count"}))
     except QueryResultError as exc:
         refusal = exc.refusal()
     else:
-        raise AssertionError("three label groups must exceed the two-row limit")
-    assert refusal["error"]["code"] == "result_row_limit"
-    assert refusal["result"] == {
-        "status": "refused",
-        "complete": False,
-        "returned_rows": 0,
-    }
+        raise AssertionError("define_metric must report operation_removed")
+    assert refusal["error"]["code"] == "operation_removed"
+    assert "sql" in refusal["error"]["message"]
     assert refusal["persistence"] == {"status": "not_saved"}
-    assert "staging_status" not in refusal
     assert not staging.exists()
     assert (
         run_git(
@@ -83,14 +57,10 @@ def test_ad_hoc_is_ephemeral_and_explicit_authoring_retains_definition(tmp_path,
         ).splitlines()
         == refs_before
     )
-    assert (
-        sorted(path.name for path in (project / ".ariadne" / "proposals").glob("*.json"))
-        == proposal_records_before
-    )
     runtime.con.close()
 
     # Retention is the existing typed, revision-checked Authoring edit—not a
-    # define_metric option or a new persistence tool.
+    # removed ad-hoc option or a new persistence tool.
     started = authoring.start_proposal()
     retained_model = MODEL_YML.replace(
         "  metrics:\n",

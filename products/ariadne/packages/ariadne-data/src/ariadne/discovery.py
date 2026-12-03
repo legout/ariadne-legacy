@@ -33,11 +33,17 @@ from ariadne.validate import candidate_scope_digest
 # name the same two operations.
 ROUTING_HINT = (
     "If no governed metric above answers your question, route it to the ad-hoc path: "
-    "call list_datasets() to see the queryable tables, then define_metric(definition) "
-    "to compute the answer (compiled and executed read-only; not saved). "
-    "For bounded record selection over one known table (no aggregation or persistence), "
-    "call query_records(request) with {dataset, fields, order, limit?} — never raw SQL."
+    "call list_datasets() to see the queryable tables, then sql(query) for a guarded, "
+    "read-only SELECT against the served release. SQL results are not governed."
 )
+
+
+def _supported_hint(manifest: dict) -> str:
+    """The release's active operations; retired ones are never advertised (spec 0040 §4.8)."""
+    removed = query_results.REMOVED_QUERY_OPERATIONS
+    active = [op for op in manifest["support"]["operations"] if op not in removed]
+    return f"Integrated supported operations: {', '.join(active)}."
+
 
 # the SPECIFIC missing-catalog error every
 # metric operation keeps on a human-admitted CONTEXT-ONLY snapshot (schemas/
@@ -186,10 +192,7 @@ class _DiscoverySession:
         hint = ROUTING_HINT
         if self._context_snapshot is not None:
             assert self._managed is not None
-            hint = (
-                "Integrated supported operations: "
-                f"{', '.join(self._managed['bound_release']['support']['operations'])}."
-            )
+            hint = _supported_hint(self._managed["bound_release"])
         raise ValueError(f"unknown metric {name!r}; available metrics: {available}. {hint}")
 
     def _metric_datasets(self, identity: str) -> list:
@@ -566,9 +569,7 @@ class _DiscoverySession:
                         and binding["model"] == self._metrics[entry["name"]]["model_name"]
                     )
                 )
-            hint = (
-                f"Integrated supported operations: {', '.join(manifest['support']['operations'])}."
-            )
+            hint = _supported_hint(manifest)
         return [*entries, hint]
 
     def save_example(self, submission: dict) -> dict:

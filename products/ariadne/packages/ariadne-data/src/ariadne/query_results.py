@@ -234,6 +234,13 @@ class QueryResultError(ValueError):
         }
 
 
+REMOVED_QUERY_OPERATIONS = frozenset({"define_metric", "query_records"})
+
+
+def operation_removed(operation: str) -> QueryResultError:
+    return QueryResultError("operation_removed", f"{operation} was removed; use sql instead")
+
+
 def row_limit_refusal(max_rows: int, rows_lower_bound: int) -> QueryResultError:
     return QueryResultError(
         RESULT_ROW_LIMIT,

@@ -5,7 +5,6 @@ oracles for serialization and response ceilings. The fixture uses only
 synthetic project and source data; HTTP boundary behavior is covered elsewhere.
 """
 
-import asyncio
 import json
 import os
 import sqlite3
@@ -32,16 +31,16 @@ from tests.test_git_authoring import (  # noqa: E402
 
 PROTOCOL_VERSION = "2025-06-18"
 
-# spec0032 §10.3: only an explicit revision-3 selector opt-in unfreezes the
-# query operations for THIS synthetic MCP project's admission; the shared
-# complete_bundle_project default (revision 2) stays untouched.
-_REVISION3_SELECTOR = (
+# Spec 0040: an explicit revision-5 selector opt-in serves guarded sql for THIS
+# synthetic MCP project's admission; the shared complete_bundle_project default
+# (revision 2) stays untouched.
+_REVISION5_SELECTOR = (
     "version: 1\n"
     "mode: integrated\n"
     "subtree: knowledge\n"
     "namespace: urn:uuid:authoring-fixture\n"
     "profile: ariadne-context/1\n"
-    "support_revision: 3\n"
+    "support_revision: 5\n"
     "policy_bindings:\n"
     "  version: 1\n"
     "  bindings:\n"
@@ -54,6 +53,8 @@ _REVISION3_SELECTOR = (
 # spec0032 §3/§10.5: the one consumed physical table needs its exact native
 # Table Context before any SQL (canonical catalog asset of the probe source).
 _PROBE_TABLE = {"source": "probe", "catalog": "probe", "schema": "main", "table": "uni"}
+# Revision 5 requires reviewed Table coverage for every served dataset.
+_EVENTS_TABLE = {"source": "events", "catalog": None, "schema": "events", "table": "events"}
 
 
 def _admit_project(project: Path) -> None:
@@ -63,7 +64,7 @@ def _admit_project(project: Path) -> None:
     started = api.start_proposal()
     approved(api, project, started)
     refreshed = api.refresh_schema(
-        started["proposal"], started["candidate_revision"], [_PROBE_TABLE]
+        started["proposal"], started["candidate_revision"], [_PROBE_TABLE, _EVENTS_TABLE]
     )
     validated = api.validate_proposal(started["proposal"], refreshed["revision"])
     assert validated["ok"] is True, validated["errors"]
@@ -104,14 +105,14 @@ def _project(root: Path, *, row_count: int = 2, admit: bool = True) -> Path:
     registry_path.write_text(yaml.safe_dump(registry, sort_keys=False), encoding="utf-8")
     run_git(project, "add", "--", "ariadne.yaml")
     run_git(project, "commit", "-q", "-m", "human: add synthetic MCP source", "--", "ariadne.yaml")
-    (project / "context_integration.yaml").write_text(_REVISION3_SELECTOR, encoding="utf-8")
+    (project / "context_integration.yaml").write_text(_REVISION5_SELECTOR, encoding="utf-8")
     run_git(project, "add", "--", "context_integration.yaml")
     run_git(
         project,
         "commit",
         "-q",
         "-m",
-        "human: opt this MCP project into revision 3 serving",
+        "human: opt this MCP project into revision 5 serving",
         "--",
         "context_integration.yaml",
     )
@@ -264,15 +265,7 @@ def test_actual_stdio_framing_success_refusal_and_generic_error(served):
 
         # --- unicode cells: escaping counted, never assumed ------------------
         raw_uni, frame_uni = ok_server.call_tool(
-            2,
-            "query_records",
-            {
-                "request": {
-                    "dataset": "probe.uni",
-                    "fields": ["id", "txt"],
-                    "order": [{"field": "id"}],
-                }
-            },
+            2, "sql", {"query": "SELECT id, txt FROM probe.main.uni ORDER BY id"}
         )
         uni_payload = json.loads(frame_uni["result"]["content"][0]["text"])
         assert [row["txt"] for row in uni_payload["rows"]] == ["é" * 5, "z" * 14]
@@ -280,24 +273,9 @@ def test_actual_stdio_framing_success_refusal_and_generic_error(served):
         assert _mcp_result_bytes(uni_payload) >= len(raw_uni.encode("utf-8"))
 
         # --- structured refusal: isError + BOTH text and structured content --
-        # (a declared timestamp over malformed VARCHAR wall times refuses as a
-        # QueryResultError — the adapter's structured refusal, not a generic
-        # tool error; an unknown dataset instead rides the generic-error path)
+        # (an unserved relation is a typed sql refusal, not a generic tool error)
         raw_ref, frame_ref = ok_server.call_tool(
-            3,
-            "query_records",
-            {
-                "request": {
-                    "dataset": "probe.uni",
-                    "fields": ["id"],
-                    "order": [{"field": "id"}],
-                    "timestamp": {
-                        "field": "txt",
-                        "format": "%Y-%m-%d %H:%M:%S",
-                        "timezone": "Europe/Berlin",
-                    },
-                }
-            },
+            3, "sql", {"query": "SELECT id FROM probe.main.not_served"}
         )
         refusal = frame_ref["result"]
         assert refusal["isError"] is True
@@ -331,20 +309,8 @@ def test_lowered_envelope_refuses_without_writing_and_narrowed_retry_fits(tmp_pa
 
     root = _project(tmp_path / "plain", row_count=24, admit=False)
 
-    full_request = {
-        "request": {
-            "dataset": "probe.uni",
-            "fields": ["id", "txt"],
-            "order": [{"field": "id"}],
-            "limit": 24,
-        }
-    }
-    narrowed_request = {
-        "dataset": "probe.uni",
-        "fields": ["id"],
-        "order": [{"field": "id"}],
-        "limit": 1,
-    }
+    full_request = {"query": "SELECT id, txt FROM probe.main.uni ORDER BY id LIMIT 24"}
+    narrowed_request = {"query": "SELECT id FROM probe.main.uni ORDER BY id LIMIT 1"}
     # Measure the SERVED forms through the exact admitted route the server
     # uses (the managed provenance block rides every result); the host query
     # limits are the working tree's LOGICAL config, so the ceiling can be
@@ -352,9 +318,7 @@ def test_lowered_envelope_refuses_without_writing_and_narrowed_retry_fits(tmp_pa
     _admit_project(root)
     from ariadne.query import QueryRuntime
 
-    served_full = asyncio.run(
-        QueryRuntime.open_project(root).query_records(full_request["request"])
-    )
+    served_full = QueryRuntime.sql(root, full_request["query"])
     assert len(served_full["rows"]) == 24  # the widened population rides the payload
 
     def _refusal_modern_bytes(form: dict) -> int:
@@ -379,22 +343,7 @@ def test_lowered_envelope_refuses_without_writing_and_narrowed_retry_fits(tmp_pa
     full_dict_bytes = len(json.dumps(served_full).encode("utf-8"))
     full_env_bytes = _mcp_result_bytes(served_full)
     assert full_env_bytes > full_dict_bytes  # the envelope duplication is real
-    narrowed_env = _mcp_result_bytes(
-        asyncio.run(QueryRuntime.open_project(root).query_records(narrowed_request))
-    )
-    define_env = _mcp_result_bytes(
-        asyncio.run(
-            QueryRuntime.open_project(root).define_metric(
-                {
-                    "name": "envelope_probe",
-                    "description": "d",
-                    "source": "probe.main.uni",
-                    "expression": "MAX(txt)",
-                    "dimensions": ["txt"],
-                }
-            )
-        )
-    )  # ephemeral under default limits: nothing was written
+    narrowed_env = _mcp_result_bytes(QueryRuntime.sql(root, narrowed_request["query"]))
     lower = max(refusal_floor + 64, full_dict_bytes, narrowed_env)
     assert lower < full_env_bytes  # prove the fixture has a valid separating interval
     ceiling = (lower + full_env_bytes) // 2
@@ -403,10 +352,6 @@ def test_lowered_envelope_refuses_without_writing_and_narrowed_retry_fits(tmp_pa
     assert refusal_floor <= ceiling
     assert full_dict_bytes <= ceiling
     assert narrowed_env <= ceiling < full_env_bytes
-    # the ad-hoc definition is smaller than the narrowed record result, so its
-    # own refusal needs its own (tighter) ceiling in a second session below
-    define_ceiling = max(refusal_floor + 256, (refusal_floor + define_env) // 2)
-    assert refusal_floor <= define_ceiling < define_env
 
     # Commit the lowered working-tree host ceiling (the logical config the
     # runtime reads; the admitted snapshot itself stays untouched).
@@ -428,7 +373,7 @@ def test_lowered_envelope_refuses_without_writing_and_narrowed_retry_fits(tmp_pa
     status_before = run_git(root, "status", "--porcelain", "--untracked-files=all")
     with _StdioServer(root) as server:
         server.initialize(0)
-        raw_ref, frame_ref = server.call_tool(1, "query_records", full_request)
+        raw_ref, frame_ref = server.call_tool(1, "sql", full_request)
         assert frame_ref["result"]["isError"] is True
         body = frame_ref["result"]["structuredContent"]
         assert body["error"]["code"] == "result_byte_limit"
@@ -436,11 +381,7 @@ def test_lowered_envelope_refuses_without_writing_and_narrowed_retry_fits(tmp_pa
         assert len(raw_ref.encode("utf-8")) <= ceiling
 
         # a fitting narrowed retry executes afresh and returns the FULL result
-        raw_fit, frame_fit = server.call_tool(
-            2,
-            "query_records",
-            {"request": narrowed_request},
-        )
+        raw_fit, frame_fit = server.call_tool(2, "sql", narrowed_request)
         assert frame_fit["result"]["isError"] is False
         fitted = json.loads(frame_fit["result"]["content"][0]["text"])
         assert fitted["rows"] == [{"id": 1}]
@@ -449,47 +390,6 @@ def test_lowered_envelope_refuses_without_writing_and_narrowed_retry_fits(tmp_pa
     # neither the refusal nor the fresh retry wrote anything
     assert run_git(root, "rev-parse", "HEAD").strip() == head_before
     assert run_git(root, "status", "--porcelain", "--untracked-files=all") == status_before
-
-    # A tighter ceiling refuses an over-envelope ad-hoc definition the same
-    # all-or-nothing way — still without any project write
-    registry["query"] = {"output_budget_enabled": True, "mcp_response_bytes": define_ceiling}
-    registry_path.write_text(yaml.safe_dump(registry, sort_keys=False), encoding="utf-8")
-    run_git(root, "add", "--", "ariadne.yaml")
-    run_git(
-        root,
-        "commit",
-        "-q",
-        "-m",
-        "human: tighten synthetic response ceiling",
-        "--",
-        "ariadne.yaml",
-    )
-    head_define = run_git(root, "rev-parse", "HEAD").strip()
-    status_define = run_git(root, "status", "--porcelain", "--untracked-files=all")
-    with _StdioServer(root) as server:
-        server.initialize(0)
-        raw_def, frame_def = server.call_tool(
-            1,
-            "define_metric",
-            {
-                "definition": {
-                    "name": "envelope_probe",
-                    "description": "d",
-                    "source": "probe.main.uni",
-                    "expression": "MAX(txt)",
-                    "dimensions": ["txt"],
-                }
-            },
-        )
-        assert frame_def["result"]["isError"] is True
-        assert (
-            json.loads(frame_def["result"]["content"][0]["text"])["error"]["code"]
-            == "result_byte_limit"
-        )
-        assert len(raw_def.encode("utf-8")) <= define_ceiling
-
-    assert run_git(root, "rev-parse", "HEAD").strip() == head_define
-    assert run_git(root, "status", "--porcelain", "--untracked-files=all") == status_define
 
 
 def test_refusal_frames_stay_bounded_under_the_default_ceiling(served):
@@ -508,16 +408,14 @@ def test_refusal_frames_stay_bounded_under_the_default_ceiling(served):
     }
     with _StdioServer(project) as server:
         server.initialize(0)
-        for request_id, dataset in enumerate(
-            ("no_such_table", "é" * 200, '"' + "x" * 300, "\\" + "y" * 300), start=1
+        for request_id, table in enumerate(
+            ("no_such_table", "é" * 200, '"' + "x" * 300 + '"', "\\" + "y" * 300), start=1
         ):
             raw, frame = server.call_tool(
-                request_id,
-                "query_records",
-                {"request": {"dataset": dataset, "fields": ["x"], "order": [{"field": "x"}]}},
+                request_id, "sql", {"query": f"SELECT x FROM probe.main.{table}"}
             )
-            assert frame["result"]["isError"] is True, dataset[:20]
-            assert len(raw.encode("utf-8")) <= ceiling, dataset[:20]
+            assert frame["result"]["isError"] is True, table[:20]
+            assert len(raw.encode("utf-8")) <= ceiling, table[:20]
             assert len(raw.encode("utf-8")) == _frame_bytes(
                 _captured_result_model(frame), request_id
             )

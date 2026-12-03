@@ -974,10 +974,8 @@ _TABLE = (
         "list-metrics",
         "list-datasets",
         "get-metric",
-        "define-metric",
         "query-metrics",
         "query-detail",
-        "query-records",
         "search-context",
         "search-examples",
         "save-example",
@@ -990,6 +988,24 @@ def test_removed_commands_have_no_alias(removed, capsys):
     assert cli([removed]) == 1
     error = error_payload(capsys.readouterr().err)
     assert error["type"] == "UsageError"
+
+
+@pytest.mark.parametrize("operation", ["define_metric", "query_records"])
+def test_retired_query_commands_name_sql_without_opening_a_project(tmp_path, capsys, operation):
+    command = operation.replace("_", "-")
+    assert cli([command, "--project", str(tmp_path / "absent"), "--json"]) == 1
+    captured = capsys.readouterr()
+    assert not captured.out
+    refusal = json.loads(captured.err)
+    assert refusal["rows"] == []
+    assert refusal["result"] == {"status": "refused", "complete": False, "returned_rows": 0}
+    error = refusal["error"]
+    assert error["code"] == "operation_removed"
+    assert operation in error["message"] and "sql" in error["message"]
+    with pytest.raises(SystemExit) as exc:
+        cli(["--help"])
+    assert exc.value.code == 0
+    assert command not in capsys.readouterr().out
 
 
 def test_every_documented_subcommand_has_working_help(capsys):

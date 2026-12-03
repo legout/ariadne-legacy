@@ -75,7 +75,7 @@ QUERY_TOOLS = {
     "search_context",
     "get_metric",
     "list_datasets",
-    "define_metric",
+    "sql",
 }
 HUMAN_OPERATION_MARKERS = ("approve", "promot", "admit", "reconcil")
 

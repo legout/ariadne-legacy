@@ -17,25 +17,19 @@ below. These are private numerical fixtures, not a public served-project claim.
 Ad-hoc execution: "mean order amount per customer" under the revision-2
 definition (spec 2026-09-23-0003): AVG of billable order amounts in USD per
 ``customer_id`` — CANCELLED/RETURNED excluded, pre-2024 EMEA amounts converted
-via ``rate_to_usd`` — through ``define_metric``: governed false, every
+via ``rate_to_usd`` — through guarded ``sql``: governed false, every
 customer ID checked against independent SQL, and no durable artifact created.
 
 Fan-out disposition (spec rev 5 §13, upstream finding Datus-ai/Datus-agent#1426:
 the datus compiler aggregated at joined-row grain and did NOT prevent fan-out;
 spec rev 7 §8.18: our own sqlglot renderer keeps the joined-row-grain semantics
-BY DESIGN and the facade owns the invariant through the grain guard):
-three tests over the trap fixture (``tests/evals/build_trap_fixture.py``,
-orders 1:N order_lines, deduplicated totals NA 300 / EMEA 400):
-
-1. **Guard**: a naive fanned source through ``define_metric`` is REJECTED by the
-facade grain guard (grain-preservation invariant) before compile or execution.
-2. **Sanctioned shape**: pre-aggregating the many side to the fact grain inside
-   source (``GROUP BY order_id``) passes the guard and returns the correct
-   deduplicated totals.
-3. **Renderer behavior (rev 7, ADR-0008)**: the own sqlglot compiler aggregates
-   at joined-row grain BY DESIGN — executing the rendered trap SQL yields the
-   INFLATED totals (NA 700 / EMEA 400), and the guard is what keeps that number
-   unservable (rejection test 1). Replaces the rev 5 strict xfail sentinel.
+BY DESIGN and the governed path owns the invariant through the grain guard;
+spec 0040 §4.3: guarded ``sql`` warns about fan-out instead of refusing it):
+the renderer test over the trap fixture (``tests/evals/build_trap_fixture.py``,
+orders 1:N order_lines, deduplicated totals NA 300 / EMEA 400) shows the own
+sqlglot compiler aggregates at joined-row grain BY DESIGN — executing the
+rendered trap SQL yields the INFLATED totals (NA 700 / EMEA 400), and the
+governed grain guard keeps that number unservable.
 """
 
 import asyncio
@@ -54,7 +48,6 @@ PRODUCT_AREA = Path(__file__).resolve().parents[3]  # Ariadne product area (spec
 if str(REPO_ROOT) not in sys.path:  # keep tests runnable from the source tree
     sys.path.insert(0, str(REPO_ROOT))
 
-from ariadne.query import _QueryRuntimeSession as Facade  # noqa: E402
 from ariadne.render import render  # noqa: E402  # pyright: ignore[reportMissingImports] — drift
 
 TOLERANCE = 1e-6
@@ -391,25 +384,26 @@ def independent_adhoc_means(db_path: Path) -> dict:
     return {"per_customer": per_customer, "overall": overall, "customer_ids": ids}
 
 
-def test_adhoc_evaluation_is_ephemeral(demo):
-    facade, demo_db = demo
-    definition = {
-        "name": ADHOC_ENTRY["metric"],
-        "description": "Mean billable order amount per customer in USD",
-        "source": _JOIN_SOURCE,
-        "expression": _MEAN_EXPR,
-        "dimensions": ADHOC_ENTRY["dimensions"],
-    }
-    result = asyncio.run(facade.define_metric(dict(definition)))
+def test_adhoc_evaluation_is_ephemeral(tmp_path):
+    """Spec 0040 §4.6: the ad-hoc mean now runs through guarded sql (governed false)
+    and is checked per customer against the independent oracle."""
+    from ariadne.query import QueryRuntime
+    from tests.test_cli import create_git_demo_project
+
+    project, demo_db = create_git_demo_project(tmp_path / "project", 5)
+    metric = ADHOC_ENTRY["metric"]
+    query = (
+        f"SELECT customer_id, {_MEAN_EXPR} AS {metric} FROM ({_JOIN_SOURCE}) AS src "
+        "GROUP BY customer_id"
+    )
+    result = QueryRuntime.sql(project, query)
     assert result["governed"] is False
-    assert result["sql"]  # provenance SQL present
-    assert result["definition"]["source"] == _JOIN_SOURCE  # echoed definition
-    assert result["persistence"] == {"status": "not_saved"}
     assert "staged_as" not in result and "staged_context_as" not in result
+    assert not (project / "staging").exists()
 
     oracle = independent_adhoc_means(demo_db)
     expected = oracle["per_customer"]
-    actual = {row["customer_id"]: row[ADHOC_ENTRY["metric"]] for row in result["rows"]}
+    actual = {row["customer_id"]: row[metric] for row in result["rows"]}
     assert set(actual) == set(expected) == set(oracle["customer_ids"]), (
         "every customer ID in the demo must appear with a billable-order mean"
     )
@@ -419,21 +413,9 @@ def test_adhoc_evaluation_is_ephemeral(demo):
 
 # --- Fan-out disposition (spec rev 5 §13, Datus-ai/Datus-agent#1426) ----------
 
-# The trap source: orders 1:N order_lines, join key NOT unique on the joined side.
-FANNED_SOURCE = (
-    "SELECT o.order_id, o.region, o.amount, l.line_amount "
-    "FROM orders o JOIN order_lines l ON l.order_id = o.order_id"
-)
-# The sanctioned shape: pre-aggregate the many side to the fact grain, THEN join.
-PREAGG_SOURCE = (
-    "SELECT o.order_id, o.region, o.amount, l.line_total "
-    "FROM orders o JOIN "
-    "(SELECT order_id, SUM(line_amount) AS line_total FROM order_lines GROUP BY order_id) l "
-    "ON l.order_id = o.order_id"
-)
 # The many-to-one SERVED model: lines joined to orders on the orders PK — the
 # sanctioned direction (join key unique on the joined side), the governed-path
-# counterpart of PREAGG_SOURCE (same trap.db, both directions on one fixture).
+# counterpart of the pre-aggregated shape (same trap.db).
 LINES_MODEL = """\
 version: 0.3.0.dev0
 name: lines_many_to_one
@@ -461,14 +443,6 @@ datasets:
       sql: SUM(line_amount)
     description: SUM of line amounts over the many-to-one join
 """
-
-
-@pytest.fixture()
-def trap_facade(tmp_path):
-    """A live facade over the trap fixture (orders 1:N order_lines, trap.db).
-    Deduplicated ground truth: NA 300, EMEA 400; the naive join would inflate."""
-    served = build_trap(tmp_path)
-    return Facade(served / "semantic", served / "context", served / "trap.db")
 
 
 _TRAP_NAMESPACE = "urn:uuid:trap-fixture"
@@ -639,58 +613,14 @@ def _admitted_trap_project(root: Path, *, drifted: bool) -> Path:
     return root
 
 
-def test_define_metric_rejects_fanout_source(trap_facade, monkeypatch):
-    """The naive fanned source is rejected before compile or execution."""
-
-    async def _must_not_be_reached(*args, **kwargs):  # compile/execute never reached
-        raise AssertionError("guard must reject before the compile gate")
-
-    monkeypatch.setattr(Facade, "_compile_adhoc", _must_not_be_reached)
-    with pytest.raises(ValueError, match="grain-preservation invariant"):
-        asyncio.run(
-            trap_facade.define_metric(
-                {
-                    "name": "orders_total_naive",
-                    "description": "the trap: SUM over the naive join",
-                    "source": FANNED_SOURCE,
-                    "expression": "SUM(amount)",
-                    "dimensions": ["region"],
-                }
-            )
-        )
-
-
-def test_define_metric_accepts_preaggregated_one_to_many(trap_facade):
-    """§13 disposition (sanctioned shape): pre-aggregating the many side to the
-    fact grain inside source (GROUP BY) passes the guard and returns the
-    DEDUPLICATED totals — NA 300 / EMEA 400, never the inflated 700/400."""
-    result = asyncio.run(
-        trap_facade.define_metric(
-            {
-                "name": "orders_total_preagg",
-                "description": "deduplicated order total via pre-aggregated lines",
-                "source": PREAGG_SOURCE,
-                "expression": "SUM(amount)",
-                "dimensions": ["region"],
-            }
-        )
-    )
-    assert result["governed"] is False
-    assert result["persistence"] == {"status": "not_saved"}
-    actual = {row["region"]: row["orders_total_preagg"] for row in result["rows"]}
-    assert actual == pytest.approx({"NA": 300.0, "EMEA": 400.0})
-
-
-def test_renderer_aggregates_at_joined_row_grain_and_guard_rejects_fanout(tmp_path, trap_facade):
+def test_renderer_aggregates_at_joined_row_grain_and_guard_rejects_fanout(tmp_path):
     """§8.18 renderer-behavior test (replaces the rev 5 strict xfail sentinel).
     Our own sqlglot compiler (ADR-0008) aggregates at JOINED-ROW grain BY DESIGN:
     over a fanned dataset source the rendered SQL returns the INFLATED totals
     (NA 700 / EMEA 400 — order 1 counted 3x, order 2 2x), never the deduplicated
     NA 300 / EMEA 400. This is the same mechanism upstream Datus exhibited
-    (Datus-ai/Datus-agent#1426), now owned in-repo: the facade's grain guard
-    rejects fanned sources BEFORE compile (spec rev 5 §13 disposition), so the
-    inflated aggregate is unreachable through define_metric — asserted live on
-    the trap facade below."""
+    (Datus-ai/Datus-agent#1426), now owned in-repo: the governed grain guard
+    rejects fanned served sources (spec rev 5 §13 disposition)."""
     served = build_trap(tmp_path)
     envelope = yaml.safe_load(
         (served / "semantic" / "models" / "trap.yml").read_text(encoding="utf-8")
