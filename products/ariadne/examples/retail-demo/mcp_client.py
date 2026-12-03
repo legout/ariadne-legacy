@@ -118,7 +118,7 @@ async def run(args: argparse.Namespace) -> None:
             for entry in metrics[:-1]:
                 print(f"  {entry['name']}: {entry['description']}")
             hint = metrics[-1]  # spec rev 4 §8.12: the response ends with the routing hint
-            assert isinstance(hint, str) and "define_metric" in hint, "routing hint missing"
+            assert isinstance(hint, str) and "sql(query)" in hint, "routing hint missing"
             print(f"  routing hint: {hint}")
             assert {"gross_margin", "order_count"} <= {m["name"] for m in metrics[:-1]}
 
