@@ -32,6 +32,16 @@ from lumio_wiki.records import (
 _ENTITY_ROLES = ("document:encode", "query:encode", "entity-title-alias-summary-v1")
 
 
+def _entity_guidance(reason: str) -> str:
+    if reason in ("corpus_vectors_unavailable", "lexical_projection_unavailable"):
+        return "Prepare Entity vectors for the authorized Published Version."
+    if reason == "adapter_unavailable":
+        return "Install the optional LanceDB adapter, with embeddings for local text encoding."
+    if reason in ("invalid_query_vector", "query_encoding_denied"):
+        return "Supply a compatible, finite nonzero query-role vector."
+    return "Configure a compatible local Entity policy and encoder, or supply a compatible vector."
+
+
 def _digest(value: object) -> str:
     raw = json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode()
     return hashlib.sha256(raw).hexdigest()

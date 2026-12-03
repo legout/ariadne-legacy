@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import os
 import tempfile
 import time
@@ -39,6 +40,8 @@ from lumio_wiki.community_reports import (
 from lumio_wiki.community_reports import (
     read_report as read_exact_report,
 )
+from lumio_wiki.embeddings import Embedder
+from lumio_wiki.entity_resolution import _entity_candidates, _entity_guidance
 from lumio_wiki.graph_context import (
     GRAPH_CONTEXT_PROJECTION,
     GraphBuilder,
@@ -58,7 +61,13 @@ from lumio_wiki.knowledge_base import (
     KnowledgeBaseError,
 )
 from lumio_wiki.location import KnowledgeBaseSnapshot, PublishedFilesystemLocation
-from lumio_wiki.records import CompiledPage, QueryPlanResult, RetrievalResult
+from lumio_wiki.records import (
+    CompiledPage,
+    EntityPolicy,
+    EntityQueryVector,
+    QueryPlanResult,
+    RetrievalResult,
+)
 
 __all__ = ["QUERY_MODES", "QueryPlanner", "RequestStore"]
 
@@ -70,12 +79,16 @@ MAX_REFINEMENTS = 2
 MAX_EVIDENCE_UNITS = 32
 MAX_EVIDENCE_CHARACTERS = 48_000
 MAX_COMMUNITY_REPORTS = 6
+MAX_QUERY_EMBEDDING_REQUESTS = 6
+MAX_QUERY_EMBEDDING_TOKENS = 2_000
 DEADLINE_SECONDS = 90
 
 _DEFAULT_LIMIT = 5  # KnowledgeBase.retrieve's documented default
 _DEFAULT_LOCAL_DEPTH = 2  # KnowledgeBase.retrieve's graph_max_depth default
 _GRAPH_FIELDS = ("seeds", "scope", "direction", "depth")
-_FIELDS = frozenset({"question", "mode", "limit", "projection", *_GRAPH_FIELDS})
+_FIELDS = frozenset(
+    {"question", "mode", "limit", "projection", "entity_resolution", *_GRAPH_FIELDS}
+)
 _UNAVAILABLE = "passage unavailable for this request"
 
 
@@ -109,7 +122,7 @@ def _validate(understanding: Any) -> dict[str, Any]:
         scope = understanding.get("scope", GRAPH_SCOPE_CANONICAL)
         if not isinstance(scope, str) or scope not in GRAPH_SCOPE_VALUES:
             raise ValueError("scope must be canonical or discovery")
-        return dict(understanding)
+        return _validate_entity_input(understanding, [question])
     seeds = understanding.get("seeds")
     if (
         not isinstance(seeds, list)
@@ -128,7 +141,45 @@ def _validate(understanding: Any) -> dict[str, Any]:
         raise ValueError("depth must be a non-negative integer")
     if "projection" in understanding and understanding["projection"] != GRAPH_CONTEXT_PROJECTION:
         raise ValueError(f"projection must be {GRAPH_CONTEXT_PROJECTION!r}")
-    return dict(understanding)
+    return _validate_entity_input(understanding, seeds)
+
+
+def _validate_entity_input(understanding: Mapping[str, Any], mentions: list[str]) -> dict[str, Any]:
+    request = dict(understanding)
+    if "entity_resolution" not in request:
+        return request
+    if request["mode"] == "global":
+        raise ValueError("global mode does not accept entity_resolution")
+    resolution = request["entity_resolution"]
+    if (
+        not isinstance(resolution, dict)
+        or set(resolution) - {"mode", "query_vectors"}
+        or resolution.get("mode") not in ("lexical", "semantic")
+    ):
+        raise ValueError("entity_resolution requires lexical or semantic mode")
+    if "query_vectors" in resolution:
+        vectors = resolution["query_vectors"]
+        if (
+            resolution["mode"] != "semantic"
+            or not isinstance(vectors, list)
+            or len(vectors) != len(mentions)
+        ):
+            raise ValueError("query_vectors require semantic mode and one entry per mention")
+        vectors = msgspec.convert(vectors, type=list[EntityQueryVector | None])
+        # JSON cannot reliably persist nonfinite numbers across RequestStores. Keep an
+        # invalid value recognizable across retry without sending it to the scorer.
+        for vector in vectors:
+            if vector is not None and not all(map(math.isfinite, vector.values)):
+                vector.values[:] = [0.0] * len(vector.values)
+        request["entity_resolution"] = {**resolution, "query_vectors": msgspec.to_builtins(vectors)}
+    else:
+        vectors = [None] * len(mentions)
+    if any(
+        not mention.strip() and vector is None
+        for mention, vector in zip(mentions, vectors, strict=True)
+    ):
+        raise ValueError("each Entity mention needs nonblank text or a query vector")
+    return request
 
 
 def _visible_set(snapshot: KnowledgeBaseSnapshot) -> str:
@@ -193,6 +244,10 @@ class QueryPlanner:
         *,
         config: Mapping[str, Any] | None = None,
         report_store: str | Path | None = None,
+        entity_store: str | Path | None = None,
+        entity_policy: EntityPolicy | None = None,
+        entity_embedder: Embedder | None = None,
+        entity_token_count: Callable[[str], int] | None = None,
         view: Callable[[KnowledgeBaseSnapshot], Sequence[CompiledPage]] | None = None,
         store: RequestStore | None = None,
         view_identity: str | None = None,
@@ -219,6 +274,8 @@ class QueryPlanner:
         self._view = view
         self._view_identity = view_identity
         self._report_store = Path(report_store) if report_store is not None else None
+        self._entity_store, self._entity_policy = entity_store, entity_policy
+        self._entity_embedder, self._entity_token_count = entity_embedder, entity_token_count
         self._admit, self._retrieve, self._bound = admit, retrieve, bound
         self._check = check
         self._report_text_limit = report_text_limit
@@ -666,10 +723,19 @@ class QueryPlanner:
             if "community_reports" in policy
             else {}
         )
+        embedding = (
+            {
+                "query_embedding_requests": policy["query_embedding_requests"]
+                - ledger.get("query_embedding_requests", 0)
+            }
+            if "query_embedding_requests" in policy
+            else {}
+        )
         return {
             "consumed": dict(ledger),
             "remaining": {
                 **reports,
+                **embedding,
                 "knowledge_operations": policy["knowledge_operations"]
                 - ledger["knowledge_operations"],
                 "refinements": policy["refinements"] - ledger["refinements"],
@@ -725,6 +791,9 @@ class QueryPlanner:
             "fallbacks": [],
             "omitted": [],
         }
+        entity_resolution = "entity_resolution" in request
+        if entity_resolution:
+            plan["entity_resolution"] = []
         evidence: list[RetrievalResult] = []
         context: list[str] = []
         policy = state.get("budget_policy")
@@ -733,6 +802,8 @@ class QueryPlanner:
         try:
             if policy is not None:
                 ledger = state["ledger"]
+                if entity_resolution:
+                    policy.setdefault("query_embedding_requests", MAX_QUERY_EMBEDDING_REQUESTS)
                 if refinement and not pending.get("admitted"):
                     if ledger["refinements"] >= policy["refinements"]:
                         raise _BudgetExhausted(f"refinement limit {policy['refinements']} reached")
@@ -751,12 +822,16 @@ class QueryPlanner:
                     f"request key conflict: {state['key']!r} awaits verification of its "
                     "requested Published Version; resume it"
                 )
-            if self._admit is not None and (pending_admission or mode == "global"):
+            if self._admit is not None and (
+                pending_admission or mode == "global" or entity_resolution
+            ):
                 self._admit(state["published_version"])  # after reservation, before loading
             if pending_admission:
                 state["admission"] = "verified"
                 self._save(state)
             snapshot = self._snapshot(state)
+            if entity_resolution:
+                self._check_entity_namespace(state, snapshot)
             if request.get("projection") == GRAPH_CONTEXT_PROJECTION:
                 self._require_valid_publication(snapshot)
             plan["visible_set"] = state["visible_set"]
@@ -830,6 +905,80 @@ class QueryPlanner:
         self._save(state)
         return result
 
+    def _resolve_entity_mentions(
+        self,
+        state: dict[str, Any],
+        snapshot: KnowledgeBaseSnapshot,
+        request: dict[str, Any],
+        plan: dict[str, Any],
+        mentions: list[str],
+    ) -> tuple[list[str], str | None]:
+        opt_in = request.get("entity_resolution")
+        critical = request["mode"] != "basic"
+        vectors = (
+            opt_in.get("query_vectors", [None] * len(mentions))
+            if opt_in
+            else [None] * len(mentions)
+        )
+        unavailable = None
+        titles = []
+        used = set()
+        for mention, vector in zip(mentions, vectors, strict=True):
+            if opt_in is None:
+                exact = snapshot.knowledge_base.resolve_entity(mention)
+                entity, match = exact.entity, exact.matched_by
+                candidates = [e.id for e in exact.candidates]
+                clarify = entity is None
+            else:
+                self._check_deadline(state)
+                result = _entity_candidates(
+                    snapshot,
+                    mention,
+                    store=self._entity_store,
+                    mode=opt_in["mode"],
+                    policy=self._entity_policy,
+                    embedder=self._entity_embedder,
+                    query_vector=msgspec.convert(vector, EntityQueryVector)
+                    if vector is not None
+                    else None,
+                    critical=critical,
+                    before_encode=lambda text: self._reserve_entity_embedding(state, text),
+                )
+                plan["entity_resolution"].append(msgspec.to_builtins(result))
+                if result.outcome == "capability_unavailable":
+                    unavailable = unavailable or result.reason
+                    guidance = _entity_guidance(result.reason)
+                    used.add(f"Entity resolution unavailable: {result.reason}. {guidance}")
+                if result.outcome == "unresolved_incidental":
+                    plan["fallbacks"].append("unresolved_incidental")
+                used.update(
+                    f"Entity {hit.match_kind} candidates"
+                    for hit in result.candidates
+                    if hit.score is not None
+                )
+                match = result.reason if result.outcome == "seeded_exact" else "semantic"
+                entity = next(
+                    (
+                        hit.entity
+                        for hit in result.candidates
+                        if hit.entity.id == result.seeded_entity_id
+                    ),
+                    None,
+                )
+                clarify = result.outcome == "needs_clarification"
+                candidates = [hit.entity.id for hit in result.candidates] if clarify else []
+            if entity is not None:
+                plan["entity_matches"].append({"seed": mention, "id": entity.id, "match": match})
+                plan["resolved_entity_ids"].append(entity.id)
+                titles.append(entity.title)
+            elif critical and clarify:
+                plan["ambiguous_seeds"].append(
+                    {"seed": mention, "candidates": sorted(set(candidates))}
+                )
+            # Keep completed mentions disclosed even if the next one exhausts the budget.
+            plan["capabilities"].extend(sorted(used - set(plan["capabilities"])))
+        return titles, unavailable
+
     def _run(
         self,
         state: dict[str, Any],
@@ -848,6 +997,12 @@ class QueryPlanner:
             plan["capabilities"].append("zero-index lexical retrieval")
         retrieve: dict[str, Any] = {}
         builder: GraphBuilder | None = None
+        if mode == "basic" and "entity_resolution" in request:
+            _, unavailable = self._resolve_entity_mentions(
+                state, snapshot, request, plan, [request["question"]]
+            )
+            if unavailable is not None:
+                return "capability_unavailable", unavailable
         if mode != "basic":
             scope = request.get("scope", GRAPH_SCOPE_DISCOVERY)
             direction = request.get("direction", GRAPH_DIRECTION_OUTGOING)
@@ -855,6 +1010,15 @@ class QueryPlanner:
                 "depth", DEFAULT_GRAPH_MAX_DEPTH if mode == "path" else _DEFAULT_LOCAL_DEPTH
             )
             plan.update(seeds=request["seeds"], scope=scope, direction=direction, depth=depth)
+            titles, unavailable = self._resolve_entity_mentions(
+                state, snapshot, request, plan, request["seeds"]
+            )
+            if unavailable is not None:
+                return "capability_unavailable", unavailable
+            if plan["ambiguous_seeds"]:
+                return "needs_clarification", "seed does not resolve to exactly one Entity: " + (
+                    ", ".join(item["seed"] for item in plan["ambiguous_seeds"])
+                )
             if request.get("projection") == GRAPH_CONTEXT_PROJECTION:
                 builder = GraphBuilder(
                     snapshot.knowledge_base,
@@ -863,25 +1027,6 @@ class QueryPlanner:
                     direction=direction,
                     max_depth=depth,
                     max_edges=None,
-                )
-            titles = []
-            for seed in request["seeds"]:
-                # Exact Entity ID, redirect, title, then alias; legacy pages never resolve.
-                resolution = snapshot.knowledge_base.resolve_entity(seed)
-                if resolution.entity is None:
-                    plan["ambiguous_seeds"].append(
-                        {"seed": seed, "candidates": sorted(e.id for e in resolution.candidates)}
-                    )
-                    continue
-                entity = resolution.entity
-                plan["entity_matches"].append(
-                    {"seed": seed, "id": entity.id, "match": resolution.matched_by}
-                )
-                plan["resolved_entity_ids"].append(entity.id)
-                titles.append(entity.title)
-            if plan["ambiguous_seeds"]:
-                return "needs_clarification", "seed does not resolve to exactly one Entity: " + (
-                    ", ".join(item["seed"] for item in plan["ambiguous_seeds"])
                 )
             if mode == "path":
                 self._reserve(state)  # the graph step
@@ -1254,6 +1399,31 @@ class QueryPlanner:
             ledger["knowledge_operations"] += 1
             self._save(state)
 
+    def _reserve_entity_embedding(self, state: dict[str, Any], text: str) -> str | None:
+        policy = state.get("budget_policy")
+        if policy is None:
+            return None
+        self._check_deadline(state)
+        ledger = state["ledger"]
+        issued = ledger.get("query_embedding_requests", 0)
+        ceiling = policy["query_embedding_requests"]
+        if issued >= ceiling:
+            raise _BudgetExhausted(f"query embedding request limit {ceiling} reached")
+        try:
+            count = self._entity_token_count(text) if self._entity_token_count is not None else None
+        except Exception:
+            return "tokenizer_unavailable"
+        if type(count) is not int or count < 0:
+            return "tokenizer_unavailable"
+        if count > MAX_QUERY_EMBEDDING_TOKENS:
+            raise _BudgetExhausted(
+                f"query embedding input exceeds {MAX_QUERY_EMBEDDING_TOKENS} tokens"
+            )
+        self._check_deadline(state)
+        ledger["query_embedding_requests"] = issued + 1
+        self._save(state)
+        return None
+
     def _available_operation_ledger(self, state: dict[str, Any]) -> dict[str, Any] | None:
         """Check whether an operation fits without debiting it; None means budget off."""
         policy = state.get("budget_policy")
@@ -1307,7 +1477,16 @@ class QueryPlanner:
         self._require_valid_publication(snapshot)
         return snapshot
 
+    @staticmethod
+    def _check_entity_namespace(state: dict[str, Any], snapshot: KnowledgeBaseSnapshot) -> None:
+        if state.setdefault("entity_namespace", snapshot.namespace) != snapshot.namespace:
+            raise ValueError("request key conflict: the Entity resolution namespace changed")
+
     def _check_projection_binding(self, state: dict[str, Any]) -> None:
+        if "entity_namespace" in state:
+            if self._admit is not None:
+                self._admit(state["published_version"])
+            self._check_entity_namespace(state, self._snapshot(state))
         if state.get("report_set_id") is not None:
             if self._report_store is None:
                 raise ReportUnavailable("artifact_unavailable: no report store is configured")

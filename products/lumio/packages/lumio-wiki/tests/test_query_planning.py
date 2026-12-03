@@ -392,6 +392,9 @@ def test_entity_resolution_query_embedding_budget(valid_publication, tmp_path):
         prepare_entity_vectors,  # type: ignore[attr-defined]
     )
 
+    class Interrupted(BaseException):
+        pass
+
     class Embedder:
         model_info = lw.EmbeddingModelInfo("fixture-v1", 2)
 
@@ -401,7 +404,12 @@ def test_entity_resolution_query_embedding_budget(valid_publication, tmp_path):
 
         def embed(self, texts):
             if self.planner is not None:
-                self.calls.append(self.planner.read("query")["ledger"]["query_embedding_requests"])
+                issued = self.planner.read("query")["ledger"]["query_embedding_requests"]
+                self.calls.append(issued)
+                if issued == 2:
+                    raise Interrupted  # The host stopped after dispatch, before saving a result.
+                if issued == 3:
+                    raise RuntimeError("fixture encoder failure")
             return [[1.0, 0.0] if "Alpha" in text else [0.0, 1.0] for text in texts]
 
     embedder = Embedder()
@@ -447,6 +455,21 @@ def test_entity_resolution_query_embedding_budget(valid_publication, tmp_path):
     assert unavailable.outcome == "capability_unavailable"
     assert unavailable.reason == "tokenizer_unavailable"
     assert embedder.calls == [1]
+
+    completed = planner.resume("query", req)
+    assert completed.plan["entity_resolution"][0]["query_source"] == "product"
+    assert embedder.calls == [1]
+    follow_up = {**req, "seeds": [f"new wording {n}" for n in range(5)]}
+    with pytest.raises(Interrupted):
+        planner.refine("query", follow_up)
+    assert embedder.calls == [1, 2]
+    exhausted = planner.resume("query", req)
+    assert exhausted.outcome == "budget_exhausted"
+    assert "embedding" in exhausted.reason
+    assert exhausted.plan["entity_resolution"][0]["reason"] == "query_encoding_failed"
+    assert planner.read("query")["ledger"]["query_embedding_requests"] == 6
+    assert planner.resume("query", req).plan == exhausted.plan
+    assert embedder.calls == [1, 2, 3, 4, 5, 6]
 
 
 def test_entity_resolution_opt_in_and_cli_trace(publication, tmp_path, capsys):
