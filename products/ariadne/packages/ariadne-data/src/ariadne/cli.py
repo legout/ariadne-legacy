@@ -162,6 +162,12 @@ def build_parser() -> _Parser:
     p = sub.add_parser("approve", parents=[common], help="approve the draft (interactive)")
     p.add_argument("--confirm-mapping", action="append", default=[], metavar="SEL")
     sub.add_parser("status", parents=[common], help="served revision, approval, draft state")
+    target_cmd = sub.add_parser("target", help="inspect or confirm the private retention target")
+    target_sub = target_cmd.add_subparsers(
+        dest="target_command", required=True, parser_class=_Parser
+    )
+    target_sub.add_parser("inspect", parents=[common], help="read local target inventory")
+    target_sub.add_parser("configure", parents=[common], help="confirm a target (interactive)")
 
     p = sub.add_parser("query", parents=[common], help="governed metric query")
     p.add_argument("metric")
@@ -462,6 +468,17 @@ def _dispatch(args: argparse.Namespace, stdin: Any) -> int:
         )
         return _emit(result, args)
     project = Path(args.project).resolve()
+    if command == "target":
+        from ariadne import profile_pair
+
+        if args.target_command == "configure":
+            from ariadne import approve
+
+            approve.require_tty(stdin, sys.stdout)
+            display = sys.stderr if args.json else sys.stdout
+            return _emit(profile_pair.configure_target(project, stdin, display), args)
+        print(json.dumps(profile_pair.inspect_target(project), indent=None if args.json else 2))
+        return 0
     if command == "add":
         from ariadne import authoring_sources
 

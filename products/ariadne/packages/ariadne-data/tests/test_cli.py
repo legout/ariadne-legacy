@@ -1052,8 +1052,73 @@ def test_json_prompts_go_to_stderr_and_stdout_is_only_the_result(tmp_path, capsy
     code = cli(["init", str(fresh), "--json", "--project", str(fresh)], stdin=answers)
     assert code == 0, err.getvalue()
     assert "Git user.name" in err.getvalue() and "Git user.name" not in shown.getvalue()
-    assert json.loads(shown.getvalue())["initialized"] is True
+    initialized = json.loads(shown.getvalue())
+    assert initialized["initialized"] is True
     assert (Path.home() / ".config" / "ariadne").is_dir()  # profiles landed under the test HOME
+
+    # Local inspection must work without the Workspace or a write to project state.
+    for key in tuple(os.environ):
+        if key.startswith("LUMIO_WORKSPACE_"):
+            monkeypatch.delenv(key)
+    state_before = set((fresh / ".ariadne").rglob("*"))
+    shown.seek(0)
+    shown.truncate()
+    assert cli(["target", "inspect", "--project", str(fresh), "--json"]) == 0
+    inventory = json.loads(shown.getvalue())
+    assert inventory["checkout"] == str(fresh)
+    assert inventory["knowledge_base"] == str(fresh / "knowledge")
+    assert inventory["mode"] is None
+    assert inventory["profile"]["namespace"] == initialized["namespace"]
+    assert inventory["profile"]["retention"] == "required"
+    assert inventory["history"] == []
+    assert set((fresh / ".ariadne").rglob("*")) == state_before
+
+    # Init and an unattended invocation cannot select a mode. The terminal
+    # operator must name it and confirm the exact displayed declaration.
+    configure = ["target", "configure", "--project", str(fresh), "--json"]
+    assert cli(configure, stdin=io.StringIO("operator-only\nyes\n")) == 1
+    assert set((fresh / ".ariadne").rglob("*")) == state_before
+    shown.seek(0)
+    shown.truncate()
+    err.seek(0)
+    err.truncate()
+    assert cli(configure, stdin=Tty("operator-only\nyes\n")) == 0, err.getvalue()
+    assert json.loads(shown.getvalue())["mode"] == "operator-only"
+    assert initialized["namespace"] in err.getvalue() and "[yes/no]" in err.getvalue()
+
+    import shutil
+
+    assert (fresh / ".ariadne/target.json").stat().st_mode & 0o777 == 0o600
+    clone = tmp_path / "copied"
+    shutil.copytree(fresh, clone)
+    shown.seek(0)
+    shown.truncate()
+    assert cli(["target", "inspect", "--project", str(clone), "--json"]) == 0
+    assert json.loads(shown.getvalue())["confirmed"] is False
+
+    profile = Path(initialized["profile"])
+    declaration = json.loads(profile.read_text())
+    declaration["artifact_store"]["root"] += "-different"
+    profile.write_text(json.dumps(declaration))
+    shown.seek(0)
+    shown.truncate()
+    inspect = ["target", "inspect", "--project", str(fresh), "--json"]
+    assert cli(inspect) == 0
+    assert json.loads(shown.getvalue())["confirmed"] is False
+    assert not Path(declaration["artifact_store"]["root"]).exists()
+
+    class MovesTarget(Tty):
+        def readline(self, *args):
+            value = super().readline(*args)
+            if value == "yes\n":
+                declaration["artifact_store"]["root"] += "-during-review"
+                profile.write_text(json.dumps(declaration))
+            return value
+
+    prior = (fresh / ".ariadne/target.json").read_bytes()
+    assert cli(configure, stdin=MovesTarget("operator-only\nyes\n")) == 1
+    assert "changed during review" in err.getvalue()
+    assert (fresh / ".ariadne/target.json").read_bytes() == prior
 
     # a normal terminal operator whose STDERR is redirected (not a TTY) is still prompted:
     # the interaction check stays on stdin/stdout, only the prompt text moves
