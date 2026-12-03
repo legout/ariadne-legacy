@@ -283,7 +283,7 @@ third store and no link between them that carries authority.
    shared page-batch writer, as a **tier-K knowledge change** published through B3's
    named `publish` mode under the project's publication grant (0042 §4.1.1–2). With a
    served record, the grant and no unserved knowledge it is searchable within its
-   authorized Lumio scope after validation and marked `unreviewed: true` until
+   authorized Lumio scope after validation and listed as unreviewed (0042 §3.4.8) until
    `ariadne review` countersigns it. Without a served record (the first publication
    needs a TTY, 0042 §4.1.3), without the grant, or with unserved knowledge, the page
    stays pending in the working tree and the result names `ariadne publish`. MCP
