@@ -175,11 +175,11 @@ An explicit association between an identified metric, its knowledge Entity and i
 _Avoid_: title match, Contract Binding, inferred dependency
 
 **Policy Binding**:
-The versioned consumer-owned association naming one required Policy's subject, its applicable operations and, when executable, the existing Core check that actually enforces it. Authored in the integration selector and captured by admission; explanatory records prove no SQL equivalence and no binding grants new authority.
+The versioned consumer-owned association naming one required Policy's subject, its applicable operations and, when executable, the existing Core check that actually enforces it. Authored in the integration selector and captured by admission; explanatory records prove no SQL equivalence and no binding grants new authority. At revision 5 a subject may also be an OSI dataset identity (`osi-dataset:…`, from model and dataset name), bound for `sql` with no enforcement: advisory disclosure only.
 _Avoid_: Policy rule, narrative filter, producer applicability field
 
 **Policy Closure**:
-The complete finite set of required Policies reached through explicit Policy dependencies for a metric in one knowledge snapshot. Provenance citations and navigation links are not Policy dependencies.
+The complete finite set of required Policies reached through explicit Policy dependencies for a metric, or for an OSI dataset's Reference anchor, in one knowledge snapshot. Provenance citations and navigation links are not Policy dependencies.
 _Avoid_: all linked pages, search results, source closure
 
 **Visibility Scope**:
@@ -243,7 +243,7 @@ A human-owned OKF Reference directing business questions to existing definitions
 _Avoid_: executable router, second metric catalog, bounded-context map
 
 **Dataset Overview**:
-An OKF page describing an identified physical source or collection and its related tables. It is not a Semantic Layer dataset or a metric definition.
+An OKF page describing an identified physical source or collection and its related tables. It is not a Semantic Layer dataset or a metric definition, and it is distinct from the OSI dataset identity that a revision-5 Reference anchor names for `sql` Policy disclosure.
 _Avoid_: OSI dataset, semantic model
 
 **Schema Observation**:

@@ -41,7 +41,11 @@ Ariadne ADR-0030, distinct from the shared
 7. **Admission carries the SQL lineage.** Revision-5 admission records every dataset's
    reviewed table lineage and readable Table coverage, so `sql` can disclose Policies
    without opening a source; unavailable mandatory metadata refuses
-   `metadata_unavailable` without hidden names.
+   `metadata_unavailable` without hidden names. A dataset is identified by its OSI
+   model and dataset name (`osi-dataset:…`), not by a collection Dataset Overview; its
+   Policies are candidates for each table in its lineage, never direct table bindings
+   or data-read authority. An incomplete lineage, a stale or duplicate anchor or an
+   unclassified closure member blocks the whole admission.
 
 ## Considered options
 
