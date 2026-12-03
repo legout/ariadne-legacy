@@ -288,6 +288,8 @@ admission) must keep at least one test that proves real behavior.
 
 ## 8. Open decisions (owned by sub-specs)
 
+> **Resolved 2026-12-03 by [spec 0042 r5](2026-11-24-0042-knowledge-changes-review-revert.md) (owner-approved):** the `review` question: `ariadne review [PAGE…]` on a TTY selects pages or takes all.
+
 - A: whether to use the `apache-ossie` Pydantic models or keep plain dict plus JSON Schema.
 - B: Git identity fallback wording; whether `review` can countersign selected pages or
   only all unreviewed pages.
