@@ -1,12 +1,14 @@
 # Specification 0041: Automatic authoring — drafts, imports, Answer Examples, `promote`, `gaps` (C)
 
-**Status:** proposed, revision 2, 2026-11-24. The owner selected the four review
-resolutions below; the complete written revision is not approved. The combined plan
-requires approved B3 and C specifications; execution, integration and publication
-remain separately gated. This is sub-spec C of the
+**Status:** proposed, revision 3, 2026-12-03. Not approved. r3 aligns C with the Saved
+Queries of [spec 0040 r4 §4.7](2026-11-22-0040-one-cli-simple-governance.md) (owner
+decisions 2026-12-03 below) and applies the reconciliation that
+[spec 0042 §9](2026-11-24-0042-knowledge-changes-review-revert.md) requires of this spec.
+The combined plan requires approved B3 and C specifications; execution, integration and
+publication remain separately gated. This is sub-spec C of the
 [approved umbrella spec 0037 r2](2026-11-18-0037-simple-ariadne.md) and builds on the
-[approved spec 0040 r3](2026-11-22-0040-one-cli-simple-governance.md) (B1 in review; B2 is
-planned next; B3 lands in the same candidate as C).
+approved spec 0040 r4 (B1 landed; B2 in execution as #338; Saved Queries are candidate S,
+#343–#345; B3 lands in the same candidate as C).
 
 **Owner decisions (Pi conversation 2026-11-24):**
 
@@ -27,6 +29,15 @@ planned next; B3 lands in the same candidate as C).
   unreviewed marker come from the B3 spec.
 - **One candidate.** Drafting/imports, Examples, `promote` and `gaps` land in one
   candidate together with B3, after B2.
+
+**Owner decisions on Saved Queries (Pi conversation 2026-12-03):**
+
+- **Saved Query → Example:** an explicit route, `save-example --saved NAME`. It copies
+  the exact stored text; consent, intended meaning and excerpt stay mandatory (§4.1).
+- **`promote --saved NAME`:** a Saved Query is a `promote` input next to `--example`
+  and `--last` (§4.2).
+- **`gaps` marks** a recurring shape that a visible Saved Query already covers instead
+  of reporting it as a gap. The `context` contract of 0040 §4.8 stays unchanged (§4.3).
 
 **Review resolutions (owner, Pi conversation 2026-11-24):** preview may use exact
 already-granted identities before calculation approval; `promote` refuses shapes that
@@ -97,8 +108,8 @@ ariadne gaps                          # C: recurring normalized SQL shapes
 | --- | --- |
 | `draft [SOURCE…] [--with-seed-notes] [--with-documents FILE…]` | §3.3–3.4: draft granted, unmodeled sources; add enrichment only within the operator's disclosure allowlist. The flags select optional text inputs, not permissions. |
 | `import ossie\|dbt\|cube\|snowflake\|databricks\|auto-ontology <file> [--name N]` | §3.5: convert one file to Ossie 0.3 documents and write them as `model` edits into the active draft. |
-| `save-example [--file PATH]` | §4.1: submit a consented Example; read submission from stdin when no file is supplied. MCP `save_example` keeps its name. |
-| `promote (--example ID \| --last) --name N [--description D]` | §4.2: SQL → one dataset-scoped metric in the active draft. |
+| `save-example [--file PATH] [--saved NAME]` | §4.1: submit a consented Example; read submission from stdin when no file is supplied. `--saved` takes the SQL from a Saved Query. MCP `save_example` keeps its name and gains `saved`. |
+| `promote (--example ID \| --saved NAME \| --last) --name N [--description D]` | §4.2: SQL → one dataset-scoped metric in the active draft. |
 | `gaps [--since D] [--min-count N]` | §4.3: read-only report over the run log. |
 
 Rules that follow from 0040 §3.1: text by default, JSON with `--json`; calculation
@@ -198,11 +209,13 @@ approves.
    schema; the requirement is that the reviewer can tell model text from statistics.)
    Do not retain request bodies, credentials or unaccepted model output as provenance.
 7. **Documents are not distilled by the drafter.** `add notes.md` uses Lumio native
-   intake and B3's knowledge-only route, not the calculation draft. Text/Markdown are
-   native; PDF/DOCX use Lumio's optional document converters. An unsupported format or
-   missing converter refuses with the reason. Publication after validation preserves
-   scoped visibility and required original retention (spec 0035); `ariadne review`
-   countersigns the unreviewed page via B3.
+   intake and the named `publish` mode of 0042 §4.1.1, not the calculation draft.
+   Text/Markdown are native; PDF/DOCX use Lumio's optional document converters. An
+   unsupported format or missing converter refuses with the reason. Publication after
+   validation runs under the publication grant and preserves scoped visibility and
+   required original retention (spec 0035); without a served record or the grant the
+   page stays pending and the result names `ariadne publish` (0042 §4.1.2–3).
+   `ariadne review` countersigns the unreviewed page.
 
 ### 3.5 Imports
 
@@ -223,6 +236,31 @@ approves.
 
 ## 4. Answer Examples, `promote`, `gaps`
 
+### 4.0 Saved Queries and Answer Examples: one store per purpose
+
+The two are separate artifacts with separate stores, tiers and authority. C adds no
+third store and no link between them that carries authority.
+
+| | Saved Query (0040 §4.7, candidate S) | Answer Example (§4.1) |
+| --- | --- | --- |
+| Purpose | run the same SQL again | method reference for a question |
+| Store | private `.ariadne/saved_queries.json`; shared `queries/<name>.sql`+`.yaml` | one native page under `knowledge/answer-examples/` |
+| Tier | private: none (never served); shared: calculation content, served after `approve` | knowledge change (tier K, B3), served `unreviewed` until `review` |
+| Carries | exact SQL, tables read, saved revision, description | question, intended meaning, consent, excerpt, exact SQL as provenance |
+| Retrieval | by name only (`--saved`, `queries list`) | Lumio search, `context` summaries |
+
+1. **The route between them is one-way and a copy.** `save-example --saved NAME` and
+   `promote --saved NAME` read the Saved Query's text at invocation. The Example stores
+   that text; it neither references the Saved Query nor changes when it is later
+   replaced, deleted or shared. Deleting a Saved Query never touches an Example or a
+   metric, and vice versa.
+2. **No implicit conversion.** Saving a query creates no Example; saving an Example
+   creates no Saved Query; `promote` changes neither. A Saved Query never enters
+   `context` or Lumio search (0040 §4.8 is unchanged).
+3. **Lookup.** Every `--saved NAME` in C resolves exactly as 0040 §4.7.5: private scope
+   first, then the shared queries of the served release; an unknown name refuses
+   `saved_query_unknown`. Nothing from the save time is authority.
+
 ### 4.1 `save-example`
 
 1. `ariadne save-example` and MCP `save_example` keep the C4 contract (explicit consent,
@@ -232,10 +270,24 @@ approves.
      `get_metric`/`define_metric` methods; existing history is not rewritten;
    - `promote` reads the Example's SQL, so the stored SQL is the exact submitted text
      (existing `SQL_PROVENANCE_SOURCE` semantics: evidence of what was submitted).
+   - **From a Saved Query** (`--saved NAME`, MCP `save_example(saved=NAME)`): the SQL
+     is the Saved Query's exact stored text, resolved under §4.0.3. It is **run once
+     afresh** through the ordinary `sql` path (0040 §4.7.5) to obtain the tables read,
+     the result summary and the originating served revision; a refused run saves no
+     Example and returns the `sql` refusal. The submission must still supply the
+     question, intended meaning and consent; the Saved Query's description is not
+     consent and is not copied as intended meaning. SQL in the submission together
+     with `--saved` is a usage error.
 2. The Example is authored as one native `knowledge/answer-examples/` page through the
-   shared page-batch writer, as a **tier-K knowledge change**: after validation it is
-   searchable within its authorized Lumio scope and marked `unreviewed: true` until
-   `ariadne review` countersigns it. `context` returns Example summaries by default;
+   shared page-batch writer, as a **tier-K knowledge change** published through B3's
+   named `publish` mode under the project's publication grant (0042 §4.1.1–2). With a
+   served record, the grant and no unserved knowledge it is searchable within its
+   authorized Lumio scope after validation and marked `unreviewed: true` until
+   `ariadne review` countersigns it. Without a served record (the first publication
+   needs a TTY, 0042 §4.1.3), without the grant, or with unserved knowledge, the page
+   stays pending in the working tree and the result names `ariadne publish`. MCP
+   `save_example` follows 0042 §4.5: it publishes only from the operator's local stdio
+   or loopback server; every other deployment submits a pending contribution. `context` returns Example summaries by default;
    exact SQL requires `context --include-sql` or MCP `context(include_sql=true)`.
    The flag neither widens scope nor opts into stale/rejected history. SQL does not
    participate in ranking. Without provenance, report it as not recorded on opt-in;
@@ -249,8 +301,10 @@ approves.
 ### 4.2 `promote`: SQL → one metric draft
 
 **Input:** `--example ID` (SQL and intended meaning from an Example visible in the
-current authorized scope) or `--last` (the latest successful `sql` record in the run
-log). `--last` uses the normalized SQL with literals replaced by `?`; if the log,
+current authorized scope), `--saved NAME` (the exact text of a Saved Query, §4.0.3; its
+description is the default description; literals are preserved as for an Example; an
+unknown name refuses `saved_query_unknown`), or `--last` (the latest successful `sql`
+record in the run log). `--last` uses the normalized SQL with literals replaced by `?`; if the log,
 record or stored SQL is absent, refuse with `sql_unavailable` rather than selecting
 an older record. The same refusal applies to an Example with no SQL. `--name` is
 required; `--description` overrides intended meaning; without either, use no description.
@@ -301,7 +355,7 @@ remain separate; `promote` writes no relationship or calculation approval.
 | `measure_not_on_fact` | any part of the aggregate reads columns of a joined relation | model the measure at its own grain |
 | `multiple_aggregates` | more than one aggregate-valued SELECT item | promote one measure per run |
 | `not_representable` | `INNER JOIN`, ambiguous or extra join path, or unsupported aggregate/grouping/filter lowering | use a planner-representable shape or author the metric explicitly |
-| `literal_required` | redacted value required in the expression, grouping or a filter needed to reproduce a join | use `--example` |
+| `literal_required` | redacted value required in the expression, grouping or a filter needed to reproduce a join | use `--example` or `--saved` |
 | `sql_unavailable` | no successful SQL text at the specified input | run a supported `sql` query or save an Example with SQL |
 
 `promote` never writes a join, a `graph.yml` entry or a relationship. It only emits what
@@ -319,13 +373,21 @@ the existing compiler already accepts, and `validate` re-checks it.
    is unavailable, report no verified match. A match does not prove business meaning,
    execution or literal equality. Report metric coverage as **unknown** in C; merely
    having metrics on the same datasets is not a match.
-3. Default order: count descending; `--min-count` defaults to 2; `--since` bounds the
+3. **Saved Query coverage.** A group whose normalized SQL (0040 §4.5.3 normalization of
+   the stored text, computed at report time) and relation set equal those of a Saved
+   Query visible to this checkout (its private scope, then the served shared queries)
+   is listed under **covered by saved query** with `{name, scope}`, not as a gap. The
+   run log is not changed and no query is executed. A Saved Query whose text cannot be
+   normalized covers nothing. Coverage is a shape match, not proof of meaning.
+4. Default order: count descending; `--min-count` defaults to 2; `--since` bounds the
    window. Retention and `run_log.enabled` are B2's (0040 §4.5). Show normalized SQL
-   only, never question text, literals or stored Example SQL.
-4. It changes nothing: no retrieval, model or Example is changed. Suggest promotion
-   by a visible matching Example ID only when its query shape is supported, with a
-   reminder to check its meaning. Otherwise tell the operator to rerun the intended
-   query and explicitly save it. Never suggest `--last` for an arbitrary group.
+   only, never question text, literals, stored Example SQL or stored Saved Query text;
+   a Saved Query appears by name and scope only.
+5. It changes nothing: no retrieval, model, Example or Saved Query is changed. Suggest
+   promotion by a covering Saved Query name (`promote --saved`), else by a visible
+   matching Example ID, only when the query shape is supported, with a reminder to
+   check its meaning. Otherwise tell the operator to rerun the intended query and save
+   it (`sql --save` or `save-example`). Never suggest `--last` for an arbitrary group.
 
 ## 5. Invariants
 
@@ -346,11 +408,14 @@ the existing compiler already accepts, and `validate` re-checks it.
    the grain guard.
 6. **Examples stay method references.** Reuse performs a fresh sanctioned query; an
    Example becomes a metric only through an explicit `promote` and an `approve`.
-7. **The run log stays without values.** `gaps` and `promote --last` are read-only
+7. **One store per purpose.** Saved Queries and Answer Examples keep separate stores,
+   tiers and authority (§4.0). Moving SQL between them is an explicit copy; neither is
+   created, changed or deleted as a side effect of the other or of `promote`.
+8. **The run log stays without values.** `gaps` and `promote --last` are read-only
    consumers.
-8. **A failed import, `draft` batch or `promote` writes nothing.** Each successful
+9. **A failed import, `draft` batch or `promote` writes nothing.** Each successful
    command with edits updates the draft atomically once under 0040 §3.3.
-9. **Reproducibility:** deterministic draft edits and promotion results are reproducible
+10. **Reproducibility:** deterministic draft edits and promotion results are reproducible
    for the same inputs and authored baseline. LLM enrichment is not and is labeled.
 
 ## 6. Acceptance examples
@@ -414,6 +479,22 @@ the existing compiler already accepts, and `validate` re-checks it.
 14. **Unchanged guards.** The existing grain/fan-out, containment, read-only and
     redaction tests pass untouched; expected numbers come from the existing independent
     oracles.
+15. **Saved Query → Example.** After `sql "SELECT status, SUM(amount) FROM
+    retail.main.orders GROUP BY status" --save by_status`, `save-example --saved
+    by_status` with a consented question yields one Example whose opt-in
+    `provenance.sql.text` equals the saved text byte for byte; `queries show by_status`
+    is unchanged. Replacing or deleting `by_status` afterwards leaves the Example's SQL
+    unchanged. After an approval drops `orders` from the served release, `save-example
+    --saved by_status` refuses `relation_not_served` and writes no page. An unknown
+    name refuses `saved_query_unknown`.
+16. **`promote --saved`.** `promote --saved by_status --name revenue_by_status` writes
+    the same metric as AC10 and leaves the Saved Query unchanged. A Saved Query with
+    `WHERE status = 'paid'` keeps the literal (no `literal_required`), unlike `--last`
+    on the same run.
+17. **`gaps` with a Saved Query.** The AC13 shape saved as `by_status` is listed under
+    covered by saved query with `{name: by_status, scope: private}`, is not a gap, and
+    the suggestion is `promote --saved by_status`; the saved text is not shown. After
+    `queries delete by_status`, the same log yields the AC13 gap again.
 
 ## 7. Artifact reconciliation
 
@@ -427,17 +508,20 @@ the existing compiler already accepts, and `validate` re-checks it.
 - **At delivery:** mark the old Example write methods in specs 0007/0023 as historical
   (existing records remain readable), and update the harness-drafting passages of
   spec 0024's onboarding and the packaged skill. The plan lists the exact passages.
+- **Spec 0040 §4.7.9** ("turning a saved query into a metric (that is `promote`, spec
+  0041)") is satisfied by §4.2's `--saved`; no 0040 change is needed.
 - **Vocabulary:** Ariadne's glossary records *Deterministic Draft*, *Enrichment*,
   *SQL-to-Metric Draft*, *Gap Report* and the changed role of *Authoring Agent* and
-  *Seed Notes*. Do not use the legacy *Promotion* term for SQL-to-metric drafting.
+  *Seed Notes*, and distinguishes *Saved Query* from *Answer Example* (§4.0). Do not use the legacy *Promotion* term for SQL-to-metric drafting.
 
 ## 8. Delivery and verification
 
 - **B3 and C land as one candidate** with one plan, one worktree, one independent
   review and one full CI gate (owner decision 2026-11-24). The plan references the B3
   spec and this spec as its sources; both must be approved before it is written.
-- The candidate starts after B2 lands: it needs `sql`, the run log and `context`
-  (0040 §4) for §4, and it carries no part of B2.
+- The candidate starts after B2 and candidate S land: it needs `sql`, the run log and
+  `context` (0040 §4) and the Saved Query store and lookup (0040 §4.7, S1–S2) for §4,
+  and it carries no part of B2 or S.
 - The LLM stub of §6.7 is a local test double; no real provider is called in CI.
 - Converter extras are built and import-tested in CI with pinned converter versions;
   the Wide World Importers export is a committed fixture.
@@ -446,9 +530,10 @@ the existing compiler already accepts, and `validate` re-checks it.
 ## 9. Resolved decisions and the remaining prerequisite
 
 - **Resolved 2026-11-24:** B3 lands with C; one candidate.
-- **Prerequisite:** the B3 spec (tier K, `review`/`revert`, workspace) must be written
-  and approved before the combined plan. It must specify the isolated publication,
-  version and authorization route §3.4.7 and §4.1 rely on, without changing a pinned
+- **Resolved 2026-12-03:** Saved Queries and Examples, §4.0; the candidate follows S.
+- **Prerequisite:** the B3 spec 0042 (tier K, `review`/`revert`, workspace, publication
+  grant) must be approved before the combined plan. §3.4.7 and §4.1 rely on its named
+  `publish` route, grant and §4.5 deployment rule, without changing a pinned
   analytics/Policy association or widening visibility.
 
 ## 10. Capture checkpoint
@@ -456,7 +541,7 @@ the existing compiler already accepts, and `validate` re-checks it.
 - **Vocabulary:** §7.
 - **Decisions:** ADR-0031, 0032, 0033.
 - **Behavior:** §3–§5; acceptance examples §6.
-- **Uncertainty:** the B3 spec is the open prerequisite (§9). The plan will check the
+- **Uncertainty:** approval of the B3 spec 0042 is the open prerequisite (§9). The plan will check the
   provenance field (§3.4.6), bare `draft` dispatch alongside B1's subcommands, and
   optional dependencies for native document intake and converter fixtures.
 

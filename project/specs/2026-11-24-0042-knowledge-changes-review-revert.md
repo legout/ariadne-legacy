@@ -638,9 +638,11 @@ Policy page `knowledge/policies/recognized-revenue.md`, one ordinary guide
   - spec 0019's `ariadne review` (the retired pre-admission walkthrough) is superseded;
     the name now means countersignature;
   - umbrella 0037 §4 B tier-K paragraph stands; §8's `review` question is resolved.
-- **Spec 0041 at approval:** §3.4.7 and §4.1 name the publication grant, the pending
-  outcome without it or without a served record, and §4.5's deployment rule for
-  `save_example`, and drop their "via B3" wording.
+- **Spec 0041:** done in 0041 r3 (2026-12-03): §3.4.7 and §4.1 name the publication
+  grant, the pending outcome without it or without a served record, and §4.5's
+  deployment rule for `save_example`; the "via B3" wording is gone. Shared Saved
+  Queries (`queries/`, 0040 §4.7) are non-page paths and therefore calculation changes
+  under §3.3.
 - **At landing:** #89 and #90 get a note that the browser review of knowledge changes is
   delivered here; their remaining scope is the calculation approval and binary formats.
 - **CONTEXT.md (Ariadne):** add *Knowledge Change*, *Calculation Change*, *Pinned Page*,
