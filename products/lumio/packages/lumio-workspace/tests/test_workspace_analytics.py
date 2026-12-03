@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import io
 import json
 import os
 import sqlite3
@@ -15,7 +16,16 @@ from threading import Barrier, BrokenBarrierError, Thread
 
 import duckdb
 import pytest
-from ariadne import admission, authoring_edits, authoring_sources, draft, execution, proposals
+from ariadne import (
+    admission,
+    authoring_edits,
+    authoring_sources,
+    catalog_evidence,
+    draft,
+    execution,
+    profile_pair,
+    proposals,
+)
 from ariadne import sources as native_sources
 from ariadne.authoring import AuthoringProject
 from lumio_wiki.artifact_store import LocalDirectoryArtifactStore, retain_artifact
@@ -289,6 +299,32 @@ COMPUTATION_ENTITY = "entity:retail-sales-orders-revenue-computation"
 MODEL_DIGEST = hashlib.sha256(MODEL.encode("utf-8")).hexdigest()
 
 
+class _Tty(io.StringIO):
+    def isatty(self):
+        return True
+
+
+def _private_profile(root: Path) -> Path:
+    """The required-retention private profile (one per test root; identical rewrites)."""
+    private = root / "private"
+    (private / "registry").mkdir(parents=True, exist_ok=True)
+    (private / "artifacts").mkdir(exist_ok=True)
+    profile = private / "profile.json"
+    profile.write_text(
+        json.dumps(
+            {
+                "schema_version": 1,
+                "namespace": NAMESPACE,
+                "source_registry": str(private / "registry"),
+                "retention": "required",
+                "artifact_store": {"kind": "local", "root": str(private / "artifacts")},
+            }
+        ),
+        encoding="utf-8",
+    )
+    return profile
+
+
 def _retain_model(profile: Path) -> None:
     """Register and retain the model original in the profile's registry/store."""
     settings = json.loads(profile.read_text(encoding="utf-8"))
@@ -306,7 +342,9 @@ def _retain_model(profile: Path) -> None:
     assert retained == MODEL_DIGEST
 
 
-def _native_baseline(root: Path) -> tuple[Path, AuthoringProject, dict, str]:
+def _native_baseline(
+    root: Path, *, support_revision: int = 2
+) -> tuple[Path, AuthoringProject, dict, str]:
     project = root / "proj"
     project.mkdir(parents=True)
     _sqlite(
@@ -317,17 +355,23 @@ def _native_baseline(root: Path) -> tuple[Path, AuthoringProject, dict, str]:
     cancellation = CANCELLATION.replace("visibility: public", "visibility: internal").replace(
         "lifecycle: approved", "lifecycle: approved\nsynthetic: true"
     )
+    control = CONTROL
+    if support_revision == 5:
+        control = control.replace("ontology:", "  - name: datasets\n  - name: tables\nontology:")
+        control += "    dataset: {}\n    table: {}\n"
     files = {
         "ariadne.yaml": (
             "sources:\n  - name: orders\n    type: sqlite\n    path: data/baseline.sqlite\n"
         ),
         "data/seed_notes.md": "# Seed notes\n\nCompleted orders enter recognized revenue.\n",
         "semantic_layer/models/retail_sales.yml": MODEL,
-        "knowledge/lumio.yaml": CONTROL,
+        "knowledge/lumio.yaml": control,
         "knowledge/metrics/retail-revenue.md": METRIC,
         "knowledge/policies/retail-return-policy.md": RETURN_POLICY,
         "knowledge/policies/cancelled-orders.md": cancellation,
-        "context_integration.yaml": SELECTOR,
+        "context_integration.yaml": SELECTOR.replace(
+            "support_revision: 2", f"support_revision: {support_revision}"
+        ),
     }
     for relative, content in files.items():
         path = project / relative
@@ -352,7 +396,28 @@ def _native_baseline(root: Path) -> tuple[Path, AuthoringProject, dict, str]:
     _git(project, "add", "--", *files, str(manifest.relative_to(project)))
     _git(project, "commit", "-q", "-m", "synthetic native baseline")
     api = AuthoringProject(project)
-    started = api.start_proposal()
+    if support_revision == 5:
+        # Required retention: the operator confirms the target and opens the draft at a
+        # terminal, so generated catalog citations get their reviewed exact originals.
+        profile = _private_profile(root.parent)
+        sibling = profile_pair.sibling_path(profile)
+        settings = profile_pair.default_sibling("synthetic")
+        settings["publication_destination"] = str(root.parent / "published")
+        settings["visibility_scope"] = ["internal"]
+        profile_pair.write_private(sibling, json.dumps(settings))
+        profile_pair.record(project, profile, sibling)
+        profile_pair.configure_target(project, _Tty("operator-only\nyes\n"), _Tty())
+        draft.open_draft(project, origin="operator")
+        record = proposals._load_record(
+            project, json.loads((project / draft.DRAFT_REL).read_text())["proposal"]
+        )
+        started = {
+            "proposal": record["id"],
+            "base_revision": record["base_revision"],
+            "candidate_revision": record["candidate_revision"],
+        }
+    else:
+        started = api.start_proposal()
     resolved, digest = authoring_sources.candidate_sources(project, started["candidate_revision"])
     assert resolved is not None and digest is not None
     authoring_sources.grant_candidate(
@@ -362,7 +427,36 @@ def _native_baseline(root: Path) -> tuple[Path, AuthoringProject, dict, str]:
         digest,
         by="human:test-operator",
     )
-    return project, api, started, started["candidate_revision"]
+    revision = started["candidate_revision"]
+    if support_revision == 5:
+        # Finalize the native Computation so the reviewed original has a valid target.
+        api.validate_proposal(started["proposal"], revision)
+        captured = catalog_evidence.capture(
+            project,
+            [{"source": "orders", "catalog": "orders", "schema": "main", "table": "orders"}],
+            _Tty("yes\nyes\n"),
+            _Tty(),
+        )
+        assert {item["source_id"] for item in captured["retained"]} == {
+            "catalog-orders-main-orders",
+            "catalog-orders-main",
+        }
+        tree = project / proposals.WORKTREES_REL / started["proposal"]
+        (table_page,) = (tree / "knowledge" / "tables").glob("*.md")
+        edited = api.edit_pages_batch(
+            started["proposal"],
+            captured["revision"],
+            [
+                {
+                    "path": table_page.relative_to(tree).as_posix(),
+                    "content": table_page.read_text().replace(
+                        "visibility: public", "visibility: internal", 1
+                    ),
+                }
+            ],
+        )
+        revision = edited["revision"]
+    return project, api, started, revision
 
 
 def _decide(review: ReviewService, reviewer: Actor, task_id: str) -> dict:
@@ -496,6 +590,7 @@ def _xlsx_service(tmp_path: Path, project: Path):
     "lifecycle_case",
     [
         "journey",
+        "sql_scope",
         "sample_budget_on",
         "joiner_reject",
         "busy_reuse",
@@ -528,29 +623,16 @@ def _xlsx_service(tmp_path: Path, project: Path):
 def test_source_grant_and_combined_review_gate_pinned_query(tmp_path, monkeypatch, lifecycle_case):
     # A real integrated admitted baseline is fixture setup. The journey below
     # adds a new SQLite source through the service, never through fixture SQL.
-    project, api, started, revision = _native_baseline(tmp_path / "baseline")
+    sql_scope = lifecycle_case == "sql_scope"
+    project, api, started, revision = _native_baseline(
+        tmp_path / "baseline", support_revision=5 if sql_scope else 2
+    )
     validated = api.validate_proposal(started["proposal"], revision)
     assert validated["ok"] is True, validated["errors"]
     native_review = api.review_proposal(started["proposal"])
     destination = tmp_path / "published"
     private = tmp_path / "private"
-    registry = private / "registry"
-    artifacts = private / "artifacts"
-    registry.mkdir(parents=True)
-    artifacts.mkdir()
-    profile = private / "profile.json"
-    profile.write_text(
-        json.dumps(
-            {
-                "schema_version": 1,
-                "namespace": NAMESPACE,
-                "source_registry": str(registry),
-                "retention": "required",
-                "artifact_store": {"kind": "local", "root": str(artifacts)},
-            }
-        ),
-        encoding="utf-8",
-    )
+    profile = _private_profile(tmp_path)
     _retain_model(profile)
     overall = admission.overall_review(
         project,
@@ -661,6 +743,87 @@ def test_source_grant_and_combined_review_gate_pinned_query(tmp_path, monkeypatc
 
     monkeypatch.setattr(execution, "build_connection", spy)
     monkeypatch.setattr(native_sources, "build_connection", spy)
+
+    if sql_scope:
+        resource = native_sources.table_resource("orders", "orders", "main", "orders")
+        # Reuse the admitted source without opening it at either preparation or review.
+        bindings.write_text(
+            json.dumps(
+                {
+                    "baseline": [
+                        {"name": "orders", "type": "sqlite", "path": "data/baseline.sqlite"},
+                    ]
+                }
+            ),
+            encoding="utf-8",
+        )
+        token = state.issue_local_credential("contributor", "api", expires_at=1_800_000_000)[1]
+        headers = {
+            "Authorization": f"Bearer {token}",
+            "Accept": "application/json, text/event-stream",
+            "MCP-Protocol-Version": "2025-06-18",
+        }
+
+        def tool_call(name, arguments):
+            with TestClient(create_app(config), base_url="https://workspace.test") as client:
+                response = client.post(
+                    "/mcp",
+                    headers=headers,
+                    json={
+                        "jsonrpc": "2.0",
+                        "id": 1,
+                        "method": "tools/call",
+                        "params": {"name": name, "arguments": arguments},
+                    },
+                )
+            assert response.status_code == 200, response.text
+            return response.json()["result"]
+
+        prepared = tool_call(
+            "prepare_data_source",
+            {
+                "retry_key": "reviewed-sql-scope",
+                "project": "retail",
+                "source": "baseline",
+                "table": "orders",
+                "business_questions": ["How many orders?"],
+                "sql_table_resource": resource,
+            },
+        )
+        assert not prepared["isError"], prepared
+        task = prepared["structuredContent"]["task_id"]
+        arguments = {
+            "project": "retail",
+            "source_task_id": task,
+            "operation": "sql",
+            "request": {"query": "SELECT count(*) AS n FROM orders.main.orders"},
+        }
+        pending = tool_call("query_data", arguments)
+        assert pending["isError"]
+        assert pending["structuredContent"]["error"]["code"] == "data_grant_missing"
+        assert not opened
+
+        context = review.get(reviewer, task)
+        page = unescape(render_review(context, None))
+        assert resource in page and "orders.main.orders" in page
+        review.decide(reviewer, task, context.action_digest, "approve")
+        assert not opened
+        answer = tool_call("query_data", arguments)
+        assert not answer["isError"], answer
+        assert answer["structuredContent"]["governed"] is False
+        assert answer["structuredContent"]["rows"] == [{"n": 3}]
+        # Same source, unreviewed table: refused by name before binding or reading.
+        opened.clear()
+        other = {**arguments, "request": {"query": "SELECT count(*) FROM orders.main.entries"}}
+        refused = tool_call("query_data", other)
+        assert refused["isError"]
+        error = refused["structuredContent"]["error"]
+        assert error["code"] == "data_grant_missing" and "orders.main.entries" in error["message"]
+        assert refused["structuredContent"]["rows"] == []
+        # The retired ad-hoc operations report operation_removed, never reroute.
+        removed = tool_call("query_data", {**arguments, "operation": "query_records"})
+        assert removed["structuredContent"]["error"]["code"] == "operation_removed"
+        return
 
     rejected = analytics.prepare_data_source(
         contributor,
@@ -1889,23 +2052,7 @@ def test_knowledge_only_contribution_needs_no_data_grant(tmp_path, monkeypatch):
     native_review = api.review_proposal(proposal["proposal"])
     destination = tmp_path / "published"
     private = tmp_path / "private"
-    registry = private / "registry"
-    artifacts = private / "artifacts"
-    registry.mkdir(parents=True)
-    artifacts.mkdir()
-    profile = private / "profile.json"
-    profile.write_text(
-        json.dumps(
-            {
-                "schema_version": 1,
-                "namespace": NAMESPACE,
-                "source_registry": str(registry),
-                "retention": "required",
-                "artifact_store": {"kind": "local", "root": str(artifacts)},
-            }
-        ),
-        encoding="utf-8",
-    )
+    profile = _private_profile(tmp_path)
     _retain_model(profile)
     overall = admission.overall_review(
         project,

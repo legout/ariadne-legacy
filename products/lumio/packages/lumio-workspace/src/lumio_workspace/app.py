@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import html
+import json
 import logging
 import os
 import secrets
@@ -38,6 +39,7 @@ from mcp.server.auth.settings import AuthSettings
 from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 from mcp.server.transport_security import TransportSecuritySettings
+from mcp.types import CallToolResult, TextContent
 from pydantic import AnyHttpUrl
 from starlette.datastructures import Headers, MutableHeaders
 from starlette.requests import Request
@@ -363,6 +365,13 @@ def _env_flag(name: str) -> bool:
 def _optional_path(name: str) -> Path | None:
     value = os.environ.get(name)
     return Path(value) if value else None
+
+
+def _query_refusal() -> type[Exception]:
+    """Core's refusal type, imported lazily like the rest of the analytics producer."""
+    from ariadne.query_results import QueryResultError
+
+    return QueryResultError
 
 
 def _analytics_configured(config: WorkspaceConfig) -> bool:
@@ -1150,8 +1159,10 @@ def create_app(config: WorkspaceConfig, *, token_verifier: TokenVerifier | None 
         business_questions: list[str],
         upload_id: str | None = None,
         sheets: list[str] | None = None,
+        sql_table_resource: str | None = None,
     ) -> dict[str, Any]:
-        """Stage an operator-bound or privately uploaded source without opening data."""
+        """Stage an operator-bound or privately uploaded source without opening data.
+        ``sql_table_resource`` proposes one exact table for human SQL-scope review."""
         actor = _actor()
         if not state.permits(config.workspace_id, actor, "contribute"):
             raise WorkspaceError("workspace contribution is not available")
@@ -1165,6 +1176,7 @@ def create_app(config: WorkspaceConfig, *, token_verifier: TokenVerifier | None 
                 business_questions=business_questions,
                 upload_id=upload_id,
                 sheets=sheets,
+                sql_table_resource=sql_table_resource,
             )
         except ValueError as exc:
             raise WorkspaceError(str(exc)) from exc
@@ -1187,7 +1199,8 @@ def create_app(config: WorkspaceConfig, *, token_verifier: TokenVerifier | None 
         operation: str,
         request: dict,
     ) -> dict[str, Any]:
-        """Query a pinned native release after checking the caller's complete source-set grant."""
+        """Query a pinned native release after checking the caller's complete source-set grant.
+        ``sql`` takes ``{query}`` and needs the reviewed SQL table scope."""
         actor = _actor()
         if not state.permits(config.workspace_id, actor):
             raise WorkspaceError("workspace access is not available")
@@ -1195,6 +1208,14 @@ def create_app(config: WorkspaceConfig, *, token_verifier: TokenVerifier | None 
             return analytics_service().query_data(
                 actor, project, source_task_id, operation, request
             )
+        except _query_refusal() as exc:  # isError with the structured refusal body
+            # MCPServer passes a returned CallToolResult through untouched.
+            refused = CallToolResult(
+                content=[TextContent(type="text", text=json.dumps(exc.refusal()))],
+                structured_content=exc.refusal(),
+                is_error=True,
+            )
+            return refused  # type: ignore[return-value]
         except ValueError as exc:
             raise WorkspaceError(str(exc)) from exc
 

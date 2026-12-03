@@ -1128,18 +1128,31 @@ class QueryRuntime:
         *,
         admission_record: dict | None = None,
         authorize_table=None,
+        authorize_path=None,
         response_measure=None,
     ) -> dict:
-        """Guard a caller SELECT before binding it on a request-owned locked session."""
+        """Guard a caller SELECT before binding it on a request-owned locked session.
+        ``authorize_path(path, source)`` sees each folded qualified path and its served
+        source before any source opens; ``authorize_table`` sees exact table references."""
         from ariadne import run_log
 
         with run_log.capture(project, "sql") as run:
             return run.finish(
-                cls._sql(project, query, admission_record, authorize_table, response_measure, run)
+                cls._sql(
+                    project,
+                    query,
+                    admission_record,
+                    authorize_table,
+                    authorize_path,
+                    response_measure,
+                    run,
+                )
             )
 
     @staticmethod
-    def _sql(project, query, admission_record, authorize_table, response_measure, run):
+    def _sql(
+        project, query, admission_record, authorize_table, authorize_path, response_measure, run
+    ):
         from ariadne import adhoc_sql, lumio_context, sources
 
         root = Path(project).resolve()
@@ -1182,6 +1195,8 @@ class QueryRuntime:
                 if (src := declared.get(key)) is None:
                     raise QueryResultError("relation_not_served", "SQL relation is not served")
                 names.add(src.name)
+                if authorize_path is not None:
+                    authorize_path(path, src.name)
                 if len(path) == 2 and authorize_table is not None:
                     authorize_table(adhoc_sql.table_ref(sources.file_view_table(src)))
             skipped = admission.binding_states(record, names)

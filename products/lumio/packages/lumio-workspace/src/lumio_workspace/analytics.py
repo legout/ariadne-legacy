@@ -10,11 +10,12 @@ from pathlib import Path
 from typing import Any
 
 import msgspec
-from ariadne import admission, authoring_sources, draft, proposals
+from ariadne import admission, authoring_sources, draft, proposals, query_results
 from ariadne import sources as native_sources
 from ariadne.authoring import AuthoringProject
 from ariadne.contribution_review import check_contribution_commit, review_contribution
 from ariadne.query import QueryRuntime
+from ariadne.query_results import QueryResultError
 from lumio_wiki.ariadne_context import SnapshotUnavailableError
 from lumio_wiki.authoring_journey import (
     CandidateRequest,
@@ -54,6 +55,17 @@ class AnalyticsError(ValueError):
     def __init__(self, message: str, *, code: str = "analytics_error") -> None:
         super().__init__(message)
         self.code = code
+
+
+def _sql_scope(resource: str | None) -> dict | None:
+    """The reviewed SQL restriction as displayed: exact resource and qualified name."""
+    if resource is None:
+        return None
+    source, catalog, schema, table = native_sources.parse_resource(resource)[1]
+    from ariadne.adhoc_sql import table_ref
+
+    ref = table_ref({"catalog": catalog, "schema": schema, "name": table, "resource": resource})
+    return {"source": source, **ref}
 
 
 def _candidate_page(filename: str, markdown: str) -> tuple[str, dict]:
@@ -416,11 +428,20 @@ class AnalyticsService:
         business_questions: list[str],
         upload_id: str | None = None,
         sheets: list[str] | None = None,
+        sql_table_resource: str | None = None,
     ) -> dict:
         self._project(project)
         self._retry(retry_key)
         if not table or not isinstance(business_questions, list):
             raise AnalyticsError("a table and known business questions are required")
+        if sql_table_resource is not None:
+            # Input for the human data-grant review only; it grants nothing by itself.
+            try:
+                kind, _parts = native_sources.parse_resource(sql_table_resource)
+            except ValueError:
+                kind = None
+            if kind != "table":
+                raise AnalyticsError("sql_table_resource must be one canonical table resource")
         if upload_id is None and sheets is not None:
             raise AnalyticsError("sheet selection requires an XLSX upload_id")
         upload_path = None
@@ -437,6 +458,7 @@ class AnalyticsService:
                     "storages": storages,
                     "table": table,
                     "business_questions": business_questions,
+                    "sql_table_resource": sql_table_resource,
                 }
             )
         else:
@@ -470,6 +492,7 @@ class AnalyticsService:
                     "table": table,
                     "business_questions": business_questions,
                     "sheets": sorted(sheets or []),
+                    "sql_table_resource": sql_table_resource,
                 }
             )
         try:
@@ -517,6 +540,12 @@ class AnalyticsService:
                         raise AnalyticsError(
                             "selected-table profiling requires one native source per source handle"
                         )
+                    if (
+                        sql_table_resource is not None
+                        and native_sources.parse_resource(sql_table_resource)[1][0]
+                        != entries[0]["name"]
+                    ):
+                        raise AnalyticsError("sql_table_resource must name a table of this source")
                     try:
                         record, _snapshot = admission.resolve_admission(self.project)
                     except ValueError:
@@ -604,6 +633,7 @@ class AnalyticsService:
                         "native_source": entries[0]["name"],
                         "table": table,
                         "business_questions": business_questions,
+                        "sql_table_resource": sql_table_resource,
                         "native_proposal": started["proposal"],
                         "native_base": started["base_revision"],
                         "native_candidate": proposed["revision"],
@@ -759,13 +789,19 @@ class AnalyticsService:
         current_record = admission.load_current(self.project)
         self._verify_restored_query_ready(current_record)
         record, _snapshot = admission.resolve_admission(self.project)
-        self._grant(
-            actor,
-            source_task_id,
-            project,
+        if operation in ("query_records", "define_metric"):
+            raise query_results.operation_removed(operation)
+        source_set = (
             record.get("sources") or [],
             record.get("source_declaration_digest") or record["source_digest"],
         )
+        pinned = {"commit": record["commit"], "source_digest": record["source_digest"]}
+        if operation == "sql":
+            return {
+                **self._sql(actor, project, source_task_id, source_set, record, request),
+                "pinned": pinned,
+            }
+        self._grant(actor, source_task_id, project, *source_set)
         runtime = QueryRuntime.open_project(self.project, admission_record=record)
         try:
             if operation == "get_metric":
@@ -778,27 +814,58 @@ class AnalyticsService:
                 result = runtime.query_metrics(request)
             elif operation == "query_detail":
                 result = runtime.query_detail(request)
-            elif operation == "query_records":
-                result = runtime.query_records(request)
-            elif operation == "define_metric":
-                result = runtime.define_metric(request)
             else:
                 raise AnalyticsError(
-                    "unsupported analytics operation; use a governed metric/detail, bounded "
-                    "record, or explicit ad-hoc definition"
+                    "unsupported analytics operation; use a governed metric/detail or sql"
                 )
             import asyncio
 
             answer = asyncio.run(result)
         finally:
             runtime.con.close()
-        return {
-            **answer,
-            "pinned": {
-                "commit": record["commit"],
-                "source_digest": record["source_digest"],
-            },
-        }
+        return {**answer, "pinned": pinned}
+
+    def _sql(self, actor, project, task_id, source_set, record, request) -> dict:
+        """Workspace ``sql`` (spec 0040 §4.2.4): the complete-source-set grant plus the one
+        human-reviewed table, both checked before any source opens or binds."""
+        if not isinstance(request, dict) or not isinstance(request.get("query"), str):
+            raise AnalyticsError("sql takes request {query: string}")
+        scope: list[str] = []
+
+        def missing(name: str) -> QueryResultError:
+            return QueryResultError(
+                "data_grant_missing", f"{name} is outside the caller's reviewed SQL data grant"
+            )
+
+        def granted(name: str) -> str:
+            if not scope:
+                try:
+                    operation = self._grant(actor, task_id, project, *source_set)
+                except AnalyticsError:
+                    raise missing(name) from None
+                resource = operation.response.get("sql_table_resource")
+                if not isinstance(resource, str):
+                    raise missing(name)
+                scope.append(resource)
+            return scope[0]
+
+        def authorize_path(path, source):
+            if len(path) == 3:  # attached: never open a provider outside the scope
+                resource = granted(source)
+                if native_sources.parse_resource(resource)[1][0] != source:
+                    raise missing(source)
+
+        def authorize_table(ref):
+            if ref["resource"] != granted(ref["name"]):
+                raise missing(ref["name"])
+
+        return QueryRuntime.sql(
+            self.project,
+            request["query"],
+            admission_record=record,
+            authorize_table=authorize_table,
+            authorize_path=authorize_path,
+        )
 
     def _source_context(self, actor: Actor, operation: Operation) -> AnalyticsReviewContext:
         response = operation.response
@@ -821,6 +888,7 @@ class AnalyticsService:
                 "handle": response["source"],
                 "table": response["table"],
                 "business_questions": response["business_questions"],
+                "sql_scope": _sql_scope(response.get("sql_table_resource")),
                 "resolved_identity": resolved,
                 "source_digest": digest,
                 "approval": approval,
@@ -848,6 +916,7 @@ class AnalyticsService:
             "stage": stage,
             "source_digest": digest,
             "approval_digest": approval.get("approval_digest"),
+            "sql_table_resource": response.get("sql_table_resource"),
         }
         return AnalyticsReviewContext(operation, display, binding, "")
 
