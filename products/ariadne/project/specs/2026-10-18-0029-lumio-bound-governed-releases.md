@@ -206,6 +206,8 @@ activation isolation without calculating revenue again.
 
 ### 1.5 Approved T2 — validated technical Reference and term resolution
 
+**Proposed v5 exception, not yet approved:** [spec 0040's AC15 draft](../../../../project/specs/2026-11-22-0040-one-cli-simple-governance.md#proposed-v5-ac15-amendment--owner-review-required-338) proposes a narrowly semantic OSI dataset Reference anchor. It does not change this approved Reference/mapping contract or grant evidence, mapping, data-read or join authority; owner review is required before the exception takes effect.
+
 Extend the integrated profile subset from `metric, policy` to
 `metric, policy, reference` ONLY after complete native Core validation of every
 newly supported Reference annotation across the captured candidate. Reuse

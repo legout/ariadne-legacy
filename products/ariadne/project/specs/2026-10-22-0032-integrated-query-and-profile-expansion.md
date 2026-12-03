@@ -82,6 +82,8 @@ Analyst role boundaries remain; enabling execution does not grant authoring.
 
 ## 3. Complete physical-source Context coverage
 
+**Proposed v5 exception, not yet approved:** [spec 0040's AC15 draft](../../../../project/specs/2026-11-22-0040-one-cli-simple-governance.md#proposed-v5-ac15-amendment--owner-review-required-338) proposes separately identified OSI dataset Reference anchors, all-dataset static relation lineage and admission visibility. If approved it qualifies §§3–5 and 10.1–10.3 for that narrow v5 variant only; the physical collection Dataset Overview and existing governed operations remain unchanged. Pending owner review, this historical contract remains in force.
+
 Resolve every physical dependency actually consumed by the request to its
 canonical Resource identity in the admitted release. Include lookup tables,
 joined dependencies permitted by the existing operation, and nested sources
