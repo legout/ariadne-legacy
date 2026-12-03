@@ -34,6 +34,8 @@ No backward compatibility with the retired Ariadne Context path, no automatic co
 
 ## 2. One content and authoring path
 
+**Scoped integrated amendment (#338):** [spec 0040](2026-11-22-0040-one-cli-simple-governance.md#approved-catalog-evidence-amendment-338) defines approved catalog originals, their operator review and consistency checks, historical identity resolution, inspection and required-bound-original local backup verification. Existing joint admission and recovery boundaries remain; this is target behavior, not an implementation claim.
+
 New Ariadne projects initialize one Lumio Knowledge Base under the established `knowledge/` subtree and the required Ariadne profile/bindings. OSI, contracts and physical source declarations remain Core artifacts in the same jointly reviewed Content Repository. Knowledge can exist before the first semantic model or metric. Local use does not require deployment of a service; managed workspaces compose the same native operations.
 
 There is no optional switch back to `context_layer/`. Configuration identifies the intended KB, publication destination and profile; it is not a choice between two Context implementations. Explicit namespace/location selection, nonempty-target protection and existing source-retention requirements still apply. Setup does not adopt or overwrite an existing unrelated KB implicitly.

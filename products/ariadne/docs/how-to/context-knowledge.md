@@ -76,14 +76,10 @@ Before preparing selected observed-value metadata, show the owner the exact tabl
 
 ## Retain sources for a managed publication
 
-**Owner-review note (#338):** The whole-source-file instruction for generated
-catalog citations below is the existing historical instruction, but conflicts
-with the owner's selected direction to retain reviewed schema/membership evidence
-without source rows. A [detailed replacement is proposed, not approved](../../../../project/specs/2026-11-22-0040-one-cli-simple-governance.md#proposed-catalog-evidence-amendment-for-owner-review-338).
-Do not treat that draft as implemented or as permission to bypass required
-retention; the integrated required-retention catalog-evidence gap remains blocked
-until the detailed contract is approved and implemented. Historical publications
-and their existing exact bindings must not be rewritten.
+**Approved target, not yet implemented (#338):** The owner approved the
+[exact catalog-evidence contract](../../../../project/specs/2026-11-22-0040-one-cli-simple-governance.md#approved-catalog-evidence-amendment-338).
+Integrated required-retention publication remains blocked until it is implemented;
+do not bypass retention or rewrite historical publications and their bindings.
 
 These are operator actions for a machine-local Lumio profile with
 `retention: required`. Source approval for SQL access does not register or
@@ -94,17 +90,21 @@ retain originals. Core does not register cited sources automatically.
    - a Computation page cites its OSI model, e.g. `retail_sales::revenue`
      cites `model-retail_sales`, whose original is the exact candidate
      `semantic_layer/models/retail_sales.yml` bytes, not a later working copy;
-   - a refreshed Table or Dataset page cites its approved catalog asset
-     (`catalog-<source>-<schema>-<table>` / `catalog-<source>-<schema>`), whose
-     original is the approved source file the refresh read (for a SQLite
-     source, that database file);
+   - a refreshed Table or Dataset Overview cites its exact catalog asset; its
+     original is the approved canonical schema or documented-membership JSON
+     projection, not the database or source file. Capture from the same authorized
+     refresh and have the operator inspect and explicitly approve the exact bytes,
+     identifiers and citation bindings before retention, as the contract specifies;
+     no rows, statistics, paths, credentials, defaults or view SQL belong in it.
+     A historical collision or whole-database lineage blocks publication until a
+     human resolves the identity and approves a new source ID and binding if needed;
    - authored Policy and Metric pages cite their own sources, such as Seed Notes
      or the governing Policy page.
 
    Validate the candidate first: the finalize pass adds the Computation pages
    and their citations.
-2. Use the native operator APIs `SourceRegistry.register_version` and
-   `retain_artifact` with those genuine bytes and the selected private registry
+2. When the approved catalog capture is implemented, use the native operator APIs
+   `SourceRegistry.register_version` and `retain_artifact` with the reviewed exact bytes and the selected private registry
    and artifact store. Derive the content digest from the original bytes;
    retain the same version rather than substituting another file.
 3. Bind the exact page Entity ID, source ID and digest in the native Source

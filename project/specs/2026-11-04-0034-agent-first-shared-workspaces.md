@@ -247,6 +247,8 @@ The index is derived, publication/fingerprint-bound, and never built into an imm
 
 ### 12.3 Original references and access
 
+**Scoped integrated amendment (#338):** [spec 0040](2026-11-22-0040-one-cli-simple-governance.md#approved-catalog-evidence-amendment-338) defines approved generated catalog originals, operator review, exact published inspection and required-bound-original local backup verification. It preserves these access and retention boundaries and historical releases; it is target behavior, not an implementation claim.
+
 From an authorized admitted page, identify an original by page/entity, Source ID and exact Published Version. Resolve the existing private binding and verify returned bytes; never substitute registry-latest, arbitrary hashes or caller-supplied storage paths. Retain all authored source references; do not silently select only the first one. Reader-visible attribution is distinct from private artifact metadata.
 
 Only current workspace members with separate `inspect_source` capability may resolve private original availability or download originals. Review or ordinary read alone does not grant inspection. An ordinary reader may receive a non-secret reference action that still requires authorization when opened; that action conveys no bearer access. Before authorization, do not probe the private store or reveal presence, safe filename, size or digest. Authorized outcomes distinguish not retained, temporarily unavailable, denied backend access, corrupt content and absent historical binding without exposing credentials/object keys. An external URL remains external attribution, not an exact-original substitute.
