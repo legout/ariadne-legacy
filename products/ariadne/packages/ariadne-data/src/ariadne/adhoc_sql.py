@@ -123,30 +123,45 @@ def _shape(value, ctes: frozenset[str] = frozenset()) -> None:
             for entry in value["cte_map"]["map"]:
                 body = entry["value"]
                 name = ident(entry["key"])
-                _shape(body, ctes - {name})
+                _shape(body, ctes)
                 ctes = ctes | {name}
         for key, child in value.items():
             if key != "cte_map":
                 _shape(child, ctes)
 
 
-def _explicit_recursion(sql: str) -> bool:
-    # DuckDB drops the RECURSIVE keyword from a CTE that happens not to recurse.
+def _select_span(sql: str) -> str:
+    # DuckDB's token offsets are bytes, not Python character offsets.
     encoded = sql.encode("utf-8")
-    previous_with = False
-    for start, kind in duckdb.tokenize(sql):
+    tokens = duckdb.tokenize(sql)
+    start, end = 0, len(encoded)
+    seen_statement = previous_with = False
+    for offset, kind in tokens:
         if kind == duckdb.token_type.comment:
             continue
-        keyword = _KEYWORD.match(encoded, start) if kind == duckdb.token_type.keyword else None
+        if kind == duckdb.token_type.operator and encoded[offset] == ord(";"):
+            if not seen_statement:
+                start = offset + 1
+            continue
+        seen_statement = True
+        keyword = _KEYWORD.match(encoded, offset) if kind == duckdb.token_type.keyword else None
         word = keyword[0].lower() if keyword else b""
+        # DuckDB drops RECURSIVE from the tree if the CTE happens not to recurse.
         if previous_with and word == b"recursive":
-            return True
+            raise _unsupported()
         previous_with = word == b"with"
-    return False
+    for offset, kind in reversed(tokens):
+        if kind == duckdb.token_type.comment or (
+            kind == duckdb.token_type.operator and encoded[offset] == ord(";")
+        ):
+            end = offset
+        else:
+            break
+    return encoded[start:end].rstrip(b" \t\r\n\v\f").decode("utf-8")
 
 
-def parse(sql: str, budget=None) -> dict:
-    """Inspect caller text without attaching a source or binding the statement."""
+def parse(sql: str, budget=None) -> tuple[str, dict]:
+    """Return the exact checked SELECT span and tree, without binding or source I/O."""
     try:
         with duckdb.connect(config={"enable_external_access": "false", "threads": 1}) as con:
             with (budget or NoDeadline()).guard(con):
@@ -155,16 +170,17 @@ def parse(sql: str, budget=None) -> dict:
                     raise QueryResultError(
                         "not_one_statement", "SQL requires exactly one statement"
                     )
-                if statements[0].type != duckdb.StatementType.SELECT or _explicit_recursion(sql):
+                if statements[0].type != duckdb.StatementType.SELECT:
                     raise _unsupported()
+                span = _select_span(sql)
                 document = json.loads(
-                    con.execute("SELECT json_serialize_sql(?)", [sql]).fetchall()[0][0]
+                    con.execute("SELECT json_serialize_sql(?)", [span]).fetchall()[0][0]
                 )
                 if document["error"] or len(document["statements"]) != 1:
                     raise _unsupported()
                 tree = document["statements"][0]
                 _shape(tree)
-                return tree
+                return span, tree
     except (duckdb.Error, KeyError, TypeError, RecursionError, UnicodeError, json.JSONDecodeError):
         raise _unsupported() from None
 

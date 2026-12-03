@@ -292,13 +292,23 @@ def test_sanctioned_definitions_stay_usable(name, source, expression, runtime):
 @pytest.mark.parametrize("name,arguments", [("upper", "'ab'"), ("nullif", "0, 0")])
 def test_guard_refuses_a_system_name_shadowed_in_its_session(name, arguments):
     with duckdb.connect() as con:
-        tree = parse(f"SELECT {name}({arguments})")
+        _, tree = parse(f"SELECT {name}({arguments})")
         check_functions(con, tree)
         signature = {"upper": "upper(s)", "nullif": "nullif(a,b)"}[name]
         con.execute(f"CREATE MACRO {signature} AS 'catalog'")
         with pytest.raises(QueryResultError) as raised:
             check_functions(con, tree)
         assert raised.value.code == "sql_function_non_system"
+
+
+def test_guard_uses_the_outer_cte_in_a_shadowing_definition():
+    query = (
+        "WITH x AS (SELECT 2 AS n) "
+        "SELECT * FROM (WITH x AS (SELECT n+3 AS n FROM x) SELECT * FROM x) AS nested"
+    )
+    sql, _ = parse(query)
+    with duckdb.connect() as con:
+        assert con.sql(sql).fetchall() == [(5,)]
 
 
 def test_attached_catalog_shorthand_stays_usable(tmp_path):
