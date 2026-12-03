@@ -665,8 +665,8 @@ def test_s3_destination_refusal_never_echoes_inline_credentials(tmp_path, capsys
 
 def test_s3_revision3_query_operations_serve_full_context_from_bound_release(tmp_path, monkeypatch):
     """#84 final S3 qualification (spec0032 §6, acceptance §8.7) over the
-    parent-owned labelled synthetic SeaweedFS service: the three revision-3
-    query operations run UNCHANGED — their exact authored oracles reused
+    parent-owned labelled synthetic SeaweedFS service: the surviving revision-3
+    detail operation runs UNCHANGED — their exact authored oracles reused
     from the local Q1 tests, never copied — with only the test-fixture
     storage backend changed: every created project declares the
     credential-free Knowledge S3 profile in ariadne.yaml BEFORE its proposal,
@@ -733,10 +733,10 @@ def test_s3_revision3_query_operations_serve_full_context_from_bound_release(tmp
     with monkeypatch.context() as adapter:
         adapter.setattr(local_context, "_p1_project", wrapped_project)
         adapter.setattr(local_context, "preview", wrapped_preview)
+        # The records and ad-hoc legs were retired with their operations (spec 0040
+        # §4.6); lumio_metric_mvp/lumio_local_context assert operation_removed.
         for child_name, test_name in (
             ("detail", "test_integrated_detail_requires_complete_input_context"),
-            ("records", "test_integrated_records_keep_calculation_policies_scoped"),
-            ("adhoc", "test_integrated_ad_hoc_metric_is_unsaved_and_context_bound"),
         ):
             child = tmp_path / child_name
             child.mkdir()
@@ -762,8 +762,7 @@ def test_s3_revision3_query_operations_serve_full_context_from_bound_release(tmp
                     test(child)
 
     # every created project published to its OWN unique in-scope S3 target
-    # through the adapter (the records leg publishes its project twice: A
-    # then B); nothing shared, nothing local
+    # through the adapter; nothing shared, nothing local
     assert destinations
     assert len(set(destinations.values())) == len(destinations)
     seen: dict[Path, int] = {}
@@ -771,12 +770,11 @@ def test_s3_revision3_query_operations_serve_full_context_from_bound_release(tmp
         assert destination in destinations.values()
         seen[project_root] = seen.get(project_root, 0) + 1
     assert set(seen) == set(destinations)
-    assert any(count > 1 for count in seen.values())  # the reused A/B leg
     # the descriptors prove the REAL S3 publications: the digest-bound
     # destination equals the mapped s3:// target (a mistakenly local
     # preview would leave a local path here and fail), the explicit profile
-    # selection, revision-3 capability with the three query operations, and
-    # no secret material anywhere in the descriptor
+    # selection, the revision-3 capability as admitted (older releases keep
+    # their recorded operations, spec 0040 §4.6), and no secret material
     for project_root, destination in sorted(destinations.items()):
         descriptor_path = project_root / ".ariadne" / "current.json"
         dumped = descriptor_path.read_text()
