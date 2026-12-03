@@ -454,10 +454,11 @@ the existing compiler already accepts, and `validate` re-checks it.
    metric (umbrella §6.7). A document with a `semantic_model` key fails the whole
    import and writes nothing.
 9. **`save-example` + `context`.** After `sql` and explicitly consented `save-example`
-   (no `approve`), an authorized caller sees the Example marked `unreviewed: true`,
-   but exact SQL only with `--include-sql`. A caller outside its scope sees neither
-   the Example nor its SQL even with opt-in. After `ariadne review`, the authorized
-   caller sees it without the marker; neither operation repins existing calculations.
+   (no `approve`), an authorized caller's `context` returns the Example and lists its
+   page ID in the top-level `unreviewed` array (0042 §3.4.8), but exact SQL only with
+   `--include-sql`. A caller outside its scope sees neither the Example, its ID nor its
+   SQL even with opt-in. After `ariadne review`, the authorized caller's `context`
+   returns it with `unreviewed: []`; neither operation repins existing calculations.
 10. **`promote`, no join.** `SELECT status, SUM(amount) FROM retail.main.orders GROUP BY status`
     with `--name revenue_by_status` yields `retail::orders.revenue_by_status` =
     `SUM(source.amount)` and suggests preview with `--by status`. With unchanged data

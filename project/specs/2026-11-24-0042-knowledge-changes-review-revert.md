@@ -254,8 +254,9 @@ exactly as in B1.
    difference, or an `approve`, which displays it, accounts for it. Until then the named
    mode, the producers, `review` and `revert` refuse with `knowledge_pending`.
 6. **Unavailable.** If `knowledge_revision` is `null`, or names a version that is neither
-   the native current nor in its predecessor chain, ordinary pages are
-   `knowledge: unavailable` and `status` names both versions. There is no fallback to
+   the native current nor in its predecessor chain, no ordinary page is returned, every
+   result reports `knowledge_revision: "unavailable"` (the same key as §3.4.3 and
+   §3.4.8; no separate `knowledge` field), and `status` names both versions. There is no fallback to
    another destination, to another version, or to a second source.
 7. **Whole-difference rule.** Each route accounts for the complete difference between the
    version it publishes and the record's `knowledge_revision`: `publish` classifies it
@@ -624,8 +625,9 @@ Policy page `knowledge/policies/recognized-revenue.md`, one ordinary guide
     the draft changed are countersigned. The record rewrite carries the new release and
     the new `knowledge_revision` together.
 21. **Floating read unavailable.** With `knowledge_revision: null` or a version outside
-    the native chain, `context` and `search` report `knowledge: unavailable`; `query`
-    answers from its bound Context with `knowledge_revision: unavailable`; a missing
+    the native chain, `context` and `search` return no ordinary page and report
+    `knowledge_revision: "unavailable"`; `query` answers from its bound Context with
+    `knowledge_revision: "unavailable"`; a missing
     required Policy still refuses before SQL.
 22. **Draft pin is not a reader pin.** A draft that binds the guide as a required Policy
     makes `publish` of the guide refuse `calculation_change`, while readers keep getting
