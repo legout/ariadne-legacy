@@ -412,6 +412,8 @@ B1 moves the workspace source-grant caller to the human-only `grant_candidate` l
 | On A's idle granted D, send two overlapping MCP prepares for its same non-admitted `events_s3` declaration, keys `events-B` and `events-C`. Make no browser decision between them. | Exactly one `pending_source_approval` on D, one stale refusal, either winner. One reviewable task from the pair; candidate unchanged. A retry of the winning key with identical input returns that task, not a second holder. |
 | Operator discards generation 7, then opens 8; or restores a backup with 7 active and a browser action outstanding. | Discard keeps `ariadne/discarded/7`; a reject bound to 7 cannot discard 8. On restore, no active draft, old action unusable; the next creation uses a new generation. |
 
+**Owner clarification, 2026-12-02 (#338):** The data-grant review also explicitly shows and authorizes the task's one exact source and table as the Workspace `sql` restriction (§4.2.4); the existing profiling selection alone is not SQL authority. A grant without that explicit review is not sufficient for Workspace `sql`. Governed routes retain the existing complete-source-set grant behavior.
+
 B1 retains `query_records` and `define_metric`. B2 removes both workspace dispatches in the same candidate that removes the operations and reports `operation_removed`; ~~B adds no workspace `sql`~~ (superseded by r4: the workspace dispatches `sql` behind the caller's data grant, §4.2.4). Keep the workspace journey checks for role separation, private originals and curated scope (shared ADR-0028).
 
 ### 3.8 Removals in B1, and the guarantees they keep
@@ -534,12 +536,22 @@ The guarantees these surfaces protected stay tested through `approve`:
      `sql` results.
 3. Visibility rules and row boundaries that are independently enforced elsewhere
    (workspace audience) are not weakened.
-4. **Workspace `sql`** (r4). `lumio-workspace` analytics dispatches `sql` for a caller
-   whose existing analytics data grant covers **every** table read. The check runs
-   after guards 1 and 2 have named the tables and before binding; a table outside the
-   grant refuses with `data_grant_missing`, naming the table, and reads nothing. The
-   grant, its review and the audience boundary are unchanged; `sql` creates no grant and
-   no review task. Saved queries inside a workspace follow §4.7.6.
+4. **Workspace `sql`** (owner clarification, 2026-12-02, #338). Retain the caller's
+   existing Source Approval and exact complete-effective-source-set grant validation;
+   additionally, every resolved table must equal the task's one explicitly reviewed
+   SQL source and table. The data-grant review must display this SQL restriction and
+   bind it to the decision; the profiling selection is not implicitly a table grant.
+   Identify the table by its canonical credential-free `ariadne://table/…` resource:
+   the exact case-sensitive `[source, catalog, schema, table]` tuple (catalog null for
+   file views). Display its registry-qualified SQL name as well. If the task selection
+   does not identify exactly one such resource, it cannot authorize SQL; do not infer
+   a table from a matching leaf name. A changed scope requires a fresh review; a
+   missing or stale grant/scope never authorizes SQL. After guards 1 and 2 resolve the
+   tables, check the grant and each exact resource before binding or reading. A table
+   outside the reviewed scope refuses with `data_grant_missing`, naming its
+   registry-qualified name, and reads nothing. `sql` itself creates no grant or review
+   task. Governed routes and the audience boundary retain their existing behavior;
+   saved queries inside a workspace follow §4.7.6.
 
 ### 4.3 Warnings (the result is still returned)
 
@@ -920,9 +932,13 @@ Check count/type, then supported tree/lexical references/call membership and ori
     non-system function. `nullif(a, 0)` answers; a user macro named `nullif` refuses.
     `SELECT current_date FROM c.s.orders` refuses if `orders` has a `current_date`
     column, and answers otherwise.
-21. **Workspace `sql` (r4).** Caller W holds a data grant for `orders` only. `sql` over
-    `orders` answers `governed:false`; a join with `customers` refuses with
-    `data_grant_missing` naming `customers` and reads nothing.
+21. **Workspace `sql` (owner clarification, #338).** `orders` and `customers` are
+    served in one source. Caller W holds a current grant for the exact complete source
+    set whose review explicitly restricts SQL to the exact `orders` resource.
+    `sql` over `orders` answers `governed:false`; a join with `customers` refuses
+    with `data_grant_missing` naming its registry-qualified name before binding or
+    reading. A missing, stale or unreviewed SQL scope cannot authorize the query;
+    same-named tables in other schemas are not the reviewed resource.
 22. **Saved query, private (r4).** A successful `sql … --save top_regions` is listed by
     `queries list`; `sql --saved top_regions` returns the same rows as the original run
     on unchanged data. A refused query with `--save` stores nothing. A second
