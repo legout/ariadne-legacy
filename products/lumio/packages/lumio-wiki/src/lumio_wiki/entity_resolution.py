@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import hashlib
+import importlib
 import json
 import math
 from collections.abc import Callable
+from functools import cached_property
 from pathlib import Path
-from typing import Literal
+from typing import Any, Literal
 
 import msgspec
 
@@ -21,6 +23,7 @@ from lumio_wiki.location import (
     PublishedFilesystemLocation,
 )
 from lumio_wiki.records import (
+    EmbeddingModelInfo,
     EntityCandidate,
     EntityCandidateResult,
     EntityEncoding,
@@ -30,6 +33,74 @@ from lumio_wiki.records import (
 )
 
 _ENTITY_ROLES = ("document:encode", "query:encode", "entity-title-alias-summary-v1")
+
+
+class _LocalEntityEmbedder:
+    """The symmetric sentence-transformers adapter, with no provider or download path."""
+
+    def __init__(self, model_name: str) -> None:
+        self._model_name = model_name
+
+    @cached_property
+    def _model(self) -> Any:
+        path = Path(self._model_name)
+        if not path.is_absolute() or not path.is_dir():
+            raise KnowledgeBaseError("Entity encoding requires an immutable local model directory")
+        try:
+            factory = importlib.import_module("sentence_transformers").SentenceTransformer
+            return factory(str(path), local_files_only=True, trust_remote_code=False)
+        except Exception as exc:
+            raise KnowledgeBaseError(
+                "Local Entity encoder unavailable; install lumio-lancedb[embeddings] "
+                "and provision the configured model offline"
+            ) from exc
+
+    @property
+    def model_info(self) -> EmbeddingModelInfo:
+        dimension = self._model.get_sentence_embedding_dimension()
+        if not isinstance(dimension, int) or dimension <= 0:
+            raise KnowledgeBaseError("Local Entity model does not expose a valid embedding width")
+        return EmbeddingModelInfo(self._model_name, dimension)
+
+    def embed(self, texts: list[str]) -> list[list[float]]:
+        return self._model.encode(
+            texts, prompt="", normalize_embeddings=True, show_progress_bar=False
+        ).tolist()
+
+    def token_count(self, text: str) -> int:
+        # Use the same model preprocessing and special tokens as encode, with truncation off.
+        features = self._model.preprocess(
+            [text], prompt="", processing_kwargs={"text": {"truncation": False, "padding": False}}
+        )
+        return int(features["input_ids"].shape[-1])
+
+
+def _load_entity_policy(path: Path) -> EntityPolicy:
+    return msgspec.json.decode(path.read_bytes(), type=EntityPolicy)
+
+
+def _entity_query_settings(
+    path: Path | None,
+) -> tuple[EntityPolicy | None, _LocalEntityEmbedder | None]:
+    policy = _load_entity_policy(path) if path is not None else None
+    embedder = (
+        _LocalEntityEmbedder(policy.encoding.model.name)
+        if policy and policy.allow_query_encoding
+        else None
+    )
+    return policy, embedder
+
+
+def _prepare_local_entity_vectors(
+    snapshot: KnowledgeBaseSnapshot, *, store: Path, policy_path: Path
+) -> EntityVectorManifest:
+    policy = _load_entity_policy(policy_path)
+    return prepare_entity_vectors(
+        snapshot,
+        store=store,
+        encoding=policy.encoding,
+        embedder=_LocalEntityEmbedder(policy.encoding.model.name),
+    )
 
 
 def _entity_guidance(reason: str) -> str:

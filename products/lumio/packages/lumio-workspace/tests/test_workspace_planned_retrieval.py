@@ -736,7 +736,11 @@ def test_budgeted_plan_preserves_scope_and_resume(workspace):
 
 
 @pytest.mark.parametrize("workspace", [False, True], indirect=True)
-def test_plan_entity_resolution_opt_in_respects_visibility_and_global(workspace):
+def test_plan_entity_resolution_opt_in_respects_visibility_and_global(
+    workspace, tmp_path, monkeypatch, capsys
+):
+    import lumio_wiki.entity_resolution as entity_resolution
+
     config, token, _, _, _, _ = workspace
     with TestClient(create_app(config), base_url="https://workspace.test") as client:
         plain = {"question": "quiesce", "mode": "local", "seeds": ["Restart Runbook"]}
@@ -754,6 +758,55 @@ def test_plan_entity_resolution_opt_in_respects_visibility_and_global(workspace)
             "entity_resolution": {"mode": "lexical"},
         }
         assert call(client, token, "start", "global-entity", understanding=forbidden)["isError"]
+
+    vectors = {"Restart Runbook": [1.0, 0.0], "Network Topology": [0.0, 1.0]}
+
+    class FixtureEncoder:
+        model_info = lw.EmbeddingModelInfo("workspace-fixture", 2)
+
+        def __init__(self, _):
+            pass
+
+        def embed(self, texts):
+            assert all(fixture.RESTRICTED_ALIAS not in text for text in texts)
+            return [vectors.get(text.splitlines()[0], [-1.0, 0.0]) for text in texts]
+
+    encoding = lw.EntityEncoding(
+        FixtureEncoder.model_info,
+        "document:encode",
+        "query:encode",
+        "entity-title-alias-summary-v1",
+    )
+    policy_file = tmp_path / "entity-policy.json"
+    policy_file.write_bytes(msgspec.json.encode(lw.EntityPolicy(encoding, 0.6, 0.1)))
+    monkeypatch.setattr(entity_resolution, "_LocalEntityEmbedder", FixtureEncoder)
+    monkeypatch.setenv("LUMIO_WORKSPACE_ENTITY_POLICY_PATH", str(policy_file))
+    assert workspace_main(["prepare-entity-vectors"]) == 0
+    assert json.loads(capsys.readouterr().out)["entity_count"] == 3
+    configured = WorkspaceConfig.from_env()
+    supplied = msgspec.to_builtins(lw.EntityQueryVector(encoding, [4.0, 3.0]))
+    with TestClient(create_app(configured), base_url="https://workspace.test") as client:
+        seen = []
+        # Both mention the visible token “escalation”; only the first is a restricted alias.
+        for seed in (fixture.RESTRICTED_ALIAS, "zebra-escalation-absent"):
+            request = {
+                **plain,
+                "seeds": [seed],
+                "entity_resolution": {"mode": "semantic", "query_vectors": [supplied]},
+            }
+            result = ok(client, token, "start", seed, understanding=request)
+            trace = result["plan"]["entity_resolution"][0]
+            assert (trace["outcome"], trace["seeded_entity_id"], trace["query_source"]) == (
+                "seeded_semantic", "entity:restart-runbook", "supplied"
+            )
+            assert trace["top_score"] == pytest.approx(0.8)
+            assert trace["runner_up_score"] == pytest.approx(0.6)
+            if "budget" in result["plan"]:
+                result["plan"]["budget"].pop("deadline")  # Each request starts its own clock.
+            scrubbed = json.dumps(result, sort_keys=True).replace(seed, "<seed>")
+            hidden_absent(json.loads(scrubbed))
+            seen.append(scrubbed)
+        assert seen[0] == seen[1]
 
 
 @pytest.mark.parametrize("workspace", [False, True], indirect=True)

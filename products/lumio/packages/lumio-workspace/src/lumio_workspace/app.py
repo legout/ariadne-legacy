@@ -16,6 +16,7 @@ from urllib.parse import parse_qs, quote, urlsplit
 
 import msgspec
 from lumio_wiki.community_reports import ReportUnavailable
+from lumio_wiki.entity_resolution import _entity_query_settings
 from lumio_wiki.git_authoring import GitAuthoringError
 from lumio_wiki.knowledge_base import KnowledgeBaseError
 from lumio_wiki.location import PublishedFilesystemLocation, open_knowledge_base
@@ -289,6 +290,7 @@ class WorkspaceConfig:
     query_plan_work_budget_enabled: bool = False
     db_wait_budget_enabled: bool = False
     profile_sample_budget_enabled: bool = False
+    entity_policy_path: Path | None = None
 
     @property
     def operational_root(self) -> Path:
@@ -297,6 +299,10 @@ class WorkspaceConfig:
     @property
     def report_store(self) -> Path:
         return self.operational_root / "retained-reports"
+
+    @property
+    def entity_store(self) -> Path:
+        return self.operational_root / "entity-resolution"
 
     @classmethod
     def from_env(cls) -> WorkspaceConfig:
@@ -328,6 +334,7 @@ class WorkspaceConfig:
             profile_sample_budget_enabled=_env_flag(
                 "LUMIO_WORKSPACE_PROFILE_SAMPLE_BUDGET_ENABLED"
             ),
+            entity_policy_path=_optional_path("LUMIO_WORKSPACE_ENTITY_POLICY_PATH"),
         )
 
     def __post_init__(self) -> None:
@@ -367,6 +374,19 @@ def _analytics_configured(config: WorkspaceConfig) -> bool:
             config.analytics_source_bindings_path,
         )
     )
+
+
+def _verify_admitted_version(config: WorkspaceConfig, version: str) -> None:
+    """Historical reads and Entity preparation cannot use unadmitted residue."""
+    unavailable = "requested Published Version is not available at this workspace"
+    try:
+        receipt, _sealed = read_local_published_bindings(config.published_path, version)
+    except (GitAuthoringError, KnowledgeBaseError, SourceInspectionError) as exc:
+        raise WorkspaceError(unavailable) from exc
+    if not receipt.activated:
+        current = PublishedFilesystemLocation(config.published_path).read_pointer()
+        if current != version:
+            raise WorkspaceError(unavailable)
 
 
 def _authorized_pages(resolved: Any) -> list[CompiledPage]:
@@ -796,16 +816,7 @@ def create_app(config: WorkspaceConfig, *, token_verifier: TokenVerifier | None 
         disclosure. This reads admission provenance only; it never inspects
         originals or the private source store.
         """
-        try:
-            receipt, _sealed = read_local_published_bindings(config.published_path, version)
-        except (GitAuthoringError, KnowledgeBaseError, SourceInspectionError) as exc:
-            raise WorkspaceError(
-                "requested Published Version is not available at this workspace"
-            ) from exc
-        if receipt.activated:
-            return
-        if PublishedFilesystemLocation(config.published_path).read_pointer() != version:
-            raise WorkspaceError("requested Published Version is not available at this workspace")
+        _verify_admitted_version(config, version)
 
     @server.tool()
     def workspace_status() -> dict[str, Any]:
@@ -888,6 +899,10 @@ def create_app(config: WorkspaceConfig, *, token_verifier: TokenVerifier | None 
             resolved, authorized, results, retrieval, budgeted=config.retrieval_budget_enabled
         )
 
+    entity_policy, entity_embedder = _entity_query_settings(
+        None if _analytics_configured(config) else config.entity_policy_path
+    )
+
     @server.tool()
     def plan_knowledge(
         action: str,
@@ -904,7 +919,8 @@ def create_app(config: WorkspaceConfig, *, token_verifier: TokenVerifier | None 
         ``action`` is start, resume, refine, assess or read_passage; ``key`` names this
         actor's request. ``understanding`` is the structured query (question, mode, and
         seeds/scope/direction/depth/limit for graph modes; ``projection="graph_context"``
-        adds typed Graph Context on local/path). Start may pin an admitted
+        adds typed Graph Context on local/path; ``entity_resolution`` optionally
+        requests lexical or semantic candidates on basic/local/path). Start may pin an admitted
         ``published_version``; resume keeps the original version and visibility.
         Assess names the delivered Evidence IDs in ``supporting``. For Global Search,
         also name the delivered report sections in ``report_citations``; this validates
@@ -938,6 +954,7 @@ def create_app(config: WorkspaceConfig, *, token_verifier: TokenVerifier | None 
             published_version is not None
             or action != "start"
             or (understanding or {}).get("mode") == "global"
+            or "entity_resolution" in (understanding or {})
         )
         # The admission check runs inside Core after the step's reservation (AC19).
         location = read_location(published_version, verify=False)
@@ -956,6 +973,10 @@ def create_app(config: WorkspaceConfig, *, token_verifier: TokenVerifier | None 
             _authorized_pages,
             view_identity=_shared_audience_identity(),
             report_store=config.report_store,
+            entity_store=config.entity_store,
+            entity_policy=entity_policy,
+            entity_embedder=entity_embedder,
+            entity_token_count=entity_embedder.token_count if entity_embedder is not None else None,
             report_text_limit=MAX_EVIDENCE_TEXT_CHARS if config.retrieval_budget_enabled else None,
             admit=verify_admitted_version if verify_pin else None,
             retrieve=retrieve if config.retrieval_backend == "bm25" else None,
