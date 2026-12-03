@@ -1,6 +1,7 @@
 # Plan 0042-B3C: knowledge tiers and automatic authoring (B3 + C, one candidate)
 
-**Status:** proposed, revision 1, 2026-12-03. Not approved; not execution authority.
+**Status:** owner-approved revision 1, 2026-12-03 ("approved", Pi conversation, PR #350), with the
+integration-branch option of the handoff. Approval covers ticketization, not execution authority.
 Sources: [spec 0042 r5](../specs/2026-11-24-0042-knowledge-changes-review-revert.md) (B3) and
 [spec 0041 r3](../specs/2026-11-24-0041-automatic-authoring.md) (C), both owner-approved
 2026-12-03 (PR #349, `85ee5ff`), with ADR-0031..0034 accepted. Umbrella
@@ -275,8 +276,9 @@ Reuse green evidence across tasks unless the delta touches it.
 
 On approval: `/to-issues` with one issue per task (P0, K1–K5, C1–C6, D, V), lane
 `deep` (P0 `spike`, D `quick`), each `Depends on` its predecessor, all under epic #127,
-blocked by #345. **Owner decision at approval:** task PRs merge into one integration
-branch `candidate/0042-b3c`, and only V merges that branch into `main` (keeps "one
-candidate, one CI gate") — or alternatively one issue for the whole candidate as in B2.
+blocked by #345. **Owner decision 2026-12-03:** task PRs target one integration branch
+`candidate/0042-b3c`, created from `main` after #345 lands; only V merges that branch
+into `main` (one candidate, one CI gate). Task PRs run CI against the integration
+branch; V's PR against `main` is the full gate.
 
 Planning Contract version 1; installed provenance `unknown`.
