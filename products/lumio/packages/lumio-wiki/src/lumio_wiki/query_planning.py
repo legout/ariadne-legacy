@@ -826,10 +826,12 @@ class QueryPlanner:
                     f"request key conflict: {state['key']!r} awaits verification of its "
                     "requested Published Version; resume it"
                 )
-            if entity_resolution and self._admit_entity is not None:
-                self._admit_entity(state["published_version"])
-            elif self._admit is not None and (pending_admission or mode == "global"):
-                self._admit(state["published_version"])  # after reservation, before loading
+            admit = self._admit if pending_admission or mode == "global" else None
+            if admit is not None:
+                admit(state["published_version"])  # after reservation, before loading
+            admit_entity = self._admit_entity if entity_resolution else None
+            if admit_entity is not None and admit_entity is not admit:
+                admit_entity(state["published_version"])
             if pending_admission:
                 state["admission"] = "verified"
                 self._save(state)
