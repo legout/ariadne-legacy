@@ -638,9 +638,15 @@ def build_app(facade: FacadeSource, *, project: str | Path = ".", toolset: str =
                 dimensions: dimensions to group by (e.g. ["region"]).
                 range: optional {"start", "end"} dates on the primary date dimension.
             """
+            from ariadne import run_log
+
             try:
-                runtime = _runtime()
-                return await runtime.get_metric(name, dimensions, range)
+                with run_log.capture(project, "query") as run:
+                    runtime = _runtime()
+                    run.served_revision = (runtime._managed or {}).get("commit")
+                    return run.finish(
+                        await runtime.get_metric(name, dimensions, range), catalog=runtime.catalog
+                    )
             except QueryResultError as exc:  # isError + refusal
                 return _refusal(exc)
             except Exception as exc:  # fitting errors keep
@@ -732,9 +738,13 @@ def build_app(facade: FacadeSource, *, project: str | Path = ".", toolset: str =
                     {type, value, min?, max?, max_length?}}, order?: [{field,
                     direction}], limit?: int, time?: {dimension, grain, start, end}}.
             """
+            from ariadne import run_log
+
             try:
-                runtime = _runtime()
-                return await runtime.query_metrics(request)
+                with run_log.capture(project, "query") as run:
+                    runtime = _runtime()
+                    run.served_revision = (runtime._managed or {}).get("commit")
+                    return run.finish(await runtime.query_metrics(request), catalog=runtime.catalog)
             except QueryResultError as exc:  # isError + refusal
                 return _refusal(exc)
             except Exception as exc:  # fitting errors keep
@@ -762,9 +772,13 @@ def build_app(facade: FacadeSource, *, project: str | Path = ".", toolset: str =
                     field lives on the root directly or on a dataset reachable from
                     it through proven unique-target paths; child-side fields refuse.
             """
+            from ariadne import run_log
+
             try:
-                runtime = _runtime()
-                return await runtime.query_detail(request)
+                with run_log.capture(project, "detail") as run:
+                    runtime = _runtime()
+                    run.served_revision = (runtime._managed or {}).get("commit")
+                    return run.finish(await runtime.query_detail(request), catalog=runtime.catalog)
             except QueryResultError as exc:  # isError + refusal
                 return _refusal(exc)
             except Exception as exc:  # fitting errors keep

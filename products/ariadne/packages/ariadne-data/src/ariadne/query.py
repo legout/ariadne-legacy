@@ -1531,6 +1531,15 @@ class QueryRuntime:
         response_measure=None,
     ) -> dict:
         """Guard a caller SELECT before binding it on a request-owned locked session."""
+        from ariadne import run_log
+
+        with run_log.capture(project, "sql") as run:
+            return run.finish(
+                cls._sql(project, query, admission_record, authorize_table, response_measure, run)
+            )
+
+    @staticmethod
+    def _sql(project, query, admission_record, authorize_table, response_measure, run):
         from ariadne import adhoc_sql, lumio_context, sources
 
         root = Path(project).resolve()
@@ -1546,6 +1555,7 @@ class QueryRuntime:
                     if Path(admission_record["project"]).resolve() != root:
                         raise ValueError("admission record does not pin this project")
                     record, snapshot = admission.validate_admission_record(root, admission_record)
+                run.served_revision = record["commit"]
                 manifest = record.get("bound_release") or {}
                 if manifest.get("support_revision") != 5:
                     raise ValueError("sql requires a served support revision 5 release")
@@ -1594,6 +1604,7 @@ class QueryRuntime:
                     (adhoc_sql.table_ref(resolved[path]) for path in reachable),
                     key=lambda ref: ref["resource"],
                 )
+                run.relations = [table["name"] for table in tables]
                 policies[:] = lumio_context.sql_policy_view(record, metadata, tables)
                 adhoc_sql.check_functions(con, tree)
 
@@ -1647,6 +1658,7 @@ class QueryRuntime:
             }
             query_results.account_rows(limits, result, collected.rows)
             query_results.finalize_response(limits, result, response_measure=response_measure)
+            run.tree, run.resolved = tree, resolved
             return result
         except DeadlineExhausted:
             raise query_results.deadline_refusal(budget.seconds) from None

@@ -230,6 +230,7 @@ class QueryResultError(ValueError):
             "result": {"status": "refused", "complete": False, "returned_rows": 0},
             "rows": [],
             "persistence": {"status": "not_saved"},
+            **({"run_log": "unavailable"} if getattr(self, "run_log_unavailable", False) else {}),
         }
 
 

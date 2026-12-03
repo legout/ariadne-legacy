@@ -607,6 +607,72 @@ def test_sql_discloses_table_and_advisory_policy_shape(tmp_path, capsys):
     } in result["warnings"]
 
 
+def test_sql_run_log_records_only_normalized_success_and_refusal_codes(tmp_path, capsys):
+    import duckdb
+
+    from ariadne import profile_pair
+
+    served = create_git_demo_project(tmp_path / "project", 5)
+    project, _ = served
+    log = project / ".ariadne" / "runs.duckdb"
+    lumio = project.parent / _PRIVATE_PROFILE
+    sibling = profile_pair.sibling_path(lumio)
+    profile_pair.write_private(sibling, json.dumps(profile_pair.default_sibling(NAMESPACE)))
+    profile_pair.record(project, lumio, sibling)
+    before_parse = "SELECT 1; SELECT 2 -- postgres://fake_user:fake_password@private.invalid/db"
+    missing_table = (
+        "SELECT order_id AS Alice_Refusal FROM demo.main.private_unserved -- PrivateNote"
+    )
+    success = (
+        "WITH Alice_Cte AS (SELECT 'PrivateLiteral' AS Alice_Column) "
+        "SELECT Alice_Column AS Alice_Output FROM Alice_Cte -- PrivateSuccess"
+    )
+    for query in (before_parse, missing_table):
+        assert run_cli(served, tmp_path, "sql", query) == 1
+        capsys.readouterr()
+    assert run_cli(served, tmp_path, "sql", success) == 0
+    assert json.loads(capsys.readouterr().out)["rows"] == [{"Alice_Output": "PrivateLiteral"}]
+    assert (log.stat().st_mode & 0o777) == 0o600
+    assert (
+        run_git(project, "check-ignore", ".ariadne/runs.duckdb").strip() == ".ariadne/runs.duckdb"
+    )
+    with duckdb.connect(str(log), read_only=True) as con:
+        records = con.execute(
+            "SELECT operation, outcome, normalized_sql, row_count FROM runs ORDER BY occurred_at"
+        ).fetchall()
+    assert records == [
+        ("sql", "not_one_statement", None, 0),
+        ("sql", "relation_not_served", None, 0),
+        ("sql", "ok", "WITH c1 AS (SELECT ? AS a1) SELECT a1 AS a2 FROM c1", 1),
+    ]
+    disk = log.read_bytes()
+    assert all(
+        value not in disk
+        for value in (
+            b"postgres://",
+            b"fake_password",
+            b"Alice",
+            b"PrivateNote",
+            b"PrivateLiteral",
+            b"PrivateSuccess",
+        )
+    )
+
+    log.rename(log.with_suffix(".offline"))
+    log.mkdir()
+    assert run_cli(served, tmp_path, "sql", "SELECT 7 AS n") == 0
+    assert json.loads(capsys.readouterr().out)["run_log"] == "unavailable"
+    log.rmdir()
+    settings = profile_pair.load(project)
+    path = Path(settings.pop("ariadne_settings"))
+    settings.pop("lumio_profile")
+    settings["run_log"]["enabled"] = False
+    path.write_text(json.dumps(settings), encoding="utf-8")
+    assert run_cli(served, tmp_path, "sql", "SELECT 8 AS n") == 0
+    assert "run_log" not in json.loads(capsys.readouterr().out)
+    assert not log.exists()
+
+
 def test_sql_denies_unavailable_file_view_by_exact_reviewed_identity(tmp_path, monkeypatch):
     from ariadne import sources
     from ariadne.query_results import QueryResultError

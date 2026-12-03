@@ -383,7 +383,7 @@ def _filters(specs: list[str]) -> list[dict]:
     return out
 
 
-def _query(args: argparse.Namespace) -> dict:
+def _query(args: argparse.Namespace, run) -> dict:
     filters = _filters(args.filter)  # refuse a malformed filter before any read
     limits = query_results.load_host_query_limits(args.project)
     discovery = DiscoveryRuntime.open_project(args.project)
@@ -394,6 +394,7 @@ def _query(args: argparse.Namespace) -> dict:
         discovery=discovery if discovery._managed is not None else None,
     )
     try:
+        run.served_revision = (runtime._managed or {}).get("commit")
         try:  # an unresolvable name falls through to get_metric's own refusal
             cross_fact = len(runtime._metric_datasets(runtime._resolve(args.metric))) > 1
         except ValueError:
@@ -401,8 +402,10 @@ def _query(args: argparse.Namespace) -> dict:
         solo = not cross_fact
         if filters or cross_fact:  # the planner is chosen by what the metric needs
             request = {"metrics": [args.metric], "dimensions": args.by, "filters": filters}
-            return asyncio.run(runtime.query_metrics(request, solo=solo))
-        return asyncio.run(runtime.get_metric(args.metric, args.by or None))
+            result = asyncio.run(runtime.query_metrics(request, solo=solo))
+        else:
+            result = asyncio.run(runtime.get_metric(args.metric, args.by or None))
+        return run.finish(result, catalog=runtime.catalog)
     finally:
         runtime.close()
 
@@ -502,22 +505,30 @@ def _dispatch(args: argparse.Namespace, stdin: Any) -> int:
 
         return _emit(profiler.profile_served(project), args)
     # read side: governed queries and discovery
-    if command == "query":
-        return _emit(_query(args), args)
-    if command == "detail":
-        request = _read_json(args.file, stdin, "the detail request")
-        limits = query_results.load_host_query_limits(args.project)
-        discovery = DiscoveryRuntime.open_project(args.project)
-        discovery._refuse_unsupported("query_detail")
-        runtime = QueryRuntime.open_project(
-            args.project,
-            deadline_budget=query_deadline(limits),
-            discovery=discovery if discovery._managed is not None else None,
-        )
-        try:
-            return _emit(asyncio.run(runtime.query_detail(request)), args)
-        finally:
-            runtime.close()
+    if command in {"query", "detail"}:
+        from ariadne import run_log
+
+        with run_log.capture(project, command) as run:
+            if command == "query":
+                result = _query(args, run)
+            else:
+                request = _read_json(args.file, stdin, "the detail request")
+                limits = query_results.load_host_query_limits(project)
+                discovery = DiscoveryRuntime.open_project(project)
+                discovery._refuse_unsupported("query_detail")
+                runtime = QueryRuntime.open_project(
+                    project,
+                    deadline_budget=query_deadline(limits),
+                    discovery=discovery if discovery._managed is not None else None,
+                )
+                try:
+                    run.served_revision = (runtime._managed or {}).get("commit")
+                    result = run.finish(
+                        asyncio.run(runtime.query_detail(request)), catalog=runtime.catalog
+                    )
+                finally:
+                    runtime.close()
+        return _emit(result, args)
     discovery = DiscoveryRuntime.open_project(args.project)
     if command == "metrics":
         return _emit(asyncio.run(discovery.list_metrics()), args)
