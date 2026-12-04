@@ -99,15 +99,16 @@ def path_of(node: dict) -> tuple[str, ...]:
     return tuple(map(ident, node["qualified_name"]["path"]))
 
 
-def _shape(value, ctes: frozenset[str] = frozenset()) -> None:
+def _shape(value, ctes: frozenset[str] = frozenset(), functions: bool = True) -> None:
     if isinstance(value, list):
         for child in value:
-            _shape(child, ctes)
+            _shape(child, ctes, functions)
     elif isinstance(value, dict):
         kind = value.get("type")
         if kind == "TABLE_FUNCTION":
             raise _function_forbidden()
-        _named_call(value)
+        if functions:
+            _named_call(value)
         if kind is not None and kind not in NODES:
             raise _unsupported()
         if value.get("sample") or value.get("at_clause") or value.get("named_param_map"):
@@ -124,11 +125,11 @@ def _shape(value, ctes: frozenset[str] = frozenset()) -> None:
             for entry in value["cte_map"]["map"]:
                 body = entry["value"]
                 name = ident(entry["key"])
-                _shape(body, ctes)
+                _shape(body, ctes, functions)
                 ctes = ctes | {name}
         for key, child in value.items():
             if key != "cte_map":
-                _shape(child, ctes)
+                _shape(child, ctes, functions)
 
 
 def _select_span(sql: str) -> str:
@@ -161,8 +162,11 @@ def _select_span(sql: str) -> str:
     return encoded[start:end].rstrip(b" \t\r\n\v\f").decode("utf-8")
 
 
-def parse(sql: str, budget=None) -> tuple[str, dict]:
-    """Return the exact checked SELECT span and tree, without binding or source I/O."""
+def parse(sql: str, budget=None, *, functions: bool = True) -> tuple[str, dict]:
+    """Return the exact checked SELECT span and tree, without binding or source I/O.
+
+    ``functions=False`` skips only the caller allowlist, for compiler-generated governed SQL.
+    """
     try:
         with duckdb.connect(config={"enable_external_access": "false", "threads": 1}) as con:
             with (budget or NoDeadline()).guard(con):
@@ -180,7 +184,7 @@ def parse(sql: str, budget=None) -> tuple[str, dict]:
                 if document["error"] or len(document["statements"]) != 1:
                     raise _unsupported()
                 tree = document["statements"][0]
-                _shape(tree)
+                _shape(tree, functions=functions)
                 return span, tree
     except (duckdb.Error, KeyError, TypeError, RecursionError, UnicodeError, json.JSONDecodeError):
         raise _unsupported() from None

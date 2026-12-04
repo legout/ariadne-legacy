@@ -189,7 +189,7 @@ class Run:
             self.served_revision = served_revision
         if catalog is not None:
             with suppress(ValueError, duckdb.Error):
-                _, tree = adhoc_sql.parse(result["sql"])
+                _, tree = adhoc_sql.parse(result["sql"], functions=False)
                 resolved = adhoc_sql.resolve_paths(adhoc_sql.physical_paths(tree), catalog)
                 self.relations = sorted(
                     {
@@ -197,7 +197,6 @@ class Run:
                         for path in adhoc_sql.reachable_paths(tree)
                     }
                 )
-                # Unlike checked caller SQL, governed SQL can use arbitrary compiler functions.
         return result
 
     def write(self, project, operation, question, start, error):

@@ -44,6 +44,8 @@ from starlette.testclient import TestClient
 
 NAMESPACE = "urn:demo:retail"
 FILTER_EXPRESSION = "SUM(amount) FILTER (WHERE status = 'completed')"
+# Governed SQL may use compiler functions outside the analyst SQL allowlist (isfinite).
+FINITE_FILTER = "SUM(amount) FILTER (WHERE status = 'completed' AND isfinite(amount))"
 POLICY_ADDITION = "Only completed orders enter the reviewed EUR revenue calculation."
 SENTINEL = "PRIVATE-SENTINEL-NOT-FOR-THE-READER"
 CONTROL = """version: 2
@@ -1089,9 +1091,9 @@ def test_source_grant_and_combined_review_gate_pinned_query(tmp_path, monkeypatc
     _, snapshot = admission.resolve_admission(project)
     model = (snapshot / "semantic_layer/models/retail_sales.yml").read_text(encoding="utf-8")
     changed_model = model.replace("orders.main.orders", "orders_sqlite.main.entries").replace(
-        "SUM(CASE WHEN status <> 'cancelled' THEN amount ELSE 0 END)", FILTER_EXPRESSION
+        "SUM(CASE WHEN status <> 'cancelled' THEN amount ELSE 0 END)", FINITE_FILTER
     )
-    assert FILTER_EXPRESSION in changed_model
+    assert FINITE_FILTER in changed_model
     if lifecycle_case == "failed_joined_contribution":
         before = draft.status(project)
         assert before is not None
@@ -1140,7 +1142,7 @@ def test_source_grant_and_combined_review_gate_pinned_query(tmp_path, monkeypatc
     context = review.get(reviewer, contribution_task)
     html = render_review(context, config.published_version)
     rendered = unescape(html)
-    assert FILTER_EXPRESSION in rendered
+    assert FINITE_FILTER in rendered
     assert POLICY_ADDITION in rendered
     proposal = candidate["native_proposal"]
     committed = submitted["native_candidate"]
