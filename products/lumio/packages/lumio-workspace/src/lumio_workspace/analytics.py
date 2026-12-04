@@ -815,6 +815,21 @@ class AnalyticsService:
                 "pinned": pinned,
             }
         self._grant(actor, source_task_id, project, *source_set)
+        if operation not in ("get_metric", "query_metrics", "query_detail"):
+            raise AnalyticsError(
+                "unsupported analytics operation; use a governed metric/detail or sql"
+            )
+        from ariadne import run_log
+
+        # Same record as Core's CLI/MCP adapters: one per governed read, no caller text.
+        logged = "detail" if operation == "query_detail" else "query"
+        with run_log.capture(self.project, logged) as run:
+            run.served_revision = record["commit"]
+            answer = self._governed(record, operation, request)
+            run.finish(answer)
+        return {**answer, "pinned": pinned}
+
+    def _governed(self, record: dict, operation: str, request: dict) -> dict:
         runtime = QueryRuntime.open_project(self.project, admission_record=record)
         try:
             if operation == "get_metric":
@@ -825,18 +840,13 @@ class AnalyticsService:
                 )
             elif operation == "query_metrics":
                 result = runtime.query_metrics(request)
-            elif operation == "query_detail":
-                result = runtime.query_detail(request)
             else:
-                raise AnalyticsError(
-                    "unsupported analytics operation; use a governed metric/detail or sql"
-                )
+                result = runtime.query_detail(request)
             import asyncio
 
-            answer = asyncio.run(result)
+            return asyncio.run(result)
         finally:
             runtime.con.close()
-        return {**answer, "pinned": pinned}
 
     def _sql(self, actor, project, task_id, source_set, record, request) -> dict:
         """Workspace ``sql`` (spec 0040 §4.2.4): the complete-source-set grant plus the one

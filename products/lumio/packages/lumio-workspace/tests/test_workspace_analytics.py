@@ -1152,6 +1152,12 @@ def test_source_grant_and_combined_review_gate_pinned_query(tmp_path, monkeypatc
 
     monkeypatch.setattr(admission, "resolve_admission", resolve_spy)
     resolved_commits.clear()
+    # The private pair enables the run log: a governed Workspace read is logged once.
+    from ariadne import profile_pair
+
+    sibling = profile_pair.sibling_path(profile)
+    profile_pair.write_private(sibling, json.dumps(profile_pair.default_sibling(NAMESPACE)))
+    profile_pair.record(project, profile, sibling)
     result = analytics.query_data(
         contributor,
         "retail",
@@ -1159,6 +1165,10 @@ def test_source_grant_and_combined_review_gate_pinned_query(tmp_path, monkeypatc
         "get_metric",
         {"name": "revenue"},
     )
+    with duckdb.connect(str(project / ".ariadne" / "runs.duckdb"), read_only=True) as con:
+        logged = con.execute("SELECT operation, outcome, row_count FROM runs").fetchall()
+    assert logged == [("query", "ok", 1)]
+    assert "run_log" not in result
     assert result["rows"] == [{"revenue": 30.0}]
     assert result["governed"] is True
     assert result["context"]["bound_release"] == published["bound_release"]
