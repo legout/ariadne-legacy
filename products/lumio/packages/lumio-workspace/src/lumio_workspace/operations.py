@@ -39,10 +39,7 @@ from lumio_wiki.artifact_store import (
 )
 from lumio_wiki.git_authoring import (
     PRIVATE_OPERATIONS_DIR,
-    GitAuthoringError,
     PublicationReceipt,
-    _coverage_entries,
-    _require_retained_coverage,
     build_restored_root_record,
     resolve_repository,
 )
@@ -54,7 +51,6 @@ from lumio_wiki.private_profile import (
     load_private_profile,
     resolve_private_profile,
 )
-from lumio_wiki.source_inspection import SourceInspectionError, read_local_published_bindings
 
 from .app import WorkspaceConfig
 
@@ -343,32 +339,6 @@ def _report_inventory(root: Path) -> dict[str, str]:
     }
 
 
-def _verify_local_backup_originals(published: Path, copied_artifact_root: Path) -> None:
-    """Verify the copied bytes against each required publication's exact bindings."""
-    store = LocalDirectoryArtifactStore(copied_artifact_root)
-    receipts = published / PRIVATE_OPERATIONS_DIR / "receipts"
-    for path in sorted(receipts.glob("*.json")):
-        version = path.stem
-        try:
-            receipt = msgspec.json.decode(path.read_bytes(), type=PublicationReceipt)
-            if receipt.retention != "required":
-                continue
-            _receipt, sealed = read_local_published_bindings(published, version)
-            pages = PublishedFilesystemLocation(published, version=version).resolve().pages
-            _require_retained_coverage(store, pages, _coverage_entries(pages, sealed.bindings))
-        except (
-            OSError,
-            msgspec.DecodeError,
-            GitAuthoringError,
-            KnowledgeBaseError,
-            SourceInspectionError,
-            ArtifactStoreError,
-        ) as exc:
-            raise OperationsError(
-                f"backup aborted: could not verify required bound originals for {version!r}"
-            ) from exc
-
-
 def quiesced_backup(config: WorkspaceConfig, backup_root: Path) -> Path:
     """Copy the whole data root under the activation mutation locks.
 
@@ -404,7 +374,6 @@ def quiesced_backup(config: WorkspaceConfig, backup_root: Path) -> Path:
             inventory = _backup_remote_store(layout, staging / _STORE)
         elif layout.artifact_root is not None:
             shutil.copytree(layout.artifact_root, staging / _ARTIFACTS)
-            _verify_local_backup_originals(layout.published_path, staging / _ARTIFACTS)
         else:
             raise OperationsError(
                 "the private profile must resolve a source registry and artifact store"

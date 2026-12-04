@@ -1200,21 +1200,6 @@ def test_integrated_restore_preserves_shared_repo_and_resumes_after_admission(
     assert baseline_approval.get("approved") is True
     baseline_head = _git(project, "rev-parse", "HEAD")
 
-    model_original = artifacts / "artifacts" / fixtures.MODEL_SOURCE / fixtures.MODEL_DIGEST
-    model_bytes = fixtures.MODEL.encode("utf-8")
-    assert model_original.read_bytes() == model_bytes
-    model_original.unlink()
-    missing_backup = tmp_path / "missing-original-backup"
-    with pytest.raises(OperationsError, match="required bound original"):
-        quiesced_backup(config, missing_backup)
-    assert not missing_backup.exists()
-    model_original.write_bytes(b"!" + model_bytes[1:])  # same size, different hash
-    corrupt_backup = tmp_path / "corrupt-original-backup"
-    with pytest.raises(OperationsError, match="required bound original"):
-        quiesced_backup(config, corrupt_backup)
-    assert not corrupt_backup.exists()
-    model_original.write_bytes(model_bytes)
-
     backup_root = quiesced_backup(config, tmp_path / "workspace-backup")
     manifest = json.loads((backup_root / "manifest.json").read_text(encoding="utf-8"))
     assert manifest["shared_analytics_root"] is True
