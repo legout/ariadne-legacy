@@ -420,32 +420,35 @@ def join_warnings(tree, graph, lineage, resolved):
                 yield from owned(child)
 
     def scope(table):
-        """Aliases and columns a nested FROM supplies; ``None`` columns when not known."""
+        """``(alias, columns)`` per relation of a nested FROM; ``None`` columns when unknown.
+
+        Columns are the names the relation exposes, after any explicit column alias list.
+        """
         if table["type"] == "EMPTY":
-            return set(), set()
+            return []
         if table["type"] == "JOIN":
-            parts = [scope(table[key]) for key in ("left", "right")]
-            columns = [part[1] for part in parts]
-            known = None if None in columns else set().union(*columns)
-            return set().union(*(part[0] for part in parts)), known
+            return scope(table["left"]) + scope(table["right"])
         known = alias = None
         if table["type"] == "BASE_TABLE":
             alias = path_of(table)[-1]
-            if not table["column_name_alias"] and (found := resolved.get(path_of(table))):
-                known = {ident(column["name"]) for column in found.get("columns") or []} or None
-        alias = ident(table.get("alias") or "") or alias
-        return ({alias} if alias else set()), known
+            if found := resolved.get(path_of(table)):
+                names = [ident(column["name"]) for column in found.get("columns") or []]
+                known = set(_aliased_columns(names, table["column_name_alias"])) or None
+        return [(ident(table.get("alias") or "") or ident(alias or ""), known)]
 
     def outer_bound(parts, scopes):
         """Whether the nearest SQL scope supplying this operand is the joined SELECT.
 
-        A nested FROM with unknown columns binds every bare operand (no warning).
+        As in DuckDB, a nested relation binds an operand only when it supplies that column
+        (under the qualifying alias, if any); unknown columns bind it (no warning).
         """
-        for aliases, columns in reversed(scopes):
-            if len(parts) >= 2 and ident(parts[-2]) in aliases:
-                return False
-            if len(parts) == 1 and (columns is None or ident(parts[0]) in columns):
-                return False
+        column = ident(parts[-1]) if parts else ""
+        for relations in reversed(scopes):
+            for alias, columns in relations:
+                if len(parts) >= 2 and ident(parts[-2]) != alias:
+                    continue
+                if columns is None or column in columns:
+                    return False
         return True
 
     def correlated(value, scopes=()):

@@ -902,6 +902,8 @@ def test_sql_aggregate_distinguishes_declared_fanout_from_undeclared_join(tmp_pa
     for projection in (
         "(SELECT sum(amount) FROM demo.main.parents)",
         "(SELECT sum(p.amount) FROM demo.main.parents p)",
+        "(SELECT sum(total) FROM demo.main.parents q(pid, total))",
+        "(SELECT sum(p.total) FROM demo.main.parents p(pid, total))",
     ):
         query = (
             f"SELECT {projection} AS amount FROM demo.main.parents p "
@@ -912,11 +914,15 @@ def test_sql_aggregate_distinguishes_declared_fanout_from_undeclared_join(tmp_pa
         assert result["rows"] == [{"amount": 30}] * 3  # 10 + 20 per outer row
         assert result["warnings"] == []
     # A nested SELECT correlated to the one side still sums it per joined row: 10 + 10 + 20,
-    # also when its own FROM lacks the bare column (children has no amount).
+    # also when its own FROM lacks the column (children has no amount), whether the
+    # inner FROM reuses the outer alias or renames its columns with an alias list.
     for projection in (
         "sum((SELECT p.amount))",
         "(SELECT sum(p.amount))",
         "sum((SELECT amount FROM demo.main.children lookup WHERE lookup.id = 3))",
+        "sum((SELECT p.amount FROM demo.main.children p WHERE p.id = 3))",
+        "sum((SELECT amount FROM demo.main.children lookup(child_id, parent_id) "
+        "WHERE lookup.child_id = 3))",
     ):
         query = (
             f"SELECT {projection} AS amount FROM demo.main.parents p "
