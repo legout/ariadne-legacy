@@ -83,6 +83,8 @@ short recheck of r2 runs before owner approval.
 
 ## Approved catalog evidence amendment (#338)
 
+Implemented by #368; not part of the B2 candidate.
+
 **Owner-approved:** the [owner decision on #338](https://github.com/legout/ariadne/issues/338#issuecomment-7383322560) approves the complete detailed draft at `53bbf7563f2e3351f8df699784955a19335f4487`, including its format, source binding, authority, review, consistency, inspection and recovery. This is target behavior, not a claim of implementation or authorization for integration or publication. The owner [selected](https://github.com/legout/ariadne/issues/338#issuecomment-7383183712) minimal closed JSON projections for Table identity/declared columns and Overview identity/documented members, excluding rows, statistics, paths, credentials, defaults and view SQL, with unknown types null; local operator capture during an already authorized refresh and explicit review of exact bytes; preserved historical publications with explicit resolution of whole-file bindings and citation collisions; and local backup verification of required bound artifact bytes and hashes, refusing incomplete/corrupt backups. Earlier [direction](https://github.com/legout/ariadne/issues/338#issuecomment-7381833373) retains required retention, private visibility and no source rows. The [oracle](https://github.com/legout/ariadne/issues/338#issuecomment-7382121991) explains the gap: native retention can store supplied bytes but does not produce or validate these originals; required-retention admission currently refuses unbound generated citations. This approved scoped amendment qualifies §§3.4, 3.7, 4.2.2/.4 and AC15/21; existing source grants, SQL scope and retention remain binding.
 
 ### Bytes and authority
@@ -130,6 +132,8 @@ The respective SHA-256 digests are `0a0c57837ece2f1ee2879be0ca203d9ab9b8a605b6a4
 
 ## Approved #338: common retention target
 
+Implemented by #368; not part of the B2 candidate.
+
 The [owner approved](https://github.com/legout/ariadne/issues/338#issuecomment-7384793486) the complete concrete common-target contract below as written at `b651c072410fabc3b701fbc91b1c8efe769c4697`, including selection, identity/equality, operator commands, setup/restore, operation scope and cooperative locking. The owner explicitly accepts stopping legacy/non-cooperating writers and preventing parallel manual configuration edits; cooperative locks do not fence them. Alternative A provides one operator-confirmed target for Core and one designated Workspace, with offline local operation and conflicting Workspace refusal. Operator-originated draft ownership, one Workspace/state store per checkout, and explicit legacy inventory/confirmation remain binding. This is approved target behavior, not a claim of implementation. The prior B2 isolated-candidate execution grant remains; integration, deployment and release remain separately gated.
 
 ### Authority and lifecycle
@@ -150,6 +154,8 @@ The [owner approved](https://github.com/legout/ariadne/issues/338#issuecomment-7
 - **Restore:** stop all writers; verify copied required bound bytes and manifests, restore to a fresh root and preserve historic receipts. Rebase the profile pair to the restored registry, store and destination only after validating their restored identity; never reuse an old absolute locator for new capture. Restore/provision the pair without overwriting existing files, clear selection confirmation and invalidate old prompts/actions and grants as applicable. Explicit inventory and fresh TTY confirmation bind the new root and designated state identity before affected writes; unavailable old provider must not prevent historical reads from verified restored bytes. Older backups lacking sufficient facts remain readable under existing rules but cannot authorize writes until the operator supplies and confirms evidence.
 
 ### Capture and admission
+
+Implemented by #368; not part of the B2 candidate.
 
 The local CLI capture is restricted to positively identified **operator-originated** draft generations. The [owner decided](https://github.com/legout/ariadne/issues/338#issuecomment-7385335561) that eligibility requires an explicit, separate TTY confirmation on the first write, recording the origin against the existing draft generation CAS. This confirmation establishes eligibility only: it is neither the later consent to retain exact catalog bytes nor publication approval. Ordinary unattended CLI, MCP and Python edits remain usable but ineligible for local catalog capture. A Workspace creating or joining a generation marks it ineligible before releasing its claim lock, even if it later becomes idle; local capture cannot take it over. Unknown legacy ownership refuses until explicitly resolved. TTY access is an operator-consent convention, not human authentication against an agent sharing OS/PTY privileges; deployment must enforce that boundary as already documented. Preserve §3.7 busy/claim and generation CAS rules; matching targets do not confer ownership. No member-delegated capture is introduced.
 

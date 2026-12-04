@@ -247,6 +247,8 @@ The index is derived, publication/fingerprint-bound, and never built into an imm
 
 ### 12.3 Original references and access
 
+Implemented by #368; not part of the B2 candidate.
+
 **Approved #338 target, not yet implemented:** [spec 0040's common-target contract](2026-11-22-0040-one-cli-simple-governance.md#approved-338-common-retention-target) adds integrated retention configuration and recovery prerequisites. Existing inspection, authorization, retention and historical recovery guarantees remain binding; the owner accepts operational exclusion of non-cooperating writers and parallel manual edits.
 
 **Scoped integrated amendment (#338):** [spec 0040](2026-11-22-0040-one-cli-simple-governance.md#approved-catalog-evidence-amendment-338) defines approved generated catalog originals, operator review, exact published inspection and required-bound-original local backup verification. It preserves these access and retention boundaries and historical releases; it is target behavior, not an implementation claim.

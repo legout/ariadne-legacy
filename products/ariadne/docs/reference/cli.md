@@ -11,9 +11,6 @@ One executable, `ariadne`. Commands run from a project root; pass `--project DIR
 | `ariadne draft status` | The active draft's generation and stale state. |
 | `ariadne draft edit FILE` | Apply one typed edit file (`model`, `graph`, `seed_notes`, `contract`, `pages`, `sources`, `source_change`). |
 | `ariadne draft rebase` | Rebase a stale draft onto the served state. Human decision. |
-| `ariadne draft edit FILE --operator` | First write only: a terminal operator confirms opening the draft, which makes it eligible for local catalog capture. A convention, not authentication or a grant. |
-| `ariadne draft refresh-schema --retain-catalog --asset JSON` | Operator only, at a terminal: refresh the named approved assets, show the exact canonical catalog-evidence bytes, and retain and bind them only after a separate yes. Repeat `--asset` per table. |
-| `ariadne target inspect\|configure` | Read the private retention-target inventory, or confirm it at a terminal (operator-only mode). |
 | `ariadne draft discard [--yes] [--stale]` | Discard the draft after confirmation (`--yes` skips it). `--stale` instead retires a draft stranded by a moved or copied project (its record names another project path), without confirmation; it refuses when the draft belongs to this project. Human decision. |
 | `ariadne validate` | Validate the exact final revision against the granted sources. |
 | `ariadne diff [--full]` | The draft against the served state. |
