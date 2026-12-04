@@ -804,6 +804,11 @@ def test_sql_run_log_records_only_normalized_success_and_refusal_codes(tmp_path,
     log.mkdir()
     assert run_cli(served, tmp_path, "sql", "SELECT 7 AS n") == 0
     assert json.loads(capsys.readouterr().out)["run_log"] == "unavailable"
+    # A refused preview (no active draft) keeps its own error and adds the notice.
+    assert run_cli(served, tmp_path, "preview", "order_count") == 1
+    refused = json.loads(capsys.readouterr().err)
+    assert "no active draft" in refused["error"]["message"]
+    assert refused["run_log"] == "unavailable"
     log.rmdir()
     settings = profile_pair.load(project)
     path = Path(settings.pop("ariadne_settings"))

@@ -597,7 +597,11 @@ def main(argv: list[str] | None = None, stdin: Any = None) -> int:
             if exc.candidates:
                 error["candidates"] = list(exc.candidates)
         error = query_results.bounded_error_object(error, _effective_error_budget(args))
-        print(json.dumps({"error": error}), file=sys.stderr)
+        unavailable = getattr(exc, "run_log_unavailable", False)  # set by run_log.capture
+        print(
+            json.dumps({"error": error, **({"run_log": "unavailable"} if unavailable else {})}),
+            file=sys.stderr,
+        )
         return 1
 
 
