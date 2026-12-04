@@ -596,12 +596,10 @@ def main(argv: list[str] | None = None, stdin: Any = None) -> int:
             error["code"] = exc.code
             if exc.candidates:
                 error["candidates"] = list(exc.candidates)
-        error = query_results.bounded_error_object(error, _effective_error_budget(args))
-        unavailable = getattr(exc, "run_log_unavailable", False)  # set by run_log.capture
-        print(
-            json.dumps({"error": error, **({"run_log": "unavailable"} if unavailable else {})}),
-            file=sys.stderr,
-        )
+        # set by run_log.capture; the notice is part of the bounded response
+        notice = {"run_log": "unavailable"} if getattr(exc, "run_log_unavailable", False) else {}
+        error = query_results.bounded_error_object(error, _effective_error_budget(args), notice)
+        print(json.dumps({"error": error, **notice}), file=sys.stderr)
         return 1
 
 

@@ -325,9 +325,8 @@ def build_app(facade: FacadeSource, *, project: str | Path = ".", toolset: str =
                 # §4.8: never silently ignore a reserved S argument (save_as, saved, ...).
                 extra = set(arguments or {}) - set(tool.parameters.get("properties", {}))
                 if extra:
-                    raise ToolError(
-                        f"Error executing tool {name}: unsupported arguments {sorted(extra)}"
-                    )
+                    # Fixed text: caller-chosen key names could exceed the response bound.
+                    raise ToolError(f"Error executing tool {name}: unsupported arguments")
             return await super().call_tool(name, arguments, context)
 
     app: MCPServer = AriadneServer("ariadne")
