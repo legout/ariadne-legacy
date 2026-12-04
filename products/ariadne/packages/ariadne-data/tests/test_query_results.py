@@ -1105,6 +1105,43 @@ def test_query_deadline_contract(case, served, admitted_project, tmp_path, monke
         monkeypatch.setattr(execution, "_deadline_clock", _jumped_clock())
         with pytest.raises(ValueError, match="deadline"):
             make_runtime(served, execution_seconds=1)
+        # sql: the watchdog interrupts an attach during source setup -> typed refusal, no rows.
+        from ariadne import sources
+
+        class SpentTimer:
+            def __init__(self, *args, **kwargs):
+                pass
+
+            start = cancel = lambda self: None
+            is_alive = lambda self: False  # noqa: E731 - the watchdog already fired
+
+        class Interrupted:
+            def __init__(self, con):
+                self._con = con
+
+            def execute(self, statement, *args):
+                if statement.lstrip().upper().startswith("ATTACH"):
+                    raise duckdb.InterruptException("INTERRUPT Error: Interrupted!")
+                forward = self._con.execute  # the fixture's own setup plan, unchanged
+                return forward(statement, *args)
+
+            def __getattr__(self, name):
+                return getattr(self._con, name)
+
+        monkeypatch.setattr(execution, "_deadline_clock", time.monotonic)
+        monkeypatch.setattr(sources.threading, "Timer", SpentTimer)
+        class SetupDuckDB:  # only the source builder's module sees the interrupted connection
+            def connect(self, *args, **kwargs):
+                return Interrupted(duckdb.connect(*args, **kwargs))
+
+            def __getattr__(self, name):
+                return getattr(duckdb, name)
+
+        monkeypatch.setattr(sources, "duckdb", SetupDuckDB())
+        with pytest.raises(QueryResultError) as raised:
+            run_sql(served, "SELECT SUM(val) AS v FROM demo.main.groups3")
+        assert raised.value.code == "execution_deadline"
+        assert raised.value.refusal()["rows"] == []
 
     elif case == "operation_exhaustion_refuses_with_no_complete_answer":
         rt = make_runtime(served)

@@ -1056,7 +1056,9 @@ def _setup_error(exc: BaseException, timer, deadline, secrets: list[str]) -> Bas
         and not timer.is_alive()
         and isinstance(exc, duckdb.Error)
     ):
-        return ValueError(
+        from ariadne.execution import DeadlineExhausted  # lazy: execution imports sources
+
+        return DeadlineExhausted(
             f"the inspection deadline was exhausted during source setup "
             f"(budget {deadline:.3f}s) — the setup was interrupted and nothing "
             "was opened further (spec 0010 §7); no result is claimed"
