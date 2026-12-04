@@ -29,8 +29,11 @@ Ariadne ADR-0030, distinct from the shared
    all candidates. Fan-out, undeclared joins and unknown grain return rows with warnings.
    Enabled caps refuse whole.
 4. **Workspace `sql` needs an explicitly reviewed table.** The caller's exact
-   complete-source-set grant plus one human-reviewed canonical table resource, checked
-   before any source opens or binds; anything else refuses `data_grant_missing`.
+   complete-source-set grant plus one human-reviewed canonical table resource; anything
+   else refuses `data_grant_missing`. The grant and the reviewed table's source are
+   checked before any source is attached or opened. For an attached source, the
+   exact-table check runs after a catalog lookup on that already-granted source,
+   but before the statement binds or reads any user row.
 5. **Revision 5 is an explicit upgrade.** It amends spec 0032's operation table; older
    releases keep their recorded operations but stop serving on a new build identity until
    the normal draft → validate → approve upgrade. A binding that names a removed operation
