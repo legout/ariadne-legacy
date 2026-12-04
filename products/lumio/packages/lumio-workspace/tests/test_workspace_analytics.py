@@ -2,8 +2,8 @@
 
 from __future__ import annotations
 
+import base64
 import hashlib
-import io
 import json
 import os
 import sqlite3
@@ -20,10 +20,8 @@ from ariadne import (
     admission,
     authoring_edits,
     authoring_sources,
-    catalog_evidence,
     draft,
     execution,
-    profile_pair,
     proposals,
 )
 from ariadne import sources as native_sources
@@ -267,13 +265,16 @@ def isolated_git_config(monkeypatch):
     monkeypatch.setenv("GIT_CONFIG_SYSTEM", os.devnull)
 
 
+ENTRIES_DDL = "CREATE TABLE entries (id INTEGER, amount INTEGER, status VARCHAR);\n"
+# The orders schema document: _sqlite executes exactly these bytes, and the v5
+# baseline keeps them as data/orders.sql, the original its authored Table page cites.
+ORDERS_DDL = "CREATE TABLE orders (id INTEGER, amount INTEGER, status VARCHAR);\n"
+
+
 def _sqlite(path: Path, rows: list[tuple], *, table: str = "entries") -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     connection = sqlite3.connect(path)
-    connection.executescript(
-        "CREATE TABLE entries (id INTEGER, amount INTEGER, status VARCHAR);\n"
-        "CREATE TABLE orders (id INTEGER, amount INTEGER, status VARCHAR);"
-    )
+    connection.executescript(ENTRIES_DDL + ORDERS_DDL)
     if table == "entries":
         for row in rows:
             connection.execute("INSERT INTO entries VALUES (?, ?, ?)", (*row,))
@@ -297,11 +298,44 @@ def _git(cwd: Path, *arguments: str) -> str:
 MODEL_SOURCE = "model-retail_sales"
 COMPUTATION_ENTITY = "entity:retail-sales-orders-revenue-computation"
 MODEL_DIGEST = hashlib.sha256(MODEL.encode("utf-8")).hexdigest()
+ORDERS_TABLE_RESOURCE = "ariadne://table/" + base64.urlsafe_b64encode(
+    b'["orders","orders","main","orders"]'
+).decode().rstrip("=")
+TABLE_ENTITY = "entity:orders-main-orders-table"
+DDL_SOURCE = "orders-schema-ddl"
+DDL_DIGEST = hashlib.sha256(ORDERS_DDL.encode("utf-8")).hexdigest()
+# Hand-authored from data/orders.sql; it states only what that DDL declares.
+TABLE_PAGE = f"""---
+id: {TABLE_ENTITY}
+title: Orders Table
+entity_types: [table]
+tags: [table, orders]
+summary: The orders table declared by the orders schema DDL.
+lifecycle: approved
+visibility: internal
+sources:
+  - id: {DDL_SOURCE}
+    title: Orders schema DDL (data/orders.sql)
+ariadne_profile:
+  version: 1
+  kind: table
+  core_ref: {{kind: resource, id: "{ORDERS_TABLE_RESOURCE}"}}
+  native:
+    type: table
+    title: Orders Table
+    description: Table orders with columns id INTEGER, amount INTEGER and status VARCHAR.
+    tags: [table, orders]
+    resource: "{ORDERS_TABLE_RESOURCE}"
+    sources:
+      - id: {DDL_SOURCE}
+        title: Orders schema DDL (data/orders.sql)
+---
 
+# Orders Table
 
-class _Tty(io.StringIO):
-    def isatty(self):
-        return True
+The orders schema DDL declares table `orders` with columns `id INTEGER`,
+`amount INTEGER` and `status VARCHAR`. It states no row meaning or grain.
+"""
 
 
 def _private_profile(root: Path) -> Path:
@@ -327,19 +361,26 @@ def _private_profile(root: Path) -> Path:
 
 def _retain_model(profile: Path) -> None:
     """Register and retain the model original in the profile's registry/store."""
+    _retain(profile, MODEL_SOURCE, MODEL.encode("utf-8"), MODEL_DIGEST)
+
+
+def _retain(profile: Path, source_id: str, raw: bytes, digest: str) -> None:
+    """Native Source Version + artifact retention of exact bytes, read back verified."""
     settings = json.loads(profile.read_text(encoding="utf-8"))
     registry = SourceRegistry(Path(settings["source_registry"]))
-    registry.register_version(MODEL_SOURCE, MODEL.encode("utf-8"))
+    version, _action = registry.register_version(source_id, raw)
+    assert version.content_hash == digest
     store = LocalDirectoryArtifactStore(Path(settings["artifact_store"]["root"]))
     retained = retain_artifact(
         store,
         registry,
-        source_id=MODEL_SOURCE,
-        raw_bytes=MODEL.encode("utf-8"),
+        source_id=source_id,
+        raw_bytes=raw,
         content_type="text/plain",
-        filename=f"{MODEL_SOURCE}.txt",
+        filename=f"{source_id}.txt",
     )
-    assert retained == MODEL_DIGEST
+    assert retained == digest
+    assert store.get_artifact(source_id=source_id, content_hash=digest) == raw
 
 
 def _native_baseline(
@@ -356,9 +397,16 @@ def _native_baseline(
         "lifecycle: approved", "lifecycle: approved\nsynthetic: true"
     )
     control = CONTROL
+    bindings = {COMPUTATION_ENTITY: {MODEL_SOURCE: MODEL_DIGEST}}
     if support_revision == 5:
         control = control.replace("ontology:", "  - name: datasets\n  - name: tables\nontology:")
         control += "    dataset: {}\n    table: {}\n"
+        # Same-source canary: any read of entries.id fails with the sentinel in its error.
+        canary = sqlite3.connect(project / "data" / "baseline.sqlite")
+        canary.execute("INSERT INTO entries VALUES (?, 0, 'canary')", (SENTINEL,))
+        canary.commit()
+        canary.close()
+        bindings[TABLE_ENTITY] = {DDL_SOURCE: DDL_DIGEST}
     files = {
         "ariadne.yaml": (
             "sources:\n  - name: orders\n    type: sqlite\n    path: data/baseline.sqlite\n"
@@ -373,20 +421,23 @@ def _native_baseline(
             "support_revision: 2", f"support_revision: {support_revision}"
         ),
     }
+    if support_revision == 5:
+        files["data/orders.sql"] = ORDERS_DDL
+        files["knowledge/tables/orders.md"] = TABLE_PAGE
     for relative, content in files.items():
         path = project / relative
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(content, encoding="utf-8")
     manifest = project / "knowledge" / SOURCE_REFERENCE_MANIFEST_BASENAME
-    # The Core-generated Computation cites the OSI model; integrated retention
-    # requires that original bound here and retained (see _retain_model).
+    # The Core-generated Computation cites the OSI model (and the v5 Table page its
+    # DDL); integrated retention requires those originals bound here and retained.
     manifest.write_bytes(
         serialize_source_reference_manifest(
             SourceReferenceManifest(
                 version=1,
                 namespace=NAMESPACE,
-                sources={MODEL_SOURCE: "active"},
-                bindings={COMPUTATION_ENTITY: {MODEL_SOURCE: MODEL_DIGEST}},
+                sources={source: "active" for entity in bindings.values() for source in entity},
+                bindings=bindings,
             )
         )
     )
@@ -396,28 +447,7 @@ def _native_baseline(
     _git(project, "add", "--", *files, str(manifest.relative_to(project)))
     _git(project, "commit", "-q", "-m", "synthetic native baseline")
     api = AuthoringProject(project)
-    if support_revision == 5:
-        # Required retention: the operator confirms the target and opens the draft at a
-        # terminal, so generated catalog citations get their reviewed exact originals.
-        profile = _private_profile(root.parent)
-        sibling = profile_pair.sibling_path(profile)
-        settings = profile_pair.default_sibling("synthetic")
-        settings["publication_destination"] = str(root.parent / "published")
-        settings["visibility_scope"] = ["internal"]
-        profile_pair.write_private(sibling, json.dumps(settings))
-        profile_pair.record(project, profile, sibling)
-        profile_pair.configure_target(project, _Tty("operator-only\nyes\n"), _Tty())
-        draft.open_draft(project, origin="operator")
-        record = proposals._load_record(
-            project, json.loads((project / draft.DRAFT_REL).read_text())["proposal"]
-        )
-        started = {
-            "proposal": record["id"],
-            "base_revision": record["base_revision"],
-            "candidate_revision": record["candidate_revision"],
-        }
-    else:
-        started = api.start_proposal()
+    started = api.start_proposal()
     resolved, digest = authoring_sources.candidate_sources(project, started["candidate_revision"])
     assert resolved is not None and digest is not None
     authoring_sources.grant_candidate(
@@ -428,34 +458,6 @@ def _native_baseline(
         by="human:test-operator",
     )
     revision = started["candidate_revision"]
-    if support_revision == 5:
-        # Finalize the native Computation so the reviewed original has a valid target.
-        api.validate_proposal(started["proposal"], revision)
-        captured = catalog_evidence.capture(
-            project,
-            [{"source": "orders", "catalog": "orders", "schema": "main", "table": "orders"}],
-            _Tty("yes\nyes\n"),
-            _Tty(),
-        )
-        assert {item["source_id"] for item in captured["retained"]} == {
-            "catalog-orders-main-orders",
-            "catalog-orders-main",
-        }
-        tree = project / proposals.WORKTREES_REL / started["proposal"]
-        (table_page,) = (tree / "knowledge" / "tables").glob("*.md")
-        edited = api.edit_pages_batch(
-            started["proposal"],
-            captured["revision"],
-            [
-                {
-                    "path": table_page.relative_to(tree).as_posix(),
-                    "content": table_page.read_text().replace(
-                        "visibility: public", "visibility: internal", 1
-                    ),
-                }
-            ],
-        )
-        revision = edited["revision"]
     return project, api, started, revision
 
 
@@ -634,6 +636,11 @@ def test_source_grant_and_combined_review_gate_pinned_query(tmp_path, monkeypatc
     private = tmp_path / "private"
     profile = _private_profile(tmp_path)
     _retain_model(profile)
+    if sql_scope:
+        # The exact document bytes on disk, not the in-test literal, become the original.
+        ddl = (project / "data" / "orders.sql").read_bytes()
+        assert hashlib.sha256(ddl).hexdigest() == DDL_DIGEST
+        _retain(profile, DDL_SOURCE, ddl, DDL_DIGEST)
     overall = admission.overall_review(
         project,
         started["proposal"],
@@ -813,6 +820,22 @@ def test_source_grant_and_combined_review_gate_pinned_query(tmp_path, monkeypatc
         assert answer["structuredContent"]["governed"] is False
         assert answer["structuredContent"]["rows"] == [{"n": 3}]
         # Same source, unreviewed table: refused by name before binding or reading.
+        # Live canary: reading entries.id at all surfaces the sentinel row's error.
+        probe = duckdb.connect()
+        probe.execute(
+            f"ATTACH '{project / 'data' / 'baseline.sqlite'}' AS o (TYPE SQLITE, READ_ONLY)"
+        )
+        with pytest.raises(duckdb.Error, match=SENTINEL):
+            probe.sql("SELECT id FROM o.main.entries").fetchall()
+        probe.close()
+        executed = []
+        real_fetch = execution.DuckDBExecution.fetch_bounded
+
+        def fetch_spy(self, sql, *args, **kwargs):
+            executed.append(sql)
+            return real_fetch(self, sql, *args, **kwargs)
+
+        monkeypatch.setattr(execution.DuckDBExecution, "fetch_bounded", fetch_spy)
         opened.clear()
         # AC21: a join of the reviewed table with an unreviewed one refuses the same way.
         for query in (
@@ -826,6 +849,9 @@ def test_source_grant_and_combined_review_gate_pinned_query(tmp_path, monkeypatc
             assert error["code"] == "data_grant_missing"
             assert "orders.main.entries" in error["message"]
             assert refused["structuredContent"]["rows"] == []
+            # No user data: the checked SELECT never executed and the canary never surfaced.
+            assert executed == []
+            assert SENTINEL not in json.dumps(refused)
         # The retired ad-hoc operations report operation_removed, never reroute.
         removed = tool_call("query_data", {**arguments, "operation": "query_records"})
         assert removed["structuredContent"]["error"]["code"] == "operation_removed"
