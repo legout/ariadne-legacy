@@ -577,6 +577,23 @@ def test_query_result_limits(case, served, admitted_project, tmp_path, monkeypat
         for row in bounded.rows:  # no oversized raw value ever crossed the boundary
             for value in row.values():
                 assert not (isinstance(value, str) and len(value.encode("utf-8")) > 16)
+        # The checked SELECT of `sql` takes the same in-DuckDB guard: the cursor itself
+        # never yields the 1000-char value, not just the final refusal.
+        crossed = []
+        spy_sql_collection(monkeypatch)
+        real_fetchmany = _SpyConnection.fetchmany
+
+        def recording(self, size):
+            batch = real_fetchmany(self, size)
+            crossed.extend(cell for row in batch for cell in row)
+            return batch
+
+        monkeypatch.setattr(_SpyConnection, "fetchmany", recording)
+        with pytest.raises(QueryResultError) as raised:
+            run_sql(served, "SELECT txt FROM demo.main.cells ORDER BY id", cell_bytes=16)
+        assert raised.value.code == "result_cell_limit"
+        assert crossed and True in crossed  # the overflow marker crossed, from the cursor
+        assert not any(isinstance(cell, str) and len(cell.encode()) > 16 for cell in crossed)
 
     elif case == "unicode_serialized_bytes_differ_from_characters":
         refusing = make_runtime(served, cell_bytes=16)
