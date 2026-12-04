@@ -845,12 +845,13 @@ def test_sql_denies_unavailable_file_view_by_exact_reviewed_identity(tmp_path, m
 
 def test_sql_aggregate_distinguishes_declared_fanout_from_undeclared_join(tmp_path, capsys):
     served = create_git_demo_project(tmp_path / "project", 5, join_example=True)
-    for key, amount, warning_codes in (
-        ("parent_id", 40, {"fanout"}),  # three matching rows: 10 + 10 + 20
-        ("id", None, {"undeclared_join", "grain_unknown"}),  # disjoint keys
+    for key, amount, warning_codes, column in (
+        ("parent_id", 40, {"fanout"}, "p.amount"),  # three matching rows: 10 + 10 + 20
+        ("parent_id", 40, {"fanout"}, "amount"),  # bare, but only parents has amount
+        ("id", None, {"undeclared_join", "grain_unknown"}, "p.amount"),  # disjoint keys
     ):
         query = (
-            "SELECT sum(p.amount) AS amount FROM demo.main.parents p "
+            f"SELECT sum({column}) AS amount FROM demo.main.parents p "
             f"JOIN demo.main.children c ON p.id = c.{key}"
         )
         assert run_cli(served, tmp_path, "sql", query) == 0
@@ -1102,9 +1103,9 @@ def test_revision4_upgrade_refuses_old_build_and_removed_bindings_until_v5(
     # The old release itself binds the retired operation (a legal revision-4 binding).
     root, _db = create_git_demo_project(tmp_path / "project", extra_operations=("define_metric",))
     selector = yaml.safe_load((root / "context_integration.yaml").read_text())
-    assert "define_metric" in admission.load_current(root)["bound_release"]["policy_bindings"][
-        "bindings"
-    ][0]["operations"]
+    old = admission.load_current(root)
+    assert old is not None
+    assert "define_metric" in old["bound_release"]["policy_bindings"]["bindings"][0]["operations"]
     real = lumio_context.execution_identity()
     monkeypatch.setattr(lumio_context, "execution_identity", lambda: {**real, "build": "b2"})
 

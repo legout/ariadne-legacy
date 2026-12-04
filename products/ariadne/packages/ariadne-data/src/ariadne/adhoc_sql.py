@@ -318,20 +318,25 @@ def resolve(tree: dict, catalog: list[dict]) -> dict[tuple[str, ...], dict]:
     return resolved
 
 
+def with_columns(resolved: dict, con) -> dict:
+    """Authorized tables with their column names (catalog metadata, no user rows)."""
+    return {
+        path: {
+            **table,
+            "columns": [
+                {"name": row[0]}
+                for row in con.execute(f"DESCRIBE {table_ref(table)['name']}").fetchall()
+            ],
+        }
+        for path, table in resolved.items()
+    }
+
+
 def check_date_scope(tree: dict, resolved: dict, con=None) -> None:
     if not any(_current_date(node) for node in walk(tree)):
         return
     if con is not None:
-        resolved = {
-            path: {
-                **table,
-                "columns": [
-                    {"name": row[0]}
-                    for row in con.execute(f"DESCRIBE {table_ref(table)['name']}").fetchall()
-                ],
-            }
-            for path, table in resolved.items()
-        }
+        resolved = with_columns(resolved, con)
     _check_date_scope(tree["node"], resolved, {}, [])
 
 
@@ -356,7 +361,8 @@ def join_warnings(tree, graph, lineage, resolved):
             return None
         if node["column_name_alias"]:
             return None
-        return table["resource"], ident(node["alias"] or table["name"])
+        columns = frozenset(ident(column["name"]) for column in table.get("columns") or [])
+        return table["resource"], ident(node["alias"] or table["name"]), columns
 
     def joins(node):
         if node["type"] == "JOIN":
@@ -390,8 +396,14 @@ def join_warnings(tree, graph, lineage, resolved):
                     and a in using_columns
                     for a, b in zip(many_keys, one_keys, strict=True)
                 ):
-                    return edge, second[1]
+                    return edge, second, first
         return None
+
+    def on_side(parts, one, many):
+        """A qualified operand names its side; a bare one only when just that side has it."""
+        if len(parts) >= 2:
+            return ident(parts[-2]) == one[1]
+        return len(parts) == 1 and ident(parts[0]) in one[2] - many[2]
 
     result = []
     for node in walk(tree):
@@ -424,12 +436,12 @@ def join_warnings(tree, graph, lineage, resolved):
                 if aggregates:
                     codes.append("grain_unknown")
             else:
-                edge, one_side = matched
+                edge, one, many = matched
                 if (
                     edge.cardinality == "many_to_one"
                     and any(
-                        len(parts := value.get("column_names") or []) >= 2
-                        and ident(parts[-2]) == one_side
+                        value.get("type") == "COLUMN_REF"
+                        and on_side(value.get("column_names") or [], one, many)
                         for aggregate in aggregates
                         for value in walk(aggregate)
                     )

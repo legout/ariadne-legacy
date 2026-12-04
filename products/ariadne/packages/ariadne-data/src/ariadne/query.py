@@ -1236,6 +1236,12 @@ class QueryRuntime:
                     authorize(execution.con, execution.catalog)
                     resolved = adhoc_sql.resolve_paths(paths, execution.catalog)
                     adhoc_sql.check_date_scope(tree, resolved, con=execution.con)
+                    if any(node.get("type") == "JOIN" for node in adhoc_sql.walk(tree)):
+                        # Bare aggregate operands need their side's columns for fanout.
+                        joined = adhoc_sql.with_columns(
+                            {path: resolved[path] for path in reachable}, execution.con
+                        )
+                        resolved = {**resolved, **joined}
                 collected = execution.fetch_bounded(text, limits, budget, checked_select=True)
             finally:
                 execution.close()
