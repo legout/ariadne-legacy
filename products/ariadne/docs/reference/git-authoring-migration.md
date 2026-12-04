@@ -23,7 +23,7 @@ The first `ariadne add` or `ariadne draft edit` opens the one active draft. Type
 
 Examples and onboarded document pages are native knowledge pages in the same candidate and admitted snapshot as Policies, models and other authored content. Example saving is explicit and creates an unreviewed candidate draft; there is no separate Example review store. Document originals remain operator-controlled and external to the artifact snapshot; Core retains the authored page and exact source identity/digest, not an upload or archive copy.
 
-Ad-hoc `define_metric` (MCP) results are ephemeral (`governed: false`, `persistence: {status: not_saved}`). To retain a definition, use an explicit revision-checked model/page edit in a Git proposal. Document onboarding likewise lands native knowledge pages in a selected proposal revision through the Lumio intake (spec0035); it never writes a staging tree or admits the result.
+Ad-hoc `ariadne sql` results are ephemeral (`governed: false`); the removed `define_metric` and `query_records` report `operation_removed`. To retain a definition, use an explicit revision-checked model/page edit in a Git proposal. Document onboarding likewise lands native knowledge pages in a selected proposal revision through the Lumio intake (spec0035); it never writes a staging tree or admits the result.
 
 ## Data Contracts and local bindings
 

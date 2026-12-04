@@ -230,7 +230,15 @@ class QueryResultError(ValueError):
             "result": {"status": "refused", "complete": False, "returned_rows": 0},
             "rows": [],
             "persistence": {"status": "not_saved"},
+            **({"run_log": "unavailable"} if getattr(self, "run_log_unavailable", False) else {}),
         }
+
+
+REMOVED_QUERY_OPERATIONS = frozenset({"define_metric", "query_records"})
+
+
+def operation_removed(operation: str) -> QueryResultError:
+    return QueryResultError("operation_removed", f"{operation} was removed; use sql instead")
 
 
 def row_limit_refusal(max_rows: int, rows_lower_bound: int) -> QueryResultError:
@@ -509,14 +517,15 @@ def oversized_error_refusal() -> QueryResultError:
     )
 
 
-def bounded_error_object(error: dict, budget: float) -> dict:
+def bounded_error_object(error: dict, budget: float, extra: dict | None = None) -> dict:
     """One ASSEMBLED error object (every field the caller appended — message,
     stable codes, planner candidates) that is guaranteed to fit ``budget``
     bytes serialized (fix pass 2, finding 2a: the effective host budget, and
     every appended field is accounted): a fitting error keeps its verbatim
     content; an oversized representation is replaced wholesale by the bounded
-    explicit refusal."""
-    if len(json.dumps({"error": error}, default=json_default).encode("utf-8")) <= budget:
+    explicit refusal. ``extra`` top-level fields sent beside it count too."""
+    response = {"error": error, **(extra or {})}
+    if len(json.dumps(response, default=json_default).encode("utf-8")) <= budget:
         return error
     bounded = oversized_error_refusal()
     return {"type": error.get("type"), "message": str(bounded), "code": bounded.code}

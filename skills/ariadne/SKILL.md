@@ -1,6 +1,6 @@
 ---
 name: ariadne
-description: Work in an ariadne data project — query governed metrics with the local ariadne CLI (caveats attached), resolve shared terminology and identifier knowledge without ever gaining join authority from it, consult the optional Context Routing Map and observed value evidence as guidance (never enums or validation), author context/semantic layers in the one active draft (typed edits, granted sources, schema refresh, bounded mapping inspection; the human runs `ariadne approve`), find labeled answer examples as method references (never cached answers), and draft ad-hoc metrics without ever bypassing the compile gate. Where a project carries an admitted Lumio bound release, navigate its pinned published context source-free.
+description: Work in an ariadne data project — query governed metrics with the local ariadne CLI (caveats attached), resolve shared terminology and identifier knowledge without ever gaining join authority from it, consult the optional Context Routing Map and observed value evidence as guidance (never enums or validation), author context/semantic layers in the one active draft (typed edits, granted sources, schema refresh, bounded mapping inspection; the human runs `ariadne approve`), find labeled answer examples as method references (never cached answers), and answer unmodeled questions with guarded ad-hoc `ariadne sql` (always ungoverned, never a bypass of a governed metric). Where a project carries an admitted Lumio bound release, navigate its pinned published context source-free.
 ---
 
 # Ariadne data projects
@@ -111,48 +111,31 @@ read-only gates.
    These commands serve ONLY a graph in the exact human-admitted Git
    revision. An unadmitted or hand-edited graph refuses; never present a
    validated-but-unadmitted graph as governed.
-6. **Record questions — the separate operation.** A question that asks for
-   records themselves — the latest N rows of ONE known table, no aggregation
-   collapsing rows away — is an Ad-hoc Record Query, never a metric: the `query_records` MCP tool.
-   The request selects from exactly one
-   catalog dataset (`ariadne datasets` shows them): `{"dataset": "shop.orders",
-   "fields": ["...known physical columns..."],
-   "filters": [{"field": "state", "op": "=", "value": "OK"}],
-   "timestamp": {"field": "event_time", "format": "%Y-%m-%d %H:%M:%S",
-   "timezone": "Europe/Berlin"}, "order": [{"field": "event_time",
-   "direction": "desc"}], "limit": 10}`. Filters AND-combine (`=`, `!=`,
-   `<`, `<=`, `>`, `>=`, `in`, `is_null`, `is_not_null`, `regex`); a documented
-   VARCHAR time column sorts as time ONLY through the declared `timestamp`
-   interpretation; `order` is required (every key NULLS LAST, the remaining
-   selected columns break ties deterministically); `limit` defaults to 10 and
-   is capped at 1,000 and the host row ceiling only when the operator enables
-   `query.top_n_budget_enabled` (off by default). The answer returns the rows,
-   the compiled `sql` vs `executed_sql`, the plan and truthful provenance
-   (the actual route and artifact identity, else unversioned/as-of data) —
-   always `governed: false`, even on an admitted managed source, and it NEVER
-   stages a proposal. Completeness is truthful: `result.complete: true` means
-   the REQUESTED TOP-N, not the whole matching population —
-   `result.has_more_matching` says whether more rows match beyond it. Row/cell/byte
-   overflow refusal applies only when the operator enabled
-   `query.output_budget_enabled`, and the execution deadline only when they
-   enabled `query.deadline_budget_enabled` (both default off: results return
-   complete, no clock). When enforced it
-   refuses ALL-OR-NOTHING with a stable code (`result_row_limit`,
-   `result_cell_limit`, `result_byte_limit`, `execution_deadline`,
-   `timestamp_interpretation`) and no rows: narrow the request or selected
-   fields and retry — never widen a limit, raise a ceiling or guess from a
-   retained fragment. A host whose toolset lacks the record operation reports
-   the question unsupported — never silently aggregate records through
-   `define-metric`.
-7. **Unmodeled question?** `ariadne datasets --project .`,
-   then the `define_metric` MCP tool (or
-   pipe the JSON definition via stdin when `--file` is absent). The definition
-   runs read-only through the same compile gate, returns `governed: false`,
-   and returns `persistence: {status: not_saved}`; explicit retention uses
-   revision-checked typed model/page edits. A record question (item 6) is not an unmodeled metric question:
-   do not invent an aggregation to retrieve records.
+6. **Unmodeled or record question — guarded ad-hoc SQL.** First read the
+   served context: `ariadne context "<question>" --project .` returns the
+   relevant datasets, columns, dated observed values, relationships with
+   cardinality, advisory rules and Policies, nearly matching metrics and
+   Answer Example summaries — from the served release only, never a source
+   (`--include-sql` adds exact Example SQL). Prefer a governed metric that
+   matches. Otherwise write ONE read-only SELECT and run
+   `ariadne sql "<SELECT …>" --project .`. Name every table fully qualified
+   (`catalog.schema.table`, or `schema.table` for a file view); CTEs, joins,
+   subqueries, windows, `QUALIFY`, set operations and `LIMIT` work. Table
+   functions (`read_*`, `glob`, `postgres_query`, `UNNEST`), macros, unlisted
+   functions, a second statement, `EXPLAIN`, `SHOW`/`DESCRIBE`, `PIVOT` and
+   `WITH RECURSIVE` refuse with a stable code before any read. The result is
+   always `governed: false` with the `served_revision`, the `tables` read,
+   advisory `policies` (`policy_applicability: unknown` lists every candidate
+   — never pick one) and `warnings` (`fanout`, `undeclared_join`,
+   `grain_unknown`, `policy_unknown`): restate them; a warning is not a
+   refusal and the rows still return. Enabled row/cell/byte ceilings and the
+   deadline refuse ALL-OR-NOTHING (`result_row_limit`, …) with no rows:
+   narrow the query and retry — never widen a limit or guess from a fragment.
+   `define_metric` and `query_records` were removed: they report
+   `operation_removed`; use `sql`. Retain a useful definition only through
+   the typed draft edits.
 8. **Label answers accurately.** Governed numbers ship with their caveats and
-   `governed: true`; ad-hoc numbers are ephemeral and `governed: false` — label
+   `governed: true`; `sql` answers are ephemeral and `governed: false` — label
    them as unsaved, never as canonical. multi-metric responses are governed
    through human Git Review Admission: name the route and revision reported
    by the response's admission block, and keep attestation honest
@@ -175,7 +158,7 @@ is never required, and never an answer:
 - **Validate the method, then execute fresh.** Check the recorded method
   against the currently served definitions (and the existing compile/grain/
   read-only gates for an ad-hoc definition), then run a FRESH
-  `ariadne query` / the `define_metric` tool — never the saved SQL, never
+  `ariadne query` / `ariadne sql` — never the saved SQL, never
   the historical rows. Report the fresh number with its true governed/ad-hoc
   label, applicable caveats and a concise derivation (full SQL/trace on
   request). A successful compile or a second model agreeing is never
@@ -198,7 +181,7 @@ is never required, and never an answer:
 
 ## Active feedback and saving
 
-For answers produced through `get_metric`/`define_metric`, look up examples
+For answers produced through `get_metric`/`sql`, look up examples
 and check candidates against the current question: interpretation, method,
 parameters, grain and the served Policies. A suitable reviewed example is
 stable, non-stale, eligible for normal reuse and compatible on all of those —
@@ -243,7 +226,7 @@ command.
 
 Use the Git proposal workflow below for durable authored content. This Core
 skill has no staged-bundle author, Promotion route, legacy importer, or
-separate Example-review command. Ad-hoc metrics remain ephemeral; explicit
+separate Example-review command. `sql` answers remain ephemeral; explicit
 retention uses revision-checked model/page edits. Document originals remain
 operator-controlled and external.
 
@@ -457,27 +440,25 @@ activated only by human overall admission, is the sole Context authority:
   Core 0.7.0; older published package pairs do not carry them.
 - A project may further opt its selector into **support revision 3**
   (`support_revision: 3` with the same versioned `policy_bindings` block):
-  the integrated `ariadne detail`, `query_records` and `define_metric`
-  operations then serve on that admission. Each resolves its exact physical
-  dependencies statically (the detail root and its proven lookup tables, the
-  one named record dataset, or every table of the normalized nested Ad-hoc
-  source tree after the static IO-authority check) and preflights the
-  COMPLETE mandatory Context before any planner, live audit, bind or SELECT:
-  every consumed table needs one unambiguous visible Table page (generated by
-  the explicit schema refresh, bound by exact `core_ref`), the applicable
-  Policy inventory mirrors the admitted `policy_bindings` for that operation,
-  and the answer carries the additive `input_context` — the Bound Release
-  digest, immutable Published Version, full published page views with exact
-  body coordinates and disclosed native metadata, and evidence caveats.
-  Re-state and cite that Context from the answer; never cache it. A missing
-  or hidden Table view refuses by canonical resource identity without
-  fallback; `query_records` and `define_metric` always report
-  `governed: false` (Ad-hoc answers keep `context: null` with the source
-  Context disclosed separately); a calculation-specific Policy exclusion
-  never filters records or ad-hoc reads; and an unproved detail path keeps
-  its native planner refusal — wiki text and confirmed mappings never
-  authorize a join. Revision ≤2 admissions keep refusing these three
-  operations; a later admission must opt in explicitly.
+  the integrated `ariadne detail` then serves on that admission. It resolves
+  its exact physical dependencies statically (the detail root and its proven
+  lookup tables) and preflights the COMPLETE mandatory Context before any
+  planner, live audit, bind or SELECT: every consumed table needs one
+  unambiguous visible Table page (generated by the explicit schema refresh,
+  bound by exact `core_ref`), the applicable Policy inventory mirrors the
+  admitted `policy_bindings` for that operation, and the answer carries the
+  additive `input_context` — the Bound Release digest, immutable Published
+  Version, full published page views with exact body coordinates and
+  disclosed native metadata, and evidence caveats. Re-state and cite that
+  Context from the answer; never cache it. A missing or hidden Table view
+  refuses by canonical resource identity without fallback, and an unproved
+  detail path keeps its native planner refusal — wiki text and confirmed
+  mappings never authorize a join. **Support revision 5** adds `sql` and
+  `context` and drops `define_metric`/`query_records`, which report
+  `operation_removed` on every build. A revision-4 release stops serving on
+  the B2 build (build identity): the operator upgrades through a draft that
+  moves the selector to `support_revision: 5` and removes bindings naming
+  removed operations, then `validate` and `approve`.
 - Git is the standard transport, and sync never activates: pulling or
   merging a branch never changes what is served. Offline, `ariadne status`
   discloses the local HEAD separately from the verified admitted bound
@@ -565,11 +546,12 @@ never inside the Context Routing Map or table measurements.
   native knowledge-page batch; never edit `knowledge/` pages,
   `semantic_layer/`, generated `index.md`/`log.md`, proposal
   worktrees or anything under `.ariadne/` directly.
-- **Grain before joins.** A `define_metric` source must be grain-preserving: every
-  join runs many-to-one on a key that is unique on the joined side. Resolve
-  one-to-many and many-to-many per [references/grain-rubric.md](references/grain-rubric.md)
-  — pre-aggregate the many side inside `source`, or the definition is rejected
-  before compile (nothing saved or executed).
+- **Grain before joins.** An authored dataset source must be grain-preserving:
+  every join runs many-to-one on a key that is unique on the joined side.
+  Resolve one-to-many and many-to-many per
+  [references/grain-rubric.md](references/grain-rubric.md) — pre-aggregate the
+  many side inside `source`. `sql` does not refuse a fan-out: it returns the
+  rows with a `fanout` or `grain_unknown` warning you must restate.
 - **Every number ships its caveats; governed answers cite provenance.** Governed
   `get_metric` responses carry a `context` field: the served metric page plus
   the full bodies of every policy it cites. Restate those caveats with every
@@ -579,9 +561,9 @@ never inside the Context Routing Map or table measurements.
   themselves (e.g. "excludes CANCELLED and RETURNED orders" — the kept scope
   "per COMPLETED order" is not the caveat) and the time window a conversion or
   filter applies to (e.g. "pre-2024 EMEA orders are converted to USD") in the
-  answer text; citing a Policy path alone is not a caveat. Ad-hoc answers are
+  answer text; citing a Policy path alone is not a caveat. `sql` answers are
   `governed: false` ephemeral answers — label them as unsaved, never canonical.
-  For an ad-hoc definition informed by a served context
+  For an `sql` answer informed by a served context
   page, cite that page and its Policy paths from the actual `ariadne search`
   result in the final answer, alongside the caveats; receiving the paths in
   tool output without naming them in the answer is not a citation.
@@ -627,13 +609,13 @@ never inside the Context Routing Map or table measurements.
   caveat; warnings never change values, governance labels or permissions.
 - **`search_context` before novel questions.** The rule you are about to rediscover
   is probably already a policy page. Search first; if the question stays unmodeled,
-  route it through `define_metric` for an ephemeral read-only result. If the user explicitly
-  requests retaining the definition, use the typed draft edits; there is no define-metric persistence option.
+  answer it with `ariadne sql` for an ephemeral read-only result. If the user explicitly
+  requests retaining the definition, use the typed draft edits; `sql` never persists.
 - **Aliases, observations and measurements never authorize joins.** Term
   resolution, schema observations (candidate keys, distinct counts) and
   mapping receipts are guidance and evidence, never authority: no alias match,
   observed uniqueness or high-coverage sample ever authorizes a join, a
-  transform, an SQL rewrite or an Ad-hoc metric becoming governed, and none
+  transform, an SQL rewrite or an `sql` answer becoming governed, and none
   replaces the OSI compile gate or the required live grain/relationship
   audits (a resolved term never authorizes a join). A sampled match is not a
   business rule; sampled success is explicitly limited, and a `hypothesis`
@@ -706,8 +688,8 @@ With the extra installed, the same local stdio server exposes the role
 toolsets over one core — pick the registration at launch:
 `ariadne serve --project DIR` (combined, the default),
 `--toolset analyst` (Query only: `list_metrics`, `search_context`,
-`get_metric`, `list_datasets`, `define_metric`, `query_metrics`,
-`query_detail`, `query_records`, `resolve_term`, `list_context_pages`,
+`get_metric`, `list_datasets`, `query_metrics`, `query_detail`, `sql`,
+`context`, `resolve_term`, `list_context_pages`,
 `read_context_page`, `save_example`,
 `search_examples`), or
 `--toolset authoring` (the draft contract: `authoring_read_artifact`,

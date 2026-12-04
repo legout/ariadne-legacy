@@ -203,7 +203,7 @@ _PROBE_CONTROL = (
 )
 _PROBE_SELECTOR = (
     "version: 1\nmode: integrated\nsubtree: knowledge\n"
-    f"namespace: {_PROBE_NAMESPACE}\nprofile: ariadne-context/1\nsupport_revision: 3\n"
+    f"namespace: {_PROBE_NAMESPACE}\nprofile: ariadne-context/1\nsupport_revision: 5\n"
     "policy_bindings:\n  version: 1\n  bindings: []\n"
 )
 _PROBE_NOTES = (
@@ -355,8 +355,8 @@ def served(tmp_path_factory):
         started["proposal"],
         started["candidate_revision"],
         [
-            {"source": "demo", "catalog": "demo", "schema": "main", "table": "groups3"},
-            {"source": "demo", "catalog": "demo", "schema": "main", "table": "enums"},
+            {"source": "demo", "catalog": "demo", "schema": "main", "table": table}
+            for table in ("groups3", "plain", "cells", "uni", "tricky", "enums")
         ],
     )
     validated = api.validate_proposal(started["proposal"], refreshed["revision"])
@@ -397,11 +397,9 @@ def _enable_deadline(project):
     registry.write_text(yaml.safe_dump(document, sort_keys=False), encoding="utf-8")
 
 
-def make_runtime(served, **limits):
+def _set_limits(served, **limits):
     """The host-owned ceilings ride the project's operator config (tightening
     only); no-limits calls reset the section to the defaults."""
-    from ariadne.query import QueryRuntime as ProjectRuntime
-
     project, _db = served
     registry = project / "ariadne.yaml"
     document = yaml.safe_load(registry.read_text(encoding="utf-8"))
@@ -409,7 +407,39 @@ def make_runtime(served, **limits):
     # the operator switch on; pass output_budget_enabled=False to test off.
     document["query"] = {"output_budget_enabled": True, "deadline_budget_enabled": True, **limits}
     registry.write_text(yaml.safe_dump(document, sort_keys=False), encoding="utf-8")
-    return ProjectRuntime.open_project(project)
+    return project
+
+
+def make_runtime(served, **limits):
+    from ariadne.query import QueryRuntime as ProjectRuntime
+
+    return ProjectRuntime.open_project(_set_limits(served, **limits))
+
+
+def run_sql(served, query, **limits):
+    """Guarded SQL over the served probe release under the given host limits."""
+    from ariadne.query import QueryRuntime as ProjectRuntime
+
+    return ProjectRuntime.sql(_set_limits(served, **limits), query)
+
+
+def spy_sql_collection(monkeypatch, on_fetch=None) -> list:
+    """Observe the request-owned SQL connection at its bounded collection: each
+    collection records its spy; ``on_fetch`` runs after every cursor read."""
+    spies = []
+    real = execution.DuckDBExecution.fetch_bounded
+
+    def observed(self, *args, **kwargs):
+        con = self.con
+        self.con = spy = _SpyConnection(con, on_fetch)
+        spies.append(spy)
+        try:
+            return real(self, *args, **kwargs)
+        finally:
+            self.con = con
+
+    monkeypatch.setattr(execution.DuckDBExecution, "fetch_bounded", observed)
+    return spies
 
 
 class _SpyConnection:
@@ -417,13 +447,16 @@ class _SpyConnection:
     counts ``fetchmany`` rows — the bounded cursor reads — while forwarding
     everything else to the owned DuckDB connection."""
 
-    def __init__(self, con) -> None:
+    def __init__(self, con, on_fetch=None) -> None:
         self._con = con
+        self._on_fetch = on_fetch
         self.fetched_rows = 0
 
     def fetchmany(self, size):
         batch = self._con.fetchmany(size)
         self.fetched_rows += len(batch)
+        if self._on_fetch is not None:
+            self._on_fetch()
         return batch
 
     def __getattr__(self, name):
@@ -474,7 +507,6 @@ def _stepped_clock(jump_after: int):
         "type_classification_matrix",
         "enum_labels_are_raw_guarded_as_variable",
         "flag_namespace_collision_is_positional",
-        "oversized_cell_on_lookahead_row_keeps_fitting_top_n",
         "rows_fit_but_metadata_overflows",
         "metadata_accounting_stops_at_the_first_oversized_component",
         "mcp_envelope_only_overflow_refuses",
@@ -495,22 +527,14 @@ def _stepped_clock(jump_after: int):
 def test_query_result_limits(case, served, admitted_project, tmp_path, monkeypatch, capsys):
     root, db = served
     if case == "three_groups_refuse_at_row_ceiling_two":
-        rt = make_runtime(served, max_rows=2)
-        spy = _SpyConnection(rt._execution.con)
-        monkeypatch.setattr(rt._execution, "con", spy)
-        monkeypatch.setattr(rt, "con", spy)
+        spies = spy_sql_collection(monkeypatch)
         with pytest.raises(QueryResultError) as raised:
-            asyncio.run(
-                rt.define_metric(
-                    {
-                        "name": "probe_metric",
-                        "description": "three groups",
-                        "source": "demo.main.groups3",
-                        "expression": "SUM(val)",
-                        "dimensions": ["grp"],
-                    }
-                )
+            run_sql(
+                served,
+                "SELECT grp, SUM(val) AS probe_metric FROM demo.main.groups3 GROUP BY grp",
+                max_rows=2,
             )
+        (spy,) = spies
         refusal = raised.value
         assert refusal.code == "result_row_limit"
         assert refusal.observed["rows_lower_bound"] == 3  # 3 groups observed
@@ -553,6 +577,23 @@ def test_query_result_limits(case, served, admitted_project, tmp_path, monkeypat
         for row in bounded.rows:  # no oversized raw value ever crossed the boundary
             for value in row.values():
                 assert not (isinstance(value, str) and len(value.encode("utf-8")) > 16)
+        # The checked SELECT of `sql` takes the same in-DuckDB guard: the cursor itself
+        # never yields the 1000-char value, not just the final refusal.
+        crossed = []
+        spy_sql_collection(monkeypatch)
+        real_fetchmany = _SpyConnection.fetchmany
+
+        def recording(self, size):
+            batch = real_fetchmany(self, size)
+            crossed.extend(cell for row in batch for cell in row)
+            return batch
+
+        monkeypatch.setattr(_SpyConnection, "fetchmany", recording)
+        with pytest.raises(QueryResultError) as raised:
+            run_sql(served, "SELECT txt FROM demo.main.cells ORDER BY id", cell_bytes=16)
+        assert raised.value.code == "result_cell_limit"
+        assert crossed and True in crossed  # the overflow marker crossed, from the cursor
+        assert not any(isinstance(cell, str) and len(cell.encode()) > 16 for cell in crossed)
 
     elif case == "unicode_serialized_bytes_differ_from_characters":
         refusing = make_runtime(served, cell_bytes=16)
@@ -568,45 +609,25 @@ def test_query_result_limits(case, served, admitted_project, tmp_path, monkeypat
         assert values == {"é" * 5, "z" * 14}
 
     elif case == "nested_output_column_refuses_before_materialization":
-        rt = make_runtime(served)
-        spy = _SpyConnection(rt._execution.con)
-        monkeypatch.setattr(rt._execution, "con", spy)
-        monkeypatch.setattr(rt, "con", spy)
+        spies = spy_sql_collection(monkeypatch)
         with pytest.raises(QueryResultError) as raised:
-            asyncio.run(
-                rt.define_metric(
-                    {
-                        "name": "nested_probe",
-                        "description": "nested output",
-                        "source": "demo.main.groups3",
-                        "expression": "list(val)",
-                        "dimensions": [],
-                    }
-                )
+            run_sql(
+                served,
+                "SELECT grp, string_split(grp, ',') AS private_alias FROM demo.main.groups3",
             )
         assert raised.value.code == "result_type_unsupported"
-        assert raised.value.observed["columns"] == ["nested_probe"]
-        assert spy.fetched_rows == 0  # nothing was materialized to discover size
+        # a caller-derived column is named positionally, never by its alias
+        assert raised.value.observed["columns"] == ["column_2"]
+        assert [spy.fetched_rows for spy in spies] == [0]  # nothing was materialized
 
     elif case == "parameterized_nested_types_refuse_before_transfer":
-        rt = make_runtime(served)
         for expression in (
-            "list(CAST(val AS DECIMAL(12,2)))",  # DECIMAL(12,2)[]: nested AFTER the parameter list
-            "map([grp], [val])",  # MAP(...)
-            '{"a": val}',  # STRUCT(a DOUBLE)
+            "CAST('[1.5]' AS DECIMAL(12,2)[])",  # nested AFTER the parameter list
+            "CAST('{a=1}' AS MAP(VARCHAR, INTEGER))",
+            "CAST('{a: 1}' AS STRUCT(a DECIMAL(10,2)))",
         ):
             with pytest.raises(QueryResultError) as raised:
-                asyncio.run(
-                    rt.define_metric(
-                        {
-                            "name": "nested_param_probe",
-                            "description": "d",
-                            "source": "demo.main.groups3",
-                            "expression": expression,
-                            "dimensions": [],
-                        }
-                    )
-                )
+                run_sql(served, f"SELECT {expression} AS v FROM demo.main.groups3")
             assert raised.value.code == "result_type_unsupported", expression
 
     elif case == "type_classification_matrix":
@@ -666,29 +687,6 @@ def test_query_result_limits(case, served, admitted_project, tmp_path, monkeypat
         assert bounded.cell_overflow == []
         result = asyncio.run(rt.get_metric("t", ["__ariadne_cell_overflow_0"]))
         assert result["rows"] == [{"__ariadne_cell_overflow_0": "a-real-value", "t": 1}]
-
-    elif case == "oversized_cell_on_lookahead_row_keeps_fitting_top_n":
-        # S2 (spec 0014 §3 + §7 V2-7, issue #57): an oversized cell ONLY on
-        # the top-N lookahead row must not refuse an otherwise fitting top-N —
-        # the same-execution existence indicator rides the last returned row,
-        # so the extra row's payload cells never transfer. The enums fixture:
-        # row id 1 ('ok') fits a 16-byte cell ceiling; the next row's 40-byte
-        # label would flag cell_overflow if it transferred — it does not.
-        rt = make_runtime(served, cell_bytes=16)
-        result = asyncio.run(
-            rt.query_records(
-                {
-                    "dataset": "enums",
-                    "fields": ["id", "label"],
-                    "order": [{"field": "id"}],
-                    "limit": 1,
-                }
-            )
-        )
-        assert result["rows"] == [{"id": 1, "label": "ok"}]
-        assert result["result"]["complete"] is True
-        assert result["result"]["scope"] == "requested_top_n"
-        assert result["result"]["has_more_matching"] is True
 
     elif case == "rows_fit_but_metadata_overflows":
         from ariadne.query import QueryRuntime as ProjectRuntime
@@ -837,25 +835,23 @@ def test_query_result_limits(case, served, admitted_project, tmp_path, monkeypat
         assert body["error"]["observed"]["columns"][-1] == "+12 more"  # capped list
 
     elif case == "definitions_are_ephemeral_after_refusal_and_retry":
-        rt = make_runtime(served, max_rows=2)
-        definition = {
-            "name": "ephemeral_probe",
-            "description": "ephemeral sequence",
-            "source": "demo.main.groups3",
-            "expression": "SUM(val)",
-            "dimensions": ["grp"],
-        }
-        with pytest.raises(QueryResultError):
-            asyncio.run(rt.define_metric(dict(definition)))
-        # A fitting narrowed retry executes anew and remains ephemeral.
-        narrowed = {**definition, "dimensions": []}
-        first = asyncio.run(rt.define_metric(dict(narrowed)))
+        from tests.test_git_authoring import run_git
+
+        _set_limits(served, max_rows=2)  # the test's own host limits precede the baseline
+        status = run_git(root, "status", "--porcelain", "--untracked-files=all")
+        query = "SELECT grp, SUM(val) AS ephemeral_probe FROM demo.main.groups3 GROUP BY grp"
+        with pytest.raises(QueryResultError) as raised:
+            run_sql(served, query, max_rows=2)
+        assert raised.value.refusal()["persistence"] == {"status": "not_saved"}
+        # A fitting narrowed retry executes anew (10 + 20 + 30) and writes nothing.
+        narrowed = "SELECT SUM(val) AS ephemeral_probe FROM demo.main.groups3"
+        first = run_sql(served, narrowed, max_rows=2)
         assert first["rows"] == [{"ephemeral_probe": 60.0}]
-        assert first["persistence"] == {"status": "not_saved"}
+        assert first["governed"] is False
         assert "staged_as" not in first and "staged_context_as" not in first
-        second = asyncio.run(rt.define_metric(dict(narrowed)))
-        assert second["rows"] == first["rows"]
-        assert second["persistence"] == {"status": "not_saved"}
+        assert run_sql(served, narrowed, max_rows=2)["rows"] == first["rows"]
+        assert not (root / "staging").exists()
+        assert run_git(root, "status", "--porcelain", "--untracked-files=all") == status
 
     elif case == "cli_replaces_oversized_error_representations":
         from ariadne import cli
@@ -866,6 +862,7 @@ def test_query_result_limits(case, served, admitted_project, tmp_path, monkeypat
 
         class FailingRuntime:
             message = "E" * 200_000
+            _managed = None
 
             async def get_metric(self, name, dimensions=None, range=None):
                 raise ValueError(self.message)
@@ -919,17 +916,13 @@ def test_query_result_limits(case, served, admitted_project, tmp_path, monkeypat
             asyncio.run(rt.get_metric("total", ["grp"]))
         refusals.append(raised.value)
         with pytest.raises(QueryResultError) as raised:
-            asyncio.run(
-                rt.define_metric(
-                    {
-                        "name": "bounded_refusal_probe",
-                        "description": "d",
-                        "source": "demo.main.groups3",
-                        "expression": "SUM(val)",
-                        "dimensions": ["grp"],
-                    }
-                )
+            run_sql(
+                served,
+                "SELECT grp, SUM(val) AS v FROM demo.main.groups3 GROUP BY grp",
+                response_bytes=2000,
+                max_rows=2,
             )
+        assert raised.value.code == "result_row_limit"
         refusals.append(raised.value)
         for refusal in refusals:
             payload = json.dumps(refusal.refusal(), default=str).encode("utf-8")
@@ -1129,6 +1122,43 @@ def test_query_deadline_contract(case, served, admitted_project, tmp_path, monke
         monkeypatch.setattr(execution, "_deadline_clock", _jumped_clock())
         with pytest.raises(ValueError, match="deadline"):
             make_runtime(served, execution_seconds=1)
+        # sql: the watchdog interrupts an attach during source setup -> typed refusal, no rows.
+        from ariadne import sources
+
+        class SpentTimer:
+            def __init__(self, *args, **kwargs):
+                pass
+
+            start = cancel = lambda self: None
+            is_alive = lambda self: False  # noqa: E731 - the watchdog already fired
+
+        class Interrupted:
+            def __init__(self, con):
+                self._con = con
+
+            def execute(self, statement, *args):
+                if statement.lstrip().upper().startswith("ATTACH"):
+                    raise duckdb.InterruptException("INTERRUPT Error: Interrupted!")
+                forward = self._con.execute  # the fixture's own setup plan, unchanged
+                return forward(statement, *args)
+
+            def __getattr__(self, name):
+                return getattr(self._con, name)
+
+        monkeypatch.setattr(execution, "_deadline_clock", time.monotonic)
+        monkeypatch.setattr(sources.threading, "Timer", SpentTimer)
+        class SetupDuckDB:  # only the source builder's module sees the interrupted connection
+            def connect(self, *args, **kwargs):
+                return Interrupted(duckdb.connect(*args, **kwargs))
+
+            def __getattr__(self, name):
+                return getattr(duckdb, name)
+
+        monkeypatch.setattr(sources, "duckdb", SetupDuckDB())
+        with pytest.raises(QueryResultError) as raised:
+            run_sql(served, "SELECT SUM(val) AS v FROM demo.main.groups3")
+        assert raised.value.code == "execution_deadline"
+        assert raised.value.refusal()["rows"] == []
 
     elif case == "operation_exhaustion_refuses_with_no_complete_answer":
         rt = make_runtime(served)
@@ -1138,18 +1168,10 @@ def test_query_deadline_contract(case, served, admitted_project, tmp_path, monke
             asyncio.run(rt.get_metric("total"))
         assert raised.value.code == "execution_deadline"
         assert raised.value.refusal()["result"]["complete"] is False
-        with pytest.raises(QueryResultError):
-            asyncio.run(
-                rt.define_metric(
-                    {
-                        "name": "deadline_probe",
-                        "description": "d",
-                        "source": "demo.main.groups3",
-                        "expression": "SUM(val)",
-                        "dimensions": [],
-                    }
-                )
-            )
+        with pytest.raises(QueryResultError) as raised:
+            run_sql(served, "SELECT SUM(val) AS v FROM demo.main.groups3")
+        assert raised.value.code == "execution_deadline"
+        assert raised.value.refusal()["rows"] == []
         monkeypatch.setattr(execution, "_deadline_clock", real)
 
     elif case == "expiry_between_phases_never_returns_success":
@@ -1202,22 +1224,16 @@ def test_query_deadline_contract(case, served, admitted_project, tmp_path, monke
         assert refusal["result"]["complete"] is False
 
     elif case == "expiry_after_collection_refuses_without_persistence":
-        rt = make_runtime(served)
-        # The final response check refuses when the deadline expires there.
-        monkeypatch.setattr(execution, "_deadline_clock", _stepped_clock(8))
+        # The budget runs out while the complete result is being read: a collection
+        # that finished beyond the deadline is never returned as an answer.
+        real = time.monotonic
+        offset = {"s": 0.0}
+        monkeypatch.setattr(execution, "_deadline_clock", lambda: real() + offset["s"])
+        spy_sql_collection(monkeypatch, on_fetch=lambda: offset.update(s=10_000.0))
         with pytest.raises(QueryResultError) as raised:
-            asyncio.run(
-                rt.define_metric(
-                    {
-                        "name": "post_collection_probe",
-                        "description": "d",
-                        "source": "demo.main.groups3",
-                        "expression": "SUM(val)",
-                        "dimensions": [],
-                    }
-                )
-            )
+            run_sql(served, "SELECT SUM(val) AS v FROM demo.main.groups3")
         assert raised.value.code == "execution_deadline"
+        assert raised.value.refusal()["rows"] == []
         body = raised.value.refusal()
         assert body["result"]["complete"] is False
         assert body["persistence"] == {"status": "not_saved"}

@@ -254,25 +254,6 @@ def test_only_reviewed_validated_revision_activates_without_changing_candidate_b
     assert pinned["admission"]["revision"] == revision
     assert "revised" in "".join(pinned["context"]["policies"])  # served page is the pinned one
 
-    # Ad-hoc execution is ephemeral; the confirmed Answer Example remains in
-    # the ORIGINAL project-owned store, never inside the pinned artifact root.
-    adhoc = asyncio.run(
-        fresh.define_metric(
-            {
-                "name": "event_ids",
-                "description": "Ad-hoc count of event ids",
-                "source": "events.events",
-                "expression": "COUNT(id)",
-            }
-        )
-    )
-    assert adhoc["governed"] is False
-    assert adhoc["persistence"] == {"status": "not_saved"}
-    assert "staged_as" not in adhoc and "staged_context_as" not in adhoc
-    assert not (project / "staging" / "semantic_layer" / "models" / "adhoc").exists()
-    assert not (project / "staging" / "context_layer" / "metrics").exists()
-    assert not (snapshot / "staging").exists()
-
     saved = asyncio.run(
         fresh.save_example(
             {
@@ -642,13 +623,7 @@ def test_open_project_requires_admission_and_has_no_plain_root_constructor(tmp_p
     # the served release covers its own bound identities (spec 0040 §3.4.4): withdrawing
     # the grant record never changes what the pinned release serves
     approvals.write_text('{"version": 1, "grants": []}', encoding="utf-8")
-    definition = {
-        "name": "event_total",
-        "description": "Count all events",
-        "source": "events.events",
-        "expression": "COUNT(*)",
-    }
-    assert asyncio.run(runtime.define_metric(definition))["rows"] == [{"event_total": 3}]
+    assert asyncio.run(runtime.get_metric("event_count"))["rows"] == [{"event_count": 3}]
     assert asyncio.run(runtime.list_datasets())
     approvals.write_text(original_approvals, encoding="utf-8")
 
@@ -1034,20 +1009,6 @@ def test_cli_managed_route_keeps_examples_scoped_and_metrics_ephemeral(
     assert mcp(project, "search_examples", {"query": "events total"}) == 0
     preview = json.loads(capsys.readouterr().out)
     assert preview[0]["id"] == f"entity:{saved['id']}" and preview[0]["status"] == "draft"
-
-    adhoc_request = {
-        "name": "event_ids_cli",
-        "description": "Ad-hoc count of event ids",
-        "source": "events.events",
-        "expression": "COUNT(id)",
-    }
-    assert mcp(project, "define_metric", {"definition": adhoc_request}) == 0
-    adhoc = json.loads(capsys.readouterr().out)
-    assert adhoc["persistence"] == {"status": "not_saved"}
-    assert "staged_as" not in adhoc and "staged_context_as" not in adhoc
-    assert not list((project / "staging" / "semantic_layer" / "models" / "adhoc").glob("*.yml"))
-    assert not list((project / "staging" / "context_layer" / "metrics").glob("*.md"))
-    assert not (operator_desk / "staging").exists()  # still nothing in the CWD
 
     # A second save joins the SAME active draft (one draft per project, spec 0040).
     second_submission = {**submission, "question": "How many event ids exist in total"}

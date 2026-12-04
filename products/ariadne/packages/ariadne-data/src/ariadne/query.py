@@ -16,9 +16,7 @@ compilation, execution, context, or grain logic:
                                           governed: true + native Context: the full
                                           Metric page and every required Policy
                                           from the same pinned release
-    define_metric(definition)          -> ephemeral OSI model -> render -> read-only
-                                          execution -> rows + SQL + governed: false +
-                                          persistence: not_saved
+    sql(query)                         -> guarded SELECT, advisory Policies and warnings
     query_metrics/query_detail         -> the admitted multi-fact graph
 
 Mechanism: our own sqlglot compiler
@@ -30,28 +28,9 @@ factory) executes it. ``range`` is an optional
 (the is_time field). ``list_metrics``/``list_datasets`` read the envelope
 metadata and the attach directly — no datus anywhere in the query path.
 
-Ad-hoc: ``define_metric`` params are expanded into an
-ephemeral OSI-core model (version 0.2.0.dev0 shape, dialects-expression fields,
-is_time dimension), rendered by :mod:`ariadne.render`, compiled and executed
-read-only. Success returns the complete bounded result, SQL provenance, echoed
-definition, ``governed: false`` and ``persistence: {status: not_saved}``; it writes
-no candidate or artifact. Failures likewise leave no authored state. If a user
-explicitly requests retention, the existing Authoring ``start`` and
-revision-checked typed edits retain the definition in a Git candidate; there is
-no persistence flag or new save operation.
-
-Routing contract: fresh consuming agents discover the ad-hoc
-path through the runtime itself — ``list_metrics`` ends with the routing hint
-and the unknown-metric error names ``list_datasets()`` + ``define_metric``.
-
-No-unvalidated-execution invariant: the DuckDB executor only ever
-receives SQL returned by the render compile step — there is no code path from
-tool arguments to ``duckdb.execute`` that bypasses the compiler.
-
-Invariants and failure behavior: ``get_metric`` accepts only named
-governed metrics — never raw SQL; unknown metric -> error listing the available
-metrics and naming the ad-hoc path (``list_datasets()`` + ``define_metric``);
-unrenderable served models -> fail fast at query runtime initialization.
+Guarded ad-hoc SQL runs one supported SELECT over the exact served registry.
+Governed operations only execute the compiler/planner output; they never fall
+back to SQL when a metric is unknown.
 """
 
 import re
@@ -60,8 +39,8 @@ from contextlib import contextmanager
 from dataclasses import replace
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
-from typing import Any
 
+import duckdb
 import sqlglot  # pyright: ignore[reportMissingImports] — analysis env may lack site-packages
 from sqlglot import (  # pyright: ignore[reportMissingImports] — same
     expressions as exp,
@@ -83,14 +62,12 @@ from ariadne.discovery import MISSING_CATALOG, _DiscoverySession
 # operation, statement guard and result collection are execution-owned.
 from ariadne.execution import (  # pyright: ignore[reportMissingImports] — drift
     DeadlineBudget,
+    DeadlineExhausted,
     DuckDBExecution,
     NoDeadline,
     assert_single_statement,
     query_deadline,
 )
-
-# The grain guard lives in ariadne.grain (shared with the validate audit — mvp-5
-# round 2 convergence); check_grain_preserving is the runtime's entry into it.
 from ariadne.grain import check_grain_preserving
 
 # the multi-fact query path rides the validated private planner
@@ -100,22 +77,20 @@ from ariadne.grain import check_grain_preserving
 # and the per-request live audits.
 from ariadne.planner import (  # pyright: ignore[reportMissingImports] — drift
     MAX_LIMIT,
-    TIMESTAMP_MARKER,
-    TIMESTAMP_REFUSAL_CODE,
     PlannerError,
     QueryPlan,
     _closure,
     plan_detail,
     plan_query,
-    plan_records,
 )
 
 # (the pyright ignore below: the analyzer may bind `ariadne` to a copy predating
 # this lane's render module —; runtime and uvx pyright resolve it)
 from ariadne.query_results import QueryResultError  # pyright: ignore[reportMissingImports] — drift
-from ariadne.render import Slice, render  # pyright: ignore[reportMissingImports]
+from ariadne.render import render  # pyright: ignore[reportMissingImports]
 from ariadne.semantic_graph import (  # pyright: ignore[reportMissingImports] — drift
     SemanticGraph,
+    load_graph,
     resolve_metric,
 )
 from ariadne.sources import (  # pyright: ignore[reportMissingImports] — new-module resolver drift
@@ -124,18 +99,6 @@ from ariadne.sources import (  # pyright: ignore[reportMissingImports] — new-m
     load_registry,
 )
 
-# the static ad-hoc IO-authority boundary — one
-# transport-neutral core check the CLI, the Facade and the Analyst toolset all
-# inherit because they all call this runtime's define_metric.
-from ariadne.sql_authority import (  # pyright: ignore[reportMissingImports] — new-module drift
-    AdHocAuthority,
-    assert_ad_hoc_authority,
-)
-
-# MetricFlow's metric-name schema, enforced again at lowering time — reject up
-# front with an actionable message (lowercase snake_case, no double underscore).
-_SLUG_RE = re.compile(r"[a-z][a-z0-9_]*[a-z0-9]")
-_IDENTIFIER_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 # A fully qualified physical-table reference ("demo.main.orders",
 # "events.events") — the identity form the catalog match below requires.
 _IDENTIFIER_PATH_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*")
@@ -230,7 +193,6 @@ class _QueryRuntimeSession(_DiscoverySession):
         # test seam's USE demo.main is what makes bare table names resolve; a
         # registry route keeps its <source>.<table> form). Read once here, from trusted
         # internal reads only, so an ad-hoc refusal never needs a DuckDB call.
-        self._ad_hoc_authority = AdHocAuthority.build(self.catalog, self.con)
         # the exact-identity map of the ALREADY-BUILT
         # execution catalog — qualified table name → canonical resource — built
         # lazily once and reused by every data_signals attachment. No new catalog
@@ -481,7 +443,7 @@ class _QueryRuntimeSession(_DiscoverySession):
             # Grain guard on the model's dataset source: a fan-out
             # baked into a served model would aggregate at joined-row grain
             # (Datus-ai/Datus-agent#1426) — identical rejection contract to
-            # define_metric. Runs against LIVE data on every call: an ETL reload
+            # guarded SQL. Runs against LIVE data on every call: an ETL reload
             # can introduce fan-out under a long-lived session, so no per-process
             # memo — a few COUNT scans per query are cheap at this scale.
             check_grain_preserving(self.con, self._metric_datasets(name)[0].source)
@@ -495,7 +457,7 @@ class _QueryRuntimeSession(_DiscoverySession):
             "columns": bounded.columns,
             "rows": bounded.rows,
             "sql": sql,
-            "governed": True,  # symmetry with define_metric
+            "governed": True,
             "context": required_context,
         }
         if self._managed is not None:
@@ -807,87 +769,6 @@ class _QueryRuntimeSession(_DiscoverySession):
                     resources.append(resource)
         return resources
 
-    def _records_static_resource(self, request: object) -> str:
-        """Q1/#84 (spec0032 §10.5 stage 1+3; review F3 shared seam): the
-        request's NATIVE static normalization/validation —
-        ``normalize_record_request``, the exact pure checks and structured
-        codes ``plan_records`` itself applies (mapping, request keys, dataset
-        identity, fields/types/columns, the declared timestamp, filter
-        literal shapes, the required order and the bounded limit, under the
-        caller's own row ceiling) — runs FIRST and owns every malformed
-        request BEFORE the mandatory Context preflight; the validated
-        request's one catalog dataset then feeds its canonical resource to
-        the Context lookup. No SQL is constructed, no connection is touched
-        and no live RE2 probing happens here."""
-        from ariadne.planner import normalize_record_request
-
-        return normalize_record_request(self.catalog, request, row_ceiling=self._record_ceiling())[
-            "entry"
-        ]["resource"]
-
-    def _adhoc_static_resources(self, params: dict) -> tuple[list[str], list[str]]:
-        """Q1/#84 (§10.5 stage 3, review F1/F2): EVERY physical
-        dependency of the ad-hoc definition — the whole normalized nested
-        SOURCE tree AND the whole normalized EXPRESSION tree, including
-        SEMI/ANTI right-hand tables, nested CTE/derived physical origins and
-        scalar/predicate subquery reads — extracted AFTER the static
-        IO-authority check through the installed SQLGlot Scope's own
-        physical origins (``_scope_physical_read_refs``, no parallel parser)
-        and matched against the built catalog by exact qualified identity.
-        Each fragment is interpreted EXACTLY as the compiler and the
-        IO-authority boundary interpret it, normalized to a SELECT-rooted
-        statement: a SELECT/WITH fragment passes through, a bare source
-        becomes ``SELECT * FROM <source>`` and an expression becomes
-        ``SELECT <expression>``. Returns ``(every physical read, the source's
-        own physical reads)`` — the complete inventory for Context coverage
-        and the source-only inventory that names the ACTUAL target of the
-        unchanged grain check on the live path. An integrated operation NEVER
-        bypasses mandatory Context through extraction failure: an unparseable
-        fragment or an unresolved physical identity refuses here, before the
-        grain guard (a data read), compile, bind or any execution; only a
-        provably tableless EXPRESSION (no physical read of its own)
-        contributes no resource."""
-        from ariadne.sql_authority import (  # pyright: ignore[reportPrivateUsage] — drift
-            _SOURCE_PREFIX_RE,
-        )
-
-        catalog = self._catalog_resource_map()
-        everything: list[str] = []
-        source_only: list[str] = []
-        for kind, fragment in (("source", params["source"]), ("expression", params["expression"])):
-            text = fragment.strip()
-            if _SOURCE_PREFIX_RE.match(text):
-                normalized = text
-            elif kind == "source":
-                normalized = f"SELECT * FROM {text}"
-            else:
-                normalized = f"SELECT {text}"
-            try:
-                sqlglot.parse_one(normalized)
-            except Exception as exc:
-                raise ValueError(
-                    f"the ad-hoc {kind} has an unresolvable physical dependency "
-                    f"({type(exc).__name__}) — the integrated Context preflight "
-                    "refuses before the grain guard, compile, bind or any "
-                    "execution (spec0032 §3)"
-                ) from exc
-            for ref in _scope_physical_read_refs(normalized):
-                resource = None if ref is None else catalog.get(ref)
-                if resource is None and ref is None and kind == "expression":
-                    continue  # provably tableless expression: no physical read
-                if resource is None:
-                    raise ValueError(
-                        f"the ad-hoc {kind} reads physical relation {ref!r} which "
-                        "resolves to no exact built-catalog identity — the "
-                        "integrated Context preflight refuses before the grain "
-                        "guard, compile, bind or any execution (spec0032 §3)"
-                    )
-                if resource not in everything:
-                    everything.append(resource)
-                if kind == "source" and resource not in source_only:
-                    source_only.append(resource)
-        return everything, source_only
-
     def _attest_bound_checks(self, plan, graph) -> None:
         """an executable policy binding of this admission
         is satisfied only by the ACTUAL executed check for the consumed
@@ -1190,174 +1071,11 @@ class _QueryRuntimeSession(_DiscoverySession):
         return result
 
     async def query_records(self, request: dict) -> dict:
-        """Bounded Ad-hoc Record Query: a
-        requested top-N selection of records from ONE already-known catalog
-        dataset — strict known fields/request keys, AND-combined typed
-        predicates, one optional declared timestamp interpretation (the only
-        way the documented VARCHAR sorts as time), explicit NULLS LAST and the
-        selected-value tie tuple, and a same-execution lookahead indicator —
-        never a metric, never an admitted graph traversal, never caller SQL.
-        Every answer reports ``governed: false`` and truthful bounded
-        provenance; nothing is ever staged. The public project route keeps its
-        pinned-admission and approved-source rechecks (admission is a
-        provenance fact, not admission of this request). Private synthetic
-        sessions do not represent public serving. Compiled through the existing planner
-        ownership, the single-statement guard and the EXPLAIN bind, then the
-        shared S1 output safeguards bound the answer."""
-        self._refuse_unsupported("query_records")
-        if self._managed is not None:
-            # managed projects retain pinned admission +
-            # approved-source rechecks; a stale pin or withdrawn approval
-            # refuses here, never a legacy fallback.
-            self._recheck_pinned()
-        self._refuse_skipped(None)  # a record dataset resolves against the whole catalog
-        # stage 3 static resolution of the ONE named
-        # catalog dataset's canonical resource, then the stage-4 complete
-        # Context/enforcement/budget preflight — an integrated Bound Release
-        # consumes its exact physical table with a full published view before
-        # ANY planner work, bind or SELECT.
-        records_context = None
-        if self._context_snapshot is not None:
-            # F3 shared seam: the NATIVE static validation (single ownership,
-            # unchanged codes/precedence) runs inside the resource resolution
-            # and owns every malformed request BEFORE the Context preflight
-            records_context = self._input_context_preflight(
-                "query_records", [self._records_static_resource(request)]
-            )
-        budget = self._claim_operation_budget()
-        with self._phase(budget):
-            plan = plan_records(self.catalog, request, self.con, row_ceiling=self._record_ceiling())
-            # Choke point shared with the EXPLAIN bind: the planner's
-            # compiled output only, exactly one statement before any duckdb call.
-            assert_single_statement(plan.executed_sql)
-            self._execution.bind(plan.executed_sql)
-            try:
-                # the executed statement is the planner's compiled output and
-                # nothing else
-                bounded = self._collect(plan.executed_sql, budget)
-            except Exception as exc:
-                # the row-level timestamp interpretation refusal (spec 0014
-                # §3/§5): its fixed marker converts into the stable code —
-                # identifying field and interpretation, never a source value.
-                refusal = _timestamp_refusal(exc)
-                if refusal is not None:
-                    raise refusal from exc
-                raise
-        if budget.expired():  # no complete answer after expiry
-            raise query_results.deadline_refusal(budget.seconds)
-        # the TRAILING execution-only columns of the executed statement — the
-        # same-execution lookahead indicator and, when declared, the
-        # normalized timestamp instant that keeps the interpretation
-        # evaluated on every eligible row — are stripped POSITIONALLY from
-        # the collected dict rows (they keep the executed column order): the
-        # plan names its execution-only columns, so a physical column named
-        # like a helper is still an ordinary value column (fix pass 1,
-        # findings 2 and 3)
-        execution_only = plan.execution_only_columns
-        rows: list[dict] = []
-        tail: dict = {}
-        for raw in bounded.rows:
-            items = list(dict(raw).items())
-            tail = dict(items[-len(execution_only) :]) if execution_only else {}
-            rows.append(dict(items[: len(items) - len(execution_only)]))
-        # the lookahead indicator: one boolean on the last returned row of
-        # the SAME execution (the extra row's payload never transfers)
-        has_more = bool(tail.get(plan.has_more_column)) if rows else False
-        columns = bounded.columns[: len(bounded.columns) - len(execution_only)]
-        result = {
-            "dataset": plan.dataset,
-            "resource": plan.resource,
-            "fields": list(plan.fields),
-            "columns": columns,
-            "rows": rows,
-            "sql": plan.sql,  # the logical top-N selection (provenance)
-            # the ACTUAL compiled execution statement: the same selection
-            # wrapped in the execution-only lookahead guard
-            "executed_sql": plan.executed_sql,
-            "plan": {
-                "dataset": plan.dataset,
-                "resource": plan.resource,
-                "fields": list(plan.fields),
-                "filters": list(plan.filters),
-                "order": list(plan.order),
-                "tie_order": list(plan.tie_order),
-                "timestamp": plan.timestamp,
-                "limit": plan.limit,
-                "lookahead": (
-                    "has_more_matching comes from one LEAD existence indicator "
-                    "in the same execution; no lookahead payload cells, no "
-                    "second query, no COUNT"
-                ),
-                "guards": self._guards_text(),
-            },
-            "governed": False,  # every Ad-hoc Record Query, even on admitted sources
-            "provenance": self._record_provenance(),
-            "result": {
-                "status": "complete",
-                "complete": True,
-                "scope": "requested_top_n",
-                "requested_limit": plan.limit,
-                "returned_rows": len(rows),
-                "has_more_matching": has_more,
-            },
-        }
-        if records_context is not None:  # additive, integrated mode only
-            result["input_context"] = records_context
-        query_results.account_rows(self._limits, result, rows)
-        query_results.finalize_response(self._limits, result, response_measure=self._measure)
-        if budget.expired():  # the last check before return
-            raise query_results.deadline_refusal(budget.seconds)
-        return result
+        raise query_results.operation_removed("query_records")
 
     def _metric_ceiling(self) -> int | None:
         """The requested-top-N ceiling only when the operator enabled it."""
         return MAX_LIMIT if self._limits["top_n_budget_enabled"] else None
-
-    def _record_ceiling(self) -> int | None:
-        return self._limits["max_rows"] if self._limits["top_n_budget_enabled"] else None
-
-    def _guards_text(self) -> str:
-        """Name only the enabled limit groups (spec 0014 §6), per switch."""
-        on = [
-            name
-            for name, enabled in (
-                ("the execution deadline", self._limits["deadline_budget_enabled"]),
-                ("the row/cell/byte guards", self._limits["output_budget_enabled"]),
-            )
-            if enabled
-        ]
-        bound = (
-            " ".join(on[:1] + (["and " + on[1]] if len(on) > 1 else []))
-            + (" bound" if len(on) > 1 else " bounds")
-            + " the executed statement (spec 0014 §4); "
-            if on
-            else "no execution deadline or row/cell/byte guard is enabled; "
-        )
-        return bound + "the logical sql is provenance, executed_sql is what actually ran"
-
-    def _record_provenance(self) -> dict:
-        """The record answer's truthful provenance: the actual
-        route and artifact identity when established — the managed route's
-        pinned admission view — otherwise an internal synthetic-session
-        disclosure; no public route establishes provenance without Git Admission."""
-        if self._managed is not None:
-            return {
-                "route": "managed-pinned-admission",
-                "admission": self._admission_view(self._managed),
-                "disclosure": (
-                    "source admission is a provenance fact, not admission of "
-                    "this requested record definition; the admission revision "
-                    "and artifact digest identify the admitted registry/models/"
-                    "context artifacts, not the live source data — source data "
-                    "is unversioned/as-of unless an independent source snapshot "
-                    "identity is established"
-                ),
-            }
-        return {
-            "route": "internal-synthetic-session",
-            "admission": None,
-            "disclosure": "unversioned, as-of source data; no Git snapshot identity is established",
-        }
 
     async def save_example(self, submission: dict) -> dict:
         """Source-free delegation: Example authoring rides the
@@ -1377,122 +1095,7 @@ class _QueryRuntimeSession(_DiscoverySession):
         )
 
     async def define_metric(self, definition: dict) -> dict:
-        """Ad-hoc path: normalize -> compile gate -> bounded read-only execution
-        -> complete-output preflight -> return an explicitly unsaved result.
-
-        Failure returns the compiler's error verbatim or a bounded refusal;
-        neither failure nor success writes a candidate or artifact. The existing
-        complete-output safeguards still refuse any incomplete result, including
-        an MCP-envelope overflow.
-
-        the static IO-authority boundary runs FIRST,
-        on the whole nested ``source`` and ``expression`` trees, so an ad-hoc
-        definition can only read the registered catalog relations with the
-        reviewed analytics functions — no file/network/table-function read,
-        metadata catalog or indirect SQL function ever reaches the grain
-        guard, the compile gate, bind or execution.
-        """
-        self._refuse_unsupported("define_metric")
-        if self._managed is not None:
-            self._recheck_pinned()
-        params = _normalize_definition(definition)
-        self._refuse_skipped(None)  # ad-hoc reads resolve against the whole catalog
-        budget = self._claim_operation_budget()
-        with self._phase(budget):
-            # the IO-authority boundary BEFORE the
-            # grain guard, compile, bind or any execution — the entire nested
-            # source AND expression trees may read only the registered catalog
-            # relations and call only the reviewed built-in analytics functions.
-            # A refusal is static (no DuckDB call at all): no artifact written,
-            # nothing executed.
-            assert_ad_hoc_authority(
-                params["source"], kind="source", authority=self._ad_hoc_authority
-            )
-            assert_ad_hoc_authority(
-                params["expression"], kind="expression", authority=self._ad_hoc_authority
-            )
-            # stage 3 continues with the static
-            # physical-reference extraction over the whole normalized nested
-            # source tree (scope-aware, never shallow name extraction), then
-            # the stage-4 complete Context/enforcement/budget preflight — an
-            # integrated Bound Release consumes every allowed nested source
-            # with a full published Table view BEFORE the grain guard (a data
-            # read), compile, bind or SELECT.
-            adhoc_context = None
-            if self._context_snapshot is not None:
-                # the extraction above never returns "skip": an unresolved
-                # physical dependency refuses inside it — on an integrated
-                # Bound Release the complete Context preflight is mandatory.
-                # F2 check-target truth: adhoc.static_io_authority runs over
-                # BOTH source and expression (its target is the complete
-                # inventory); adhoc.grain_preserving receives ONLY the source
-                # (its target is the source's own tables — nothing else)
-                everything, source_only = self._adhoc_static_resources(params)
-                adhoc_context = self._input_context_preflight(
-                    "define_metric",
-                    everything,
-                    check_targets={
-                        "adhoc.static_io_authority": set(everything),
-                        "adhoc.grain_preserving": set(source_only),
-                    },
-                )
-            # Grain guard BEFORE envelope expansion/compile: a
-            # source that fans out the fact grain is rejected outright — the
-            # compiler would aggregate at joined-row grain
-            # (Datus-ai/Datus-agent#1426). No authored state is written and
-            # nothing executes; same contract as the single-statement guard.
-            check_grain_preserving(self.con, params["source"])
-            envelope = _expand_adhoc_model(params)
-            sql = await self._compile_adhoc(envelope, params["name"], params["dimensions"])
-            # Choke point shared by the EXPLAIN bind-check below and the execution
-            # above it: exactly one statement, checked at parse level before any
-            # duckdb call (a crafted source can otherwise smuggle DDL past EXPLAIN).
-            assert_single_statement(sql)
-            # The renderer compiles structurally without schema introspection, so
-            # a column missing from the source only surfaces at bind time. EXPLAIN
-            # binds the plan without executing it, keeping §8.9's "no execution"
-            # honest for that shape — while still only ever feeding compiler
-            # output to duckdb.
-            self._execution.bind(sql)
-            # sql is the render compile step's output and nothing else:
-            # the definition reached execution exclusively through the compiler
-            # above.
-            bounded = self._collect(sql, budget)
-        if budget.expired():  # no complete answer after expiry
-            raise query_results.deadline_refusal(budget.seconds)
-        result = {
-            "metric": params["name"],
-            "columns": bounded.columns,
-            "rows": bounded.rows,
-            "sql": sql,
-            "governed": False,
-            "context": None,  # no served page exists for ad-hoc metrics
-            "definition": params,
-            "persistence": {"status": "not_saved"},
-            "result": query_results.completeness(len(bounded.rows)),
-        }
-        # the bound source Context is disclosed SEPARATELY
-        # as the pinned input_context — additive, integrated mode only; the
-        # ephemeral definition never gains a metric-context field or governance
-        if adhoc_context is not None:
-            result["input_context"] = adhoc_context
-        query_results.account_rows(self._limits, result, bounded.rows)
-        query_results.finalize_response(self._limits, result, response_measure=self._measure)
-        if budget.expired():
-            raise query_results.deadline_refusal(budget.seconds)
-        return result
-
-    async def _compile_adhoc(self, envelope: dict, name: str, dimensions: list[str]) -> str:
-        """Render-gate compile of the ephemeral model — the only gate
-        between tool args and execution. Returns the compiled SQL; raises
-        ValueError carrying the compiler's verbatim reason. No files
-        are touched: the envelope is compiled in memory."""
-        try:
-            return render(envelope, dimensions)
-        except ValueError:
-            raise  # RenderError already carries the verbatim reason
-        except Exception as exc:  # defense in depth — surface it verbatim
-            raise ValueError(f"{type(exc).__name__}: {exc}") from exc
+        raise query_results.operation_removed("define_metric")
 
     async def search_context(self, query: str, limit: int = 10) -> list[dict]:
         self._discard_request_budget()
@@ -1516,6 +1119,172 @@ class QueryRuntime:
 
     def __new__(cls, *args, **kwargs):
         raise TypeError("QueryRuntime is a project factory; use QueryRuntime.open_project(project)")
+
+    @classmethod
+    def sql(
+        cls,
+        project: str | Path,
+        query: str,
+        *,
+        admission_record: dict | None = None,
+        authorize_table=None,
+        authorize_path=None,
+        response_measure=None,
+    ) -> dict:
+        """Guard a caller SELECT before binding it on a request-owned locked session.
+        ``authorize_path(path, source)`` sees each folded qualified path and its served
+        source before any source opens; ``authorize_table`` sees exact table references."""
+        from ariadne import run_log
+
+        with run_log.capture(project, "sql") as run:
+            return run.finish(
+                cls._sql(
+                    project,
+                    query,
+                    admission_record,
+                    authorize_table,
+                    authorize_path,
+                    response_measure,
+                    run,
+                )
+            )
+
+    @staticmethod
+    def _sql(
+        project, query, admission_record, authorize_table, authorize_path, response_measure, run
+    ):
+        from ariadne import adhoc_sql, lumio_context, sources
+
+        root = Path(project).resolve()
+        limits = query_results.load_host_query_limits(root)
+        budget = query_deadline(limits)
+        try:
+            text, tree = adhoc_sql.parse(query, budget)
+            proposals.refuse_unsupported_project(root)
+            try:
+                if admission_record is None:
+                    record, snapshot = admission.resolve_admission(root)
+                else:
+                    if Path(admission_record["project"]).resolve() != root:
+                        raise ValueError("admission record does not pin this project")
+                    record, snapshot = admission.validate_admission_record(root, admission_record)
+                run.served_revision = record["commit"]
+                manifest = record.get("bound_release") or {}
+                if manifest.get("support_revision") != 5:
+                    raise ValueError("sql requires a served support revision 5 release")
+                metadata = lumio_context.verify_release(record, snapshot)
+            except lumio_context.ServedMetadataUnavailable:
+                raise QueryResultError(
+                    "metadata_unavailable", "required served metadata is unavailable"
+                ) from None
+            registry = (
+                admission.approved_registry(record) if record.get("sources") else Registry([])
+            )
+            declared = {}
+            for src in registry.sources:
+                if src.type in sources.ATTACH_TYPES:
+                    declared[(adhoc_sql.ident(src.name), 3)] = src
+                else:
+                    table = sources.file_view_table(src)
+                    path = tuple(map(adhoc_sql.ident, adhoc_sql.table_path(table)))
+                    declared[path] = src
+            paths = adhoc_sql.physical_paths(tree)
+            names = set()
+            for path in sorted(paths):
+                key = (path[0], 3) if len(path) == 3 else path
+                if (src := declared.get(key)) is None:
+                    raise QueryResultError("relation_not_served", "SQL relation is not served")
+                names.add(src.name)
+                if authorize_path is not None:
+                    authorize_path(path, src.name)
+                if len(path) == 2 and authorize_table is not None:
+                    authorize_table(adhoc_sql.table_ref(sources.file_view_table(src)))
+            skipped = admission.binding_states(record, names)
+            if skipped:
+                raise ValueError(next(iter(skipped.values()))[1])
+            registry = replace(
+                registry, sources=[src for src in registry.sources if src.name in names]
+            )
+            reachable = adhoc_sql.reachable_paths(tree)
+            tables: list[dict] = []
+            policies: list[dict] = []
+
+            def authorize(con, catalog):
+                resolved = adhoc_sql.resolve_paths(paths, catalog)
+                refs = [adhoc_sql.table_ref(table) for table in resolved.values()]
+                if authorize_table is not None:
+                    for ref in sorted(refs, key=lambda ref: ref["resource"]):
+                        authorize_table(ref)
+                tables[:] = sorted(
+                    (adhoc_sql.table_ref(resolved[path]) for path in reachable),
+                    key=lambda ref: ref["resource"],
+                )
+                run.relations = [table["name"] for table in tables]
+                policies[:] = lumio_context.sql_policy_view(record, metadata, tables)
+                adhoc_sql.check_functions(con, tree)
+
+            try:
+                execution = DuckDBExecution(registry, budget=budget, sql_authorize=authorize)
+            except duckdb.Error:
+                if budget.expired():
+                    raise DeadlineExhausted() from None
+                raise QueryResultError(
+                    "relation_not_served", "SQL relation is not served"
+                ) from None
+            try:
+                with budget.guard(execution.con):
+                    authorize(execution.con, execution.catalog)
+                    resolved = adhoc_sql.resolve_paths(paths, execution.catalog)
+                    adhoc_sql.check_date_scope(tree, resolved, con=execution.con)
+                    if any(node.get("type") == "JOIN" for node in adhoc_sql.walk(tree)):
+                        # Bare aggregate operands need their side's columns for fanout.
+                        joined = adhoc_sql.with_columns(
+                            {path: resolved[path] for path in reachable}, execution.con
+                        )
+                        resolved = {**resolved, **joined}
+                collected = execution.fetch_bounded(text, limits, budget, checked_select=True)
+            finally:
+                execution.close()
+            if collected.row_overflow:
+                max_rows = limits["max_rows"]
+                raise query_results.row_limit_refusal(max_rows, max_rows + 1)
+            if collected.cell_overflow:
+                raise query_results.cell_limit_refusal(
+                    limits["cell_bytes"], collected.cell_overflow
+                )
+            warnings = [
+                {"code": "policy_unknown", "tables": [table["name"]], "relationship": None}
+                for table, policy in zip(tables, policies, strict=True)
+                if policy["policy_applicability"] == "unknown"
+            ]
+            semantic = snapshot / "semantic_layer"
+            graph = load_graph(semantic) if (semantic / "models").is_dir() else None
+            warnings.extend(
+                adhoc_sql.join_warnings(
+                    tree,
+                    graph,
+                    record["validation"]["report"]["sql_dataset_lineage"],
+                    {path: resolved[path] for path in reachable},
+                )
+            )
+            result = {
+                "governed": False,
+                "served_revision": record["commit"],
+                "columns": collected.columns,
+                "rows": collected.rows,
+                "tables": tables,
+                "policies": policies,
+                "warnings": warnings,
+                "result": query_results.completeness(len(collected.rows)),
+            }
+            query_results.account_rows(limits, result, collected.rows)
+            query_results.finalize_response(limits, result, response_measure=response_measure)
+            run.tree, run.resolved = tree, resolved
+            return result
+        except DeadlineExhausted:
+            raise query_results.deadline_refusal(budget.seconds) from None
+        except duckdb.Error:
+            raise QueryResultError("sql_unsupported", "SQL could not be bound or run") from None
 
     @classmethod
     def open_project(
@@ -1638,20 +1407,6 @@ def _sources_read(sql: str, names: set[str]) -> set[str]:
         for table in sqlglot.parse_one(sql, dialect="duckdb").find_all(exp.Table)
         if (owner := (table.catalog or table.db).lower()) in names
     }
-
-
-def _timestamp_refusal(exc: BaseException) -> QueryResultError | None:
-    """Convert the record plan's row-level timestamp interpretation marker
-    into the stable structured refusal: the guarded SQL raises
-    the FIXED marker through DuckDB's ``error()`` — the refusal message
-    identifies the field and the declared interpretation, never the source
-    value. ``None`` for any other exception (those keep their established
-    behavior)."""
-    text = str(exc)
-    index = text.find(TIMESTAMP_MARKER)
-    if index < 0:
-        return None
-    return QueryResultError(TIMESTAMP_REFUSAL_CODE, text[index:])
 
 
 def _scope_physical_read_refs(fragment: str) -> list[str | None]:
@@ -1791,56 +1546,3 @@ def _plan_requested_period(
 
     start, end = instant(start_day), instant(end_day)
     return None if start is None and end is None else (start, end)
-
-
-def _normalize_definition(definition: dict) -> dict:
-    """Validate define_metric params and return the canonical echoed form."""
-    if not isinstance(definition, dict):
-        raise ValueError("define_metric expects a definition object")
-    name = definition.get("name")
-    if not isinstance(name, str) or "__" in name or not _SLUG_RE.fullmatch(name):
-        raise ValueError(
-            f"invalid metric name {name!r}: use a lowercase snake_case slug "
-            "(letters, digits, single underscores, starting and ending alphanumeric)"
-        )
-    params: dict[str, Any] = {"name": name}
-    for key in ("description", "source", "expression"):
-        value = definition.get(key)
-        if not isinstance(value, str) or not value.strip():
-            raise ValueError(f"define_metric requires a non-empty string {key!r}")
-        params[key] = value
-    dimensions = definition.get("dimensions") or []
-    if not isinstance(dimensions, list) or not all(
-        isinstance(d, str) and _IDENTIFIER_RE.fullmatch(d) for d in dimensions
-    ):
-        raise ValueError("'dimensions' must be a list of column-name identifiers")
-    params["dimensions"] = dimensions
-    time_field = definition.get("time_field")
-    if time_field is not None:
-        if not isinstance(time_field, str) or not _IDENTIFIER_RE.fullmatch(time_field):
-            raise ValueError("'time_field' must be a column-name identifier")
-        params["time_field"] = time_field
-    return params
-
-
-def _expand_adhoc_model(params: dict) -> Slice:
-    """Expand define_metric params into the single-dataset compile slice.
-
-    The ad-hoc path is NOT an Ossie document (it is never saved or shared and
-    its expression is aggregate SQL over the source's own columns, checked by
-    the IO-authority boundary before this point), so it compiles through
-    :class:`ariadne.render.Slice` directly instead of the strict Ossie name
-    resolution. ``source`` is a table name or SELECT (query sources pass
-    through untouched); the definition alone carries any business filter — the
-    runtime adds nothing."""
-    fields = {d: d for d in params["dimensions"]}
-    if "time_field" in params:
-        fields[params["time_field"]] = params["time_field"]
-    return Slice(
-        source=params["source"],
-        fields=fields,
-        dimensions=frozenset(fields),
-        time_fields=(params["time_field"],) if "time_field" in params else (),
-        metrics={params["name"]: params["expression"]},
-        name=f"adhoc_{params['name']}",
-    )

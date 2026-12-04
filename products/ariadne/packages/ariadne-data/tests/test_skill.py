@@ -38,7 +38,7 @@ def test_packaged_assets_exist():
     assert (ASSETS / "references" / "grain-rubric.md").is_file()
     skill = (ASSETS / "SKILL.md").read_text(encoding="utf-8")
     assert "grain-rubric.md" in skill  # the reference is linked from the skill
-    assert "search_context" in skill and "define_metric" in skill  # the agent rules
+    assert "search_context" in skill and "ariadne sql" in skill  # the agent rules
 
 
 def test_skill_teaches_the_one_cli_and_mcp_stays_optional():
@@ -109,35 +109,22 @@ def test_skill_uses_only_the_project_bound_query_route():
     assert "Git Review Admission" in querying
 
 
-def test_skill_routes_record_questions_to_the_separate_operation():
-    """Issue #58/S3 (spec 0014 §7 V4 items 11 and 13, §8): the packaged skill
-    routes record questions — the bounded latest-N of ONE known table, no
-    aggregation — to the separate `query-records` operation rather than
-    define-metric, teaches its default/bounds, truthful requested-top-N
-    completeness, no staging and narrowing after an all-or-nothing refusal,
-    and requires hosts without the record operation to report the question
-    unsupported instead of silently aggregating records."""
+def test_skill_routes_unmodeled_and_record_questions_to_guarded_sql():
+    """Spec 0040 §4.6/§7: the packaged skill teaches context first, then one qualified
+    read-only `sql`, its ungoverned label, warnings and all-or-nothing refusals, and that
+    the removed operations report operation_removed instead of rerouting."""
     skill = (ASSETS / "SKILL.md").read_text(encoding="utf-8")
-    querying = skill[: skill.index("## Answer examples")]  # the default workflow
-    normalized = " ".join(querying.split())  # line-wrapped prose compares normalized
-    assert "`query_records`" in normalized  # the separate operation is taught
-    # record selection is distinguished from metric aggregation, both ways
-    assert "never a metric" in normalized
-    assert "do not invent an aggregation to retrieve records" in normalized
-    # default/bounds of the request contract
-    assert "defaults to 10" in normalized and "1,000" in normalized
-    # truthful completeness: the requested top-N, never the full population
-    assert "REQUESTED TOP-N" in normalized
-    assert "has_more_matching" in normalized
-    # never staged, always ungoverned — even on an admitted source
-    assert "NEVER" in normalized and "stages a proposal" in normalized
-    # narrowing after an all-or-nothing refusal, never a widened limit
-    assert "ALL-OR-NOTHING" in normalized and "narrow the request" in normalized
-    # hosts without the operation report unsupported, never aggregate silently
-    assert "unsupported" in normalized
-    assert "never silently aggregate" in normalized
-    # the optional registration list carries the record tool too
-    assert "`query_records`" in skill
+    querying = skill[: skill.index("## Answer examples")]
+    normalized = " ".join(querying.split())
+    assert 'ariadne context "<question>" --project .' in normalized
+    assert 'ariadne sql "<SELECT …>" --project .' in normalized
+    assert "`governed: false`" in normalized and "`served_revision`" in normalized
+    for warning in ("fanout", "undeclared_join", "grain_unknown", "policy_unknown"):
+        assert warning in normalized, warning
+    assert "ALL-OR-NOTHING" in normalized and "narrow the query" in normalized
+    assert "`operation_removed`" in normalized
+    # named only as removed, never taught as a route
+    assert normalized.count("define_metric") == 1 and normalized.count("query_records") == 1
 
 
 def test_path_prints_packaged_dir(project, capsys):

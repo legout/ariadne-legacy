@@ -198,6 +198,26 @@ def test_a_missing_or_invalid_sibling_refuses_naming_the_file(tmp_path):
     sibling.write_text(json.dumps({**doc, "surprise": 1}))
     with pytest.raises(profile_pair.ProfileError, match=r"\.ariadne\.json"):
         profile_pair.load(project)
+    # A duplicate key (last one would win) and a non-int version (True == 1) refuse.
+    body = json.dumps(doc)
+    for bad in (body[:-1] + ', "schema_version": 1}', json.dumps({**doc, "schema_version": True})):
+        sibling.write_text(bad)
+        with pytest.raises(profile_pair.ProfileError):
+            profile_pair.load(project)
+    sibling.write_text(body)
+    record = project / profile_pair.RECORD_REL
+    locators = json.loads(record.read_text())
+    for bad in (
+        json.dumps({**locators, "extra": "/x"}),
+        json.dumps(locators)[:-1] + f', "lumio_profile": {json.dumps(locators["lumio_profile"])}}}',
+        json.dumps({**locators, "lumio_profile": "relative.json"}),
+        json.dumps({**locators, "ariadne_settings": "relative.ariadne.json"}),
+    ):
+        record.write_text(bad)
+        with pytest.raises(profile_pair.ProfileError):
+            profile_pair.load(project)
+    record.write_text(json.dumps(locators))
+    profile_pair.load(project)
     sibling.unlink()
     with pytest.raises(profile_pair.ProfileError, match="missing"):
         profile_pair.load(project)

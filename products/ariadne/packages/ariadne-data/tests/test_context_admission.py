@@ -528,6 +528,23 @@ def test_context_only_admission_resolves_hypotheses_without_confirming_them_or_c
         asyncio.run(runtime.query_detail({"dataset": "orders", "fields": ["store_id"]}))
 
 
+def test_support_revision_5_replaces_adhoc_operations_with_sql_and_context():
+    """Spec 0040 §4.2.1: revision 5 adds sql/context and removes define_metric/
+    query_records (and their adhoc.* checks); revision 4 keeps its own contract."""
+    from ariadne import lumio_context
+
+    v4, v5 = lumio_context.capability_table(4), lumio_context.capability_table(5)
+    assert {"query_records", "define_metric"} <= set(v4["operations"])
+    assert not {"sql", "context"} & set(v4["operations"])
+    assert {"sql", "context"} <= set(v5["operations"])
+    assert not {"query_records", "define_metric"} & set(v5["operations"])
+    assert v5["profiles"] == v4["profiles"]
+    assert {"adhoc.static_io_authority", "adhoc.grain_preserving"} <= set(
+        lumio_context.existing_check_catalog(4)
+    )
+    assert not any(check.startswith("adhoc.") for check in lumio_context.existing_check_catalog(5))
+
+
 # ----------------------- [2] the applicability decision and inherited gates
 
 

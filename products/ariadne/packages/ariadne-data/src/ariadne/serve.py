@@ -15,7 +15,7 @@ The three registrations:
 
 - **analyst** — the Query operations under their established names:
   ``list_metrics``, ``search_context``, ``get_metric``, ``list_datasets``,
-  ``define_metric`` (ad-hoc), ``query_metrics``/``query_detail``,
+  ``sql`` (ad-hoc), ``query_metrics``/``query_detail``,
   ``save_example``/``search_examples``, ``resolve_term``
   (issue #42: shared terminology resolution over the pinned admitted
   context; issue #44/K4 reports claim/confirmation status and AS-OF evidence
@@ -117,149 +117,6 @@ HTTP_TOKEN_ENV = "ARIADNE_HTTP_TOKEN"
 
 # Loopback remains the default; only explicit container mode permits 0.0.0.0.
 HTTP_LOOPBACK_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
-
-# the explicit nested input schema of the
-# query_records tool — discovery-grade JSON Schema for the record request
-# contract (dataset/fields/filters/timestamp/order/limit with defaults,
-# supported operators and the overflow policy), so Analyst/Combined clients
-# can distinguish record selection from metric aggregation and admitted
-# detail before calling. The core's strict validation remains the gate: this
-# schema is documentation the adapter serves, not a transport filter.
-_QUERY_RECORDS_REQUEST_SCHEMA: dict = {
-    "type": "object",
-    "description": (
-        "One bounded record request (spec 0014 §3): a requested top-N selection "
-        "of records from one known catalog dataset — never SQL, never a metric. "
-        "Overflow policy: the deadline (query.deadline_budget_enabled) and the "
-        "row/cell/byte guards (query.output_budget_enabled), each only when the host "
-        "enables it, refuse "
-        "all-or-nothing (spec 0014 §§4–5); narrow the request or selected "
-        "fields to fit."
-    ),
-    "properties": {
-        "dataset": {
-            "type": "string",
-            "description": (
-                "One exact known catalog dataset as listed by list_datasets() "
-                "(or its canonical ariadne://table/ resource when a display name "
-                "is ambiguous). Resolved to the built catalog; never SQL text."
-            ),
-        },
-        "fields": {
-            "type": "array",
-            "minItems": 1,
-            "items": {"type": "string"},
-            "description": (
-                "Known physical columns of the dataset; duplicates are removed "
-                "keeping the first occurrence. No *, expressions or traversal."
-            ),
-        },
-        "filters": {
-            "type": "array",
-            "description": "Optional AND-combined predicates.",
-            "items": {
-                "type": "object",
-                "properties": {
-                    "field": {"type": "string", "description": "A known column."},
-                    "op": {
-                        "type": "string",
-                        "enum": [
-                            "=",
-                            "!=",
-                            "<",
-                            "<=",
-                            ">",
-                            ">=",
-                            "in",
-                            "is_null",
-                            "is_not_null",
-                            "regex",
-                        ],
-                        "description": (
-                            "comparison/in/regex require a value; is_null/"
-                            "is_not_null take none. Strings are capped at 4,096 "
-                            "characters, IN lists at 100 values. Regex uses "
-                            "DuckDB's regexp_matches semantics (case-sensitive "
-                            "unless the pattern syntax says otherwise), always "
-                            "a literal."
-                        ),
-                    },
-                    "value": {
-                        "description": (
-                            "The predicate value (omit for is_null/is_not_null); "
-                            "a timestamp comparison on the declared timestamp "
-                            "field is interpreted under its declared clock."
-                        )
-                    },
-                },
-                "required": ["field", "op"],
-            },
-        },
-        "timestamp": {
-            "type": "object",
-            "description": (
-                "Optional typed normalization of ONE identified temporal field; "
-                "mandatory when ordering the documented VARCHAR as time. "
-                "Revision 1 supports exactly the %Y-%m-%d %H:%M:%S encoding: "
-                "wall times in the declared IANA timezone normalize to instants "
-                "(rows keep the original selected value); malformed, nonexistent "
-                "and ambiguous wall times refuse, never a fold/offset guess."
-            ),
-            "properties": {
-                "field": {"type": "string", "description": "The temporal column."},
-                "format": {
-                    "type": "string",
-                    "enum": ["%Y-%m-%d %H:%M:%S"],
-                    "description": "Revision 1's one documented encoding.",
-                },
-                "timezone": {
-                    "type": "string",
-                    "description": "IANA timezone name, e.g. Europe/Berlin.",
-                },
-            },
-            "required": ["field", "format", "timezone"],
-        },
-        "order": {
-            "type": "array",
-            "minItems": 1,
-            "description": (
-                "Required, nonempty; every key sorts NULLS LAST. Remaining "
-                "selected sortable columns follow in field-list order as the "
-                "disclosed deterministic tie order."
-            ),
-            "items": {
-                "type": "object",
-                "properties": {
-                    "field": {"type": "string", "description": "A known column."},
-                    "direction": {
-                        "type": "string",
-                        "enum": ["asc", "desc"],
-                        "default": "asc",
-                    },
-                },
-                "required": ["field"],
-            },
-        },
-        "limit": {
-            "type": "integer",
-            "minimum": 1,
-            "default": 10,
-            "description": (
-                "The requested top-N. A host row ceiling (at most 1,000) "
-                "applies only when the operator enables "
-                "query.top_n_budget_enabled. Booleans are not integers."
-            ),
-        },
-    },
-    "required": ["dataset", "fields", "order"],
-    "additionalProperties": False,
-}
-_QUERY_RECORDS_INPUT_SCHEMA: dict = {
-    "type": "object",
-    "properties": {"request": _QUERY_RECORDS_REQUEST_SCHEMA},
-    "required": ["request"],
-}
-
 
 # ---- issue #56/S1: the MCP adapter's actual-representation
 # preflight and structured tool refusal. The CORE never imports MCP; these
@@ -455,14 +312,24 @@ def build_app(facade: FacadeSource, *, project: str | Path = ".", toolset: str =
     from mcp.server.mcpserver.exceptions import (  # pyright: ignore[reportMissingImports] — [mcp] extra
         ToolError,
     )
-    from mcp.server.mcpserver.tools import (  # pyright: ignore[reportMissingImports] — [mcp] extra
-        Tool,  # explicit tool registration (the query_records nested schema)
-    )
     from mcp.types import (  # pyright: ignore[reportMissingImports] — [mcp] extra
         CallToolResult,
     )
 
-    app: MCPServer = MCPServer("ariadne")
+    class AriadneServer(MCPServer):
+        async def call_tool(self, name, arguments, context=None):
+            if toolset != "authoring" and name in query_results.REMOVED_QUERY_OPERATIONS:
+                return _refusal(query_results.operation_removed(name))
+            tool = self._tool_manager._tools.get(name) if name in ("sql", "context") else None
+            if tool is not None:
+                # §4.8: never silently ignore a reserved S argument (save_as, saved, ...).
+                extra = set(arguments or {}) - set(tool.parameters.get("properties", {}))
+                if extra:
+                    # Fixed text: caller-chosen key names could exceed the response bound.
+                    raise ToolError(f"Error executing tool {name}: unsupported arguments")
+            return await super().call_tool(name, arguments, context)
+
+    app: MCPServer = AriadneServer("ariadne")
 
     def _tool_errors(fn):
         """mcp 2.2.0's tool wrapper reports a BARE exception as a crash and
@@ -535,7 +402,27 @@ def build_app(facade: FacadeSource, *, project: str | Path = ".", toolset: str =
                 return limits["mcp_response_bytes"]
             return query_results.DEFAULT_QUERY_LIMITS["mcp_response_bytes"]
 
-        # --- the five query/ad-hoc tools (unchanged) ---
+        # --- analyst operations ---
+
+        @app.tool(structured_output=False)
+        @_tool_errors
+        async def sql(query: str) -> dict | CallToolResult:
+            """Run one guarded SELECT over the served release; never governed."""
+            _refuse_unrepresentable_mcp_ceiling(project)
+            try:
+                return QueryRuntime.sql(project, query, response_measure=_mcp_result_bytes)
+            except QueryResultError as exc:
+                return _refusal(exc)
+
+        @app.tool(structured_output=False)
+        @_tool_errors
+        async def context(question: str, include_sql: bool = False) -> dict | CallToolResult:
+            """Read scoped served knowledge for a question without opening a data source."""
+            _refuse_unrepresentable_mcp_ceiling(project)
+            try:
+                return DiscoveryRuntime.context(project, question, include_sql=include_sql)
+            except QueryResultError as exc:
+                return _refusal(exc)
 
         @app.tool()
         @_tool_errors
@@ -559,7 +446,7 @@ def build_app(facade: FacadeSource, *, project: str | Path = ".", toolset: str =
             """List served governed metrics with descriptions and available dimensions.
 
             The response ends with a routing hint: questions no listed metric answers
-            go to list_datasets() + define_metric (the ad-hoc path).
+            go to list_datasets() + sql (the ungoverned path).
             """
             if isinstance(facade, DeferredQueryRuntime):
                 # source-free (#205): the session's PINNED discovery (spec 0029 §6);
@@ -628,9 +515,15 @@ def build_app(facade: FacadeSource, *, project: str | Path = ".", toolset: str =
                 dimensions: dimensions to group by (e.g. ["region"]).
                 range: optional {"start", "end"} dates on the primary date dimension.
             """
+            from ariadne import run_log
+
             try:
-                runtime = _runtime()
-                return await runtime.get_metric(name, dimensions, range)
+                with run_log.capture(project, "query") as run:
+                    runtime = _runtime()
+                    run.served_revision = (runtime._managed or {}).get("commit")
+                    return run.finish(
+                        await runtime.get_metric(name, dimensions, range), catalog=runtime.catalog
+                    )
             except QueryResultError as exc:  # isError + refusal
                 return _refusal(exc)
             except Exception as exc:  # fitting errors keep
@@ -652,49 +545,10 @@ def build_app(facade: FacadeSource, *, project: str | Path = ".", toolset: str =
             Matching contract annotations come from the pinned snapshot without
             additional source reads or a second contract inspection.
 
-            Pairs with define_metric: pick tables here, then define an ad-hoc metric
-            for any question no governed metric answers. For bounded record
-            selection over one table (no aggregation, no staging), pass the table
-            to query_records instead.
+            If no governed metric answers, use the qualified tables with the
+            guarded sql tool; its results are not governed.
             """
             return await _runtime().list_datasets()
-
-        @app.tool(structured_output=False)
-        @_tool_errors
-        async def define_metric(definition: dict) -> dict | CallToolResult:
-            """Define and execute an ad-hoc metric for a question no governed metric answers.
-            It runs read-only and is not saved; explicit retention uses existing Authoring edits.
-
-            Args:
-                definition: {name, description, source, expression, dimensions?, time_field?}
-                    where name is a lowercase snake_case slug, source is a table name or a
-                    SELECT (joins allowed), expression is an aggregate SQL expression
-                    (any business filter belongs in it), and dimensions/time_field are
-                    column names of the source. Joins must be grain-preserving: every
-                    join key must be unique on the joined side — resolve one-to-many
-                    relationships per the ADR-0006 rubric (upstream conditional pivot,
-                    child-grain fact model, or fact weight allocation), i.e. pre-aggregate
-                    the many side to the fact grain inside source, or the definition is
-                    rejected. Invalid definitions return the compiler
-                    errors verbatim; nothing is saved or executed. Success returns rows,
-                    the compiled SQL (provenance), governed: false, the echoed definition,
-                    and persistence: {status: not_saved}. To retain a definition, use the
-                    existing revision-checked Authoring workflow; no save flag is added.
-            """
-            try:
-                runtime = _runtime()
-                return await runtime.define_metric(definition)
-            except QueryResultError as exc:  # refusal saves no authored artifact
-                return _refusal(exc)
-            except Exception as exc:  # fitting errors keep
-                bounded = _bounded_tool_error(  # the SDK's verbatim error path; an
-                    "define_metric",
-                    exc,
-                    _tool_mcp_budget(),  # oversized representation is replaced
-                )
-                if bounded is not None:
-                    return bounded
-                raise
 
         @app.tool(structured_output=False)
         @_tool_errors
@@ -722,9 +576,13 @@ def build_app(facade: FacadeSource, *, project: str | Path = ".", toolset: str =
                     {type, value, min?, max?, max_length?}}, order?: [{field,
                     direction}], limit?: int, time?: {dimension, grain, start, end}}.
             """
+            from ariadne import run_log
+
             try:
-                runtime = _runtime()
-                return await runtime.query_metrics(request)
+                with run_log.capture(project, "query") as run:
+                    runtime = _runtime()
+                    run.served_revision = (runtime._managed or {}).get("commit")
+                    return run.finish(await runtime.query_metrics(request), catalog=runtime.catalog)
             except QueryResultError as exc:  # isError + refusal
                 return _refusal(exc)
             except Exception as exc:  # fitting errors keep
@@ -743,18 +601,21 @@ def build_app(facade: FacadeSource, *, project: str | Path = ".", toolset: str =
             """Project one declared root dataset's fields through safe
             many-to_one/one_to_one lookup paths — no aggregates, no fan-out: exactly
             one row per root key. Same contract as ``ariadne query-detail``, over the
-            same admitted graph (an unadmitted graph refuses). For bounded record
-            selection over one physical table with no aggregation or admission
-            requirement, use query_records instead.
+            same admitted graph (an unadmitted graph refuses). For ungoverned
+            exploration over the served release, use sql instead.
 
             Args:
                 request: {dataset: the root dataset name, fields: [field names]} — a
                     field lives on the root directly or on a dataset reachable from
                     it through proven unique-target paths; child-side fields refuse.
             """
+            from ariadne import run_log
+
             try:
-                runtime = _runtime()
-                return await runtime.query_detail(request)
+                with run_log.capture(project, "detail") as run:
+                    runtime = _runtime()
+                    run.served_revision = (runtime._managed or {}).get("commit")
+                    return run.finish(await runtime.query_detail(request), catalog=runtime.catalog)
             except QueryResultError as exc:  # isError + refusal
                 return _refusal(exc)
             except Exception as exc:  # fitting errors keep
@@ -766,63 +627,6 @@ def build_app(facade: FacadeSource, *, project: str | Path = ".", toolset: str =
                 if bounded is not None:
                     return bounded
                 raise
-
-        async def _query_records(request: dict) -> dict | CallToolResult:
-            """Select a bounded top-N of records from ONE known catalog table —
-            an Ad-hoc Record Query: no aggregation, no admitted
-            graph, no staging, and every answer reports governed: false with
-            truthful bounded provenance. Use query_metrics for governed metric
-            aggregation over the admitted graph, query_detail for an admitted
-            root-dataset projection through proven lookup paths. This tool's
-            description prose never becomes WHERE/ORDER/LIMIT — the request
-            contract below is the only filter surface.
-
-            Args:
-                request: the record request — dataset (one exact known catalog
-                    dataset or its canonical ariadne://table/ resource, never SQL),
-                    fields (nonempty known physical columns, no * or expressions),
-                    optional filters (AND-combined: =, !=, <, <=, >, >=, in, is_null,
-                    is_not_null, regex — comparison/in/regex need a value, strings
-                    capped at 4,096 characters, IN at 100 values), optional
-                    timestamp (one declared field's wall-time interpretation: the
-                    documented %Y-%m-%d %H:%M:%S encoding plus an IANA timezone;
-                    malformed, nonexistent and ambiguous values refuse), required
-                    order (nonempty known columns, asc/desc default asc, every key
-                    NULLS LAST, remaining selected columns appended as the
-                    disclosed deterministic tie order), optional limit (default 10,
-                    positive integer; capped at 1,000 and the host row ceiling
-                    only when the operator enables query.top_n_budget_enabled).
-                    Overflow policy: the deadline (query.deadline_budget_enabled) and
-                    the row/cell/byte guards (query.output_budget_enabled), each
-                    only when the host enables it, refuse the whole answer
-                    all-or-nothing rather than returning a partial prefix; narrow the
-                    request to fit.
-            """
-            try:
-                runtime = _runtime()
-                return await runtime.query_records(request)
-            except QueryResultError as exc:  # isError + refusal
-                return _refusal(exc)
-            except Exception as exc:  # fitting errors keep
-                bounded = _bounded_tool_error(  # the SDK's verbatim error path; an
-                    "query_records",
-                    exc,
-                    _tool_mcp_budget(),  # oversized representation is replaced
-                )
-                if bounded is not None:
-                    return bounded
-                raise
-
-        # Explicit discoverable nested request schema: the
-        # docstring gives prose; this JSON Schema is what clients enumerate —
-        # discovery-only. The tool keeps a plain dict parameter so transport
-        # typing never coerces invalid numeric/boolean values or drops unknown
-        # keys before the core's strict validation.
-        record_tool = Tool.from_function(
-            _tool_errors(_query_records), name="query_records", structured_output=False
-        )
-        record_tool.parameters = _QUERY_RECORDS_INPUT_SCHEMA
-        app._tool_manager._tools["query_records"] = record_tool  # mcp 2.2.0 manager seam
 
         # --- the two answer-example tools ---
         # Thin adapters over the runtime's transport-neutral save/search (issue
@@ -844,7 +648,7 @@ def build_app(facade: FacadeSource, *, project: str | Path = ".", toolset: str =
 
             Args:
                 submission: {question, interpretation, parameters?, method:
-                    {operation: get_metric|define_metric, arguments}, result: the
+                    {operation: get_metric, arguments}, result: the
                     observed Ariadne envelope (metric/sql/columns/rows/governed),
                     submitter (self-declared), attestation, sources: cited admitted
                     metric/Policy paths}. Malformed input stores nothing.

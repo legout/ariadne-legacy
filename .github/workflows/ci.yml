@@ -185,7 +185,21 @@ jobs:
           --health-interval 5s
           --health-timeout 3s
           --health-retries 20
+      # Synthetic Postgres for the spec 0040 AC16 G3 guard check; local-test password only.
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_PASSWORD: synthetic
+          POSTGRES_DB: guards
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 20
     env:
+      ARIADNE_TEST_PG_DSN: postgresql://postgres:synthetic@localhost:5432/guards
       LUMIO_S3_ENDPOINT: http://localhost:8333
       LUMIO_S3_ALLOW_HTTP: "1"
       LUMIO_S3_REGION: us-east-1
@@ -203,10 +217,10 @@ jobs:
           enable-cache: true
       - run: uv lock --check
       - run: uv sync --locked
-      - name: Install DuckDB httpfs extension for managed S3 queries
+      - name: Install DuckDB httpfs and postgres extensions for managed S3/SQL guard queries
         run: >-
           uv run --locked python -c "import duckdb;
-          duckdb.sql('INSTALL httpfs')"
+          duckdb.sql('INSTALL httpfs'); duckdb.sql('INSTALL postgres')"
       - name: Run onboarding and public S3-compatible suites
         run: |
           uv run --locked pytest -q integration/tests/lumio_s3_context.py \

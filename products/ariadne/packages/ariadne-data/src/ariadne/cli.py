@@ -91,6 +91,19 @@ def _emit(result: Any, args: argparse.Namespace) -> int:
     return 0
 
 
+def _emit_ungoverned(label: str, result: dict, args: argparse.Namespace) -> int:
+    if args.json:
+        return _emit(result, args)
+    pairs = [f"governed=false served_revision={result['served_revision']}"]
+    pairs.extend(
+        f"{key}={json.dumps(value, separators=(',', ':'), default=_json_default)}"
+        for key, value in result.items()
+        if key not in {"governed", "served_revision"}
+    )
+    print(label, *pairs)
+    return 0
+
+
 def _read_json(file: str | None, stdin: Any, what: str) -> Any:
     try:
         text = Path(file).read_text(encoding="utf-8") if file else stdin.read()
@@ -154,6 +167,11 @@ def build_parser() -> _Parser:
     p.add_argument("metric")
     p.add_argument("--by", action="append", default=[], metavar="DIM")
     p.add_argument("--filter", action="append", default=[], metavar="F")
+    p = sub.add_parser("sql", parents=[common], help="run one guarded read-only SELECT")
+    p.add_argument("query")
+    p = sub.add_parser("context", parents=[common], help="read a served context pack")
+    p.add_argument("question")
+    p.add_argument("--include-sql", action="store_true", help="include exact Answer Example SQL")
     p = sub.add_parser("detail", parents=[common], help="governed detail query (JSON request)")
     p.add_argument("--file", help="request JSON file (stdin when absent)")
 
@@ -368,7 +386,7 @@ def _filters(specs: list[str]) -> list[dict]:
     return out
 
 
-def _query(args: argparse.Namespace) -> dict:
+def _query(args: argparse.Namespace, run) -> dict:
     filters = _filters(args.filter)  # refuse a malformed filter before any read
     limits = query_results.load_host_query_limits(args.project)
     discovery = DiscoveryRuntime.open_project(args.project)
@@ -379,6 +397,7 @@ def _query(args: argparse.Namespace) -> dict:
         discovery=discovery if discovery._managed is not None else None,
     )
     try:
+        run.served_revision = (runtime._managed or {}).get("commit")
         try:  # an unresolvable name falls through to get_metric's own refusal
             cross_fact = len(runtime._metric_datasets(runtime._resolve(args.metric))) > 1
         except ValueError:
@@ -386,14 +405,23 @@ def _query(args: argparse.Namespace) -> dict:
         solo = not cross_fact
         if filters or cross_fact:  # the planner is chosen by what the metric needs
             request = {"metrics": [args.metric], "dimensions": args.by, "filters": filters}
-            return asyncio.run(runtime.query_metrics(request, solo=solo))
-        return asyncio.run(runtime.get_metric(args.metric, args.by or None))
+            result = asyncio.run(runtime.query_metrics(request, solo=solo))
+        else:
+            result = asyncio.run(runtime.get_metric(args.metric, args.by or None))
+        return run.finish(result, catalog=runtime.catalog)
     finally:
         runtime.close()
 
 
 def _dispatch(args: argparse.Namespace, stdin: Any) -> int:
     command = args.command
+    if command == "sql":
+        return _emit_ungoverned("SQL", QueryRuntime.sql(args.project, args.query), args)
+    if command == "context":
+        if not args.question.strip():
+            raise UsageError("context requires a nonempty question")
+        result = DiscoveryRuntime.context(args.project, args.question, include_sql=args.include_sql)
+        return _emit_ungoverned("Context", result, args)
     if command == "serve":
         from ariadne import serve
 
@@ -485,22 +513,30 @@ def _dispatch(args: argparse.Namespace, stdin: Any) -> int:
 
         return _emit(profiler.profile_served(project), args)
     # read side: governed queries and discovery
-    if command == "query":
-        return _emit(_query(args), args)
-    if command == "detail":
-        request = _read_json(args.file, stdin, "the detail request")
-        limits = query_results.load_host_query_limits(args.project)
-        discovery = DiscoveryRuntime.open_project(args.project)
-        discovery._refuse_unsupported("query_detail")
-        runtime = QueryRuntime.open_project(
-            args.project,
-            deadline_budget=query_deadline(limits),
-            discovery=discovery if discovery._managed is not None else None,
-        )
-        try:
-            return _emit(asyncio.run(runtime.query_detail(request)), args)
-        finally:
-            runtime.close()
+    if command in {"query", "detail"}:
+        from ariadne import run_log
+
+        with run_log.capture(project, command) as run:
+            if command == "query":
+                result = _query(args, run)
+            else:
+                request = _read_json(args.file, stdin, "the detail request")
+                limits = query_results.load_host_query_limits(project)
+                discovery = DiscoveryRuntime.open_project(project)
+                discovery._refuse_unsupported("query_detail")
+                runtime = QueryRuntime.open_project(
+                    project,
+                    deadline_budget=query_deadline(limits),
+                    discovery=discovery if discovery._managed is not None else None,
+                )
+                try:
+                    run.served_revision = (runtime._managed or {}).get("commit")
+                    result = run.finish(
+                        asyncio.run(runtime.query_detail(request)), catalog=runtime.catalog
+                    )
+                finally:
+                    runtime.close()
+        return _emit(result, args)
     discovery = DiscoveryRuntime.open_project(args.project)
     if command == "metrics":
         return _emit(asyncio.run(discovery.list_metrics()), args)
@@ -544,7 +580,11 @@ def _effective_error_budget(args: argparse.Namespace | None) -> float:
 def main(argv: list[str] | None = None, stdin: Any = None) -> int:
     """Console-script entry point: 0 on success, 1 after one JSON error object on stderr."""
     args = None
+    argv = sys.argv[1:] if argv is None else argv
     try:
+        operation = argv[0].replace("-", "_") if argv else ""
+        if operation in query_results.REMOVED_QUERY_OPERATIONS:
+            raise query_results.operation_removed(operation)
         args = build_parser().parse_args(argv)
         return _dispatch(args, sys.stdin if stdin is None else stdin)
     except QueryResultError as exc:
@@ -556,8 +596,10 @@ def main(argv: list[str] | None = None, stdin: Any = None) -> int:
             error["code"] = exc.code
             if exc.candidates:
                 error["candidates"] = list(exc.candidates)
-        error = query_results.bounded_error_object(error, _effective_error_budget(args))
-        print(json.dumps({"error": error}), file=sys.stderr)
+        # set by run_log.capture; the notice is part of the bounded response
+        notice = {"run_log": "unavailable"} if getattr(exc, "run_log_unavailable", False) else {}
+        error = query_results.bounded_error_object(error, _effective_error_budget(args), notice)
+        print(json.dumps({"error": error, **notice}), file=sys.stderr)
         return 1
 
 

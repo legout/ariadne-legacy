@@ -45,6 +45,211 @@ import yaml  # pyright: ignore[reportMissingImports] — analysis env may lack s
 # imports no workflow module — sources is the shared registry layer).
 from ariadne.sources import parse_resource
 
+PACK_SECTIONS = (
+    "datasets",
+    "observed_values",
+    "relationships",
+    "filter_rules",
+    "required_policies",
+    "near_metrics",
+    "examples",
+)
+
+
+def pack_budget_enabled(project: Path) -> bool:
+    path = project / "ariadne.yaml"
+    if not path.is_file():
+        return False
+    doc = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+    section = doc.get("context", {})
+    if (
+        not isinstance(section, dict)
+        or type(enabled := section.get("pack_budget_enabled", False)) is not bool
+    ):
+        raise ValueError(f"{path}: context.pack_budget_enabled must be a boolean")
+    return enabled
+
+
+def bound_pack(pack: dict) -> None:
+    def size(value):
+        return len(json.dumps(value, ensure_ascii=False, separators=(",", ":")))
+
+    remaining = size(pack)
+    if remaining <= 16_000:
+        return
+    omissions = pack["omissions"]
+    for section in reversed(PACK_SECTIONS):
+        items = pack[section]
+        if not items:
+            continue
+        notice = {"section": section, "resource": None, "column": None, "reason": "pack_budget"}
+        remaining += size(notice) + bool(omissions)
+        omissions.append(notice)
+        while remaining > 16_000 and items:
+            remaining -= size(items.pop()) + bool(items)
+        if remaining <= 16_000:
+            return
+    pack["omissions"] = [
+        {"section": section, "resource": None, "column": None, "reason": "pack_budget"}
+        for section in PACK_SECTIONS
+        if any(omission["section"] == section for omission in omissions)
+    ]
+
+
+def served_pack(record, graph, snapshot, examples, question):
+    """Project only scoped, pinned publication facts; no data source fills a gap."""
+    from lumio_wiki import parse_frontmatter
+    from lumio_wiki.ariadne_context import disclose_native
+
+    from ariadne import adhoc_sql, lumio_context
+
+    manifest = record["bound_release"]
+    lineage = record["validation"]["report"]["sql_dataset_lineage"]
+    required = manifest["sql_metadata"]
+    visible = {page.entity_id: page for page in snapshot.pages}
+    pack: dict = {section: [] for section in (*PACK_SECTIONS, "omissions")}
+    pack.update(governed=False, served_revision=record["commit"])
+    terms = set(_QUERY_TOKEN_RE.findall(question.casefold()))
+    now = _assessment_now()
+
+    def score(value):
+        return len(terms.intersection(_QUERY_TOKEN_RE.findall(value.casefold())))
+
+    def table_ref(resource):
+        _, (source, catalog, schema, table) = parse_resource(resource)
+        return adhoc_sql.table_ref(
+            {
+                "source": source,
+                "catalog": catalog,
+                "schema": schema,
+                "name": table,
+                "resource": resource,
+            }
+        )
+
+    refs = {resource: table_ref(resource) for resource in sorted(required["tables"])}
+    lumio_context.sql_policy_view(record, snapshot, list(refs.values()))
+    schema = {}
+    for resource, page_id in required["tables"].items():
+        page = visible[page_id]
+        native = disclose_native(page.native)
+        frontmatter, _body, _line = parse_frontmatter(page.content, Path(page.path))
+        profile = native.get("ariadne") or {}
+        schema[resource] = {field["column"]: field for field in profile.get("schema", [])}
+        observations = profile.get("observations") or {}
+        values = observations.get("value_evidence") or {}
+        timestamp = observations.get("observed_at")
+        try:
+            observed = datetime.fromisoformat(timestamp) if isinstance(timestamp, str) else None
+        except ValueError:
+            observed = None
+        for column, evidence in values.items() if values else [(None, {})]:
+            if evidence.get("state") != "observed" or observed is None or observed.tzinfo is None:
+                pack["omissions"].append(
+                    {
+                        "section": "observed_values",
+                        "resource": resource,
+                        "column": column,
+                        "reason": evidence.get("reason", "unavailable"),
+                    }
+                )
+                continue
+            pack["observed_values"].append(
+                {
+                    "resource": resource,
+                    "column": column,
+                    "visibility": frontmatter["visibility"],
+                    "observed_at": timestamp,
+                    "age_seconds": int((now - observed).total_seconds())
+                    if now >= observed
+                    else None,
+                    "top_values": evidence["top_values"],
+                }
+            )
+
+    dataset_keys = {}
+    ranks = {}
+    if graph is not None:
+        for dataset in graph.datasets.values():
+            model = graph.models[dataset.model]
+            key = dataset_keys[dataset.name] = adhoc_sql.dataset_id(dataset.model, dataset.name)
+            authored = next(item for item in model.doc["datasets"] if item["name"] == dataset.name)
+            fields = []
+            for field in authored["fields"]:
+                name = field["name"]
+                physical = dataset.expressions[name]
+                matched = [schema[r][physical] for r in lineage[key] if physical in schema[r]]
+                measured = matched[0] if len(matched) == 1 else {}
+                fields.append(
+                    {
+                        "name": name,
+                        "type": field.get("type") or measured.get("type"),
+                        "description": field.get("description") or measured.get("comment"),
+                    }
+                )
+            description = authored.get("description")
+            ranks[key] = score(" ".join([dataset.name, description or "", *dataset.fields]))
+            pack["datasets"].append(
+                {
+                    "identity": key,
+                    "description": description,
+                    "columns": fields,
+                    "tables": [refs[resource] for resource in lineage[key]],
+                }
+            )
+        pack["datasets"].sort(
+            key=lambda dataset: (-ranks[dataset["identity"]], dataset["identity"])
+        )
+        for edge in graph.relationships:
+            pack["relationships"].append(
+                {
+                    "name": edge.name,
+                    "cardinality": edge.cardinality,
+                    "from": dataset_keys[edge.from_dataset],
+                    "from_columns": list(edge.from_fields),
+                    "to": dataset_keys[edge.to_dataset],
+                    "to_columns": list(edge.to_fields),
+                }
+            )
+        for entry in manifest["bindings"]:
+            identity = f"{entry['model']}::{entry['metric']}"
+            metric = graph.metrics[identity]
+            if score(f"{identity} {metric.description}"):
+                pack["near_metrics"].append(
+                    {"identity": identity, "description": metric.description or None}
+                )
+
+    included = {("dataset", key) for key in lineage} | {("table", key) for key in refs}
+    included |= {("metric", entry["identity"]) for entry in pack["near_metrics"]}
+    for row in manifest["policy_bindings"]["bindings"]:
+        subject, ref = row["subject"], row["policy"]
+        if (subject["kind"], subject["identity"]) not in included:
+            continue
+        page = visible.get(ref["entity_id"])
+        if page is None:
+            continue  # optional items are either whole and visible or absent
+        description = disclose_native(page.native).get("description")
+        pack["required_policies"].append(
+            {
+                "subject": subject,
+                "policy": ref,
+                "path": page.path,
+                "description": description,
+                "classification": "advisory",
+            }
+        )
+        if description:
+            pack["filter_rules"].append(
+                {
+                    "subject": subject,
+                    "text": description,
+                    "classification": "advisory",
+                }
+            )
+    pack["examples"] = examples
+    return pack
+
+
 # OKF page frontmatter shared by Authoring, Ingest and Query:
 # sources[] resolution (rev 10 context field) and lifecycle bookkeeping read it.
 _FRONTMATTER_RE = re.compile(r"\A---\s*\n(.*?)\n---\s*\n(.*)\Z", re.DOTALL)

@@ -7,7 +7,7 @@ from __future__ import annotations
 import tempfile
 from pathlib import Path
 
-from ariadne import authoring, authoring_sources, draft, proposals, query_results
+from ariadne import authoring, authoring_sources, draft, proposals, query_results, run_log
 from ariadne.discovery import _DiscoverySession
 from ariadne.execution import DuckDBExecution, assert_single_statement, query_deadline
 from ariadne.grain import check_grain_preserving
@@ -23,12 +23,18 @@ def preview(
     filters: list[dict] | None = None,
     response_measure=None,
 ) -> dict:
-    project = Path(project).resolve()
+    with run_log.capture(project, "preview") as run:
+        return _preview(Path(project).resolve(), metric, dimensions, filters, response_measure, run)
+
+
+def _preview(project, metric, dimensions, filters, response_measure, run):
     view = draft.status(project)
     if view is None:
         raise ValueError("there is no active draft to preview — make an edit to open one")
     pin = (view["generation"], view["candidate_revision"])
     proposal, revision = draft.proposal_of(project, pin), view["candidate_revision"]
+    run.draft_revision = revision
+    run.served_revision = view["served_revision"]
     if view["stale"]:
         raise ValueError(
             "stale draft: the served state advanced past the draft's base — run "
@@ -109,4 +115,4 @@ def preview(
     query_results.finalize_response(limits, result, response_measure=response_measure)
     if budget.expired():  # no complete answer after expiry, as in governed get_metric
         raise query_results.deadline_refusal(budget.seconds)
-    return result
+    return run.finish(result, catalog=execution.catalog)

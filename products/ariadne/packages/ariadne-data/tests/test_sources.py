@@ -1254,6 +1254,9 @@ def test_a_locked_connection_reads_approved_sources_and_nothing_else(tmp_path, s
         for path in (outside / "secret.parquet", single / "unapproved.parquet"):
             with pytest.raises(duckdb.Error):
                 con.execute("SELECT * FROM read_parquet(?)", [str(path)])
+        # AC16: the lock independently denies a plain SELECT over a path relation.
+        with pytest.raises(duckdb.PermissionException):
+            con.execute(f"SELECT n FROM '{outside / 'secret.parquet'}'")
         with pytest.raises(duckdb.Error):
             con.execute("SET enable_external_access = true")
     finally:

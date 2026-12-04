@@ -43,11 +43,13 @@ identifier never grants join authority.
 # governed: carries governed: true, compiled SQL, and the full Policy context
 ariadne query gross_margin --by region --project .
 
-# ad hoc: the define_metric MCP tool; explicitly ungoverned, never saved
+# ad hoc: one guarded, qualified read-only SELECT; explicitly ungoverned, never saved
+ariadne context "margin by region" --project .
+ariadne sql "SELECT region, count(*) FROM demo.main.orders GROUP BY region" --project .
 ```
 
-An ad-hoc `define_metric` result carries `governed: false` and
-`persistence: {status: not_saved}` — present it as a draft, never as a
+An `sql` result carries `governed: false`, the tables read, advisory
+Policies and warnings — present it as ungoverned, never as a
 governed number. To keep a definition, move it through a reviewed proposal
 (next step); there is no silent save.
 

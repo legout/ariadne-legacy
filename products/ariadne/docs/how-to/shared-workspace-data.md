@@ -6,6 +6,10 @@ The base workspace service does not require Ariadne Core. Analytics requires the
 
 ## 1. Configure the owner-managed binding
 
+Implemented by #368; not part of the B2 candidate.
+
+**Approved future target, not yet implemented:** [spec 0040](../../../../project/specs/2026-11-22-0040-one-cli-simple-governance.md#approved-338-common-retention-target) requires one operator-confirmed retention target and one designated Workspace/state store per checkout. A conflicting Workspace must refuse; the offline Core operator need not run the service. Target equality does not grant data access, SQL scope, inspection or admission. Stop all writers for backup/reconfiguration, including legacy or non-cooperating binaries, and prevent parallel manual configuration edits: cooperative locks cannot enforce their exclusion. Restore preserves verified historical originals and receipts but requires fresh confirmation before affected writes. The approved target commands are not available yet; the configuration below describes the current route, not proof of that future contract.
+
 Set the existing authoring and private-profile settings, then add:
 
 ```sh
@@ -91,8 +95,9 @@ Call `query_data` with the `project`, source `source_task_id`, a supported nativ
 
 - `get_metric` or `query_metrics` for governed metrics;
 - `query_detail` for governed detail;
-- `query_records` for bounded records;
-- `define_metric` for an explicitly ungoverned ad-hoc definition.
+- `sql` with `{"query": "SELECT …"}` for an explicitly ungoverned ad-hoc read. It needs a revision-5 release and a data grant whose review explicitly shows and binds one exact table (`sql_table_resource` on `prepare_data_source`); any other table refuses `data_grant_missing` before a read.
+
+The removed `query_records` and `define_metric` report `operation_removed`.
 
 Before constructing any native catalog, the adapter resolves the complete effective source set in the current admission and checks the caller's current grant for that exact set. A project containing even one unauthorized source is refused before catalog construction. The service identity cannot be borrowed for this check.
 

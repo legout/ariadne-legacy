@@ -61,7 +61,7 @@ def digest(value):
 # join revision 3's frozen table only; the SUPPORT default and the frozen
 # revision-1/2 tables never change, so older matching admissions keep their
 # own contracts and never silently gain operations.
-IMPLEMENTED_PROFILE_REVISIONS = (1, 2, 3, 4)
+IMPLEMENTED_PROFILE_REVISIONS = (1, 2, 3, 4, 5)
 _INTEGRATED_OPERATIONS = (
     "get_metric",
     "query_metrics",
@@ -78,6 +78,10 @@ _REVISION3_OPERATIONS = ("query_detail", "query_records", "define_metric")
 #: their own contracts and never silently gain them.
 _REVISION4_PROFILES = ("answer_example",)
 _REVISION4_OPERATIONS = ("save_example", "search_examples")
+#: Spec 0040 §4.2.1: revision 5 adds sql and context and removes the two
+#: ad-hoc operations; revisions 1-4 keep their frozen tables.
+_REVISION5_OPERATIONS = ("sql", "context")
+_REVISION5_REMOVED = ("query_records", "define_metric")
 #: The §10.2 existing-check catalog: each id names the check that actually
 #: executes, with exactly the operations it executes for (the current-source
 #: symbol is binding; implementations add no entries). Response/transport
@@ -89,6 +93,18 @@ EXISTING_CHECK_CATALOG = {
     "graph.relationship_audit": ("query_metrics",),
     "detail.path_proof": ("query_detail",),
 }
+
+
+def existing_check_catalog(revision: int) -> dict:
+    """The §10.2 catalog of ONE support revision: revision 5 drops the adhoc.*
+    checks together with the operations they executed for."""
+    if revision >= 5:
+        return {
+            check: ops
+            for check, ops in EXISTING_CHECK_CATALOG.items()
+            if not set(ops) <= set(_REVISION5_REMOVED)
+        }
+    return dict(EXISTING_CHECK_CATALOG)
 
 
 def capability_table(revision: int) -> dict:
@@ -121,6 +137,12 @@ def capability_table(revision: int) -> dict:
         profiles = [*profiles, *_REVISION4_PROFILES]
         operations = [*operations, *_REVISION4_OPERATIONS]
         unsupported = [op for op in unsupported if op not in _REVISION4_OPERATIONS]
+    if revision >= 5:
+        operations = [
+            *(op for op in operations if op not in _REVISION5_REMOVED),
+            *_REVISION5_OPERATIONS,
+        ]
+        unsupported = [*unsupported, *_REVISION5_REMOVED]
     return {
         "storage": SUPPORT["storage"],
         "profiles": profiles,
@@ -258,7 +280,17 @@ def _metric_static_inventory(root: Path, model: str, metric: str) -> list[str]:
     return resources
 
 
-def _binding_subject_index(captured):
+def _semantic_anchor(profile):
+    if (
+        profile.kind == "reference"
+        and profile.core_ref is not None
+        and profile.core_ref.kind == "semantic"
+    ):
+        return str(profile.core_ref.id)
+    return None
+
+
+def _binding_subject_index(captured, *, semantic=False):
     """Subject identity → page index over the captured KB (§10.1 identity
     grammar: titles, aliases and paths never identify a subject)."""
     index = {}
@@ -274,6 +306,8 @@ def _binding_subject_index(captured):
             index[("table", str(profile.core_ref.id))] = page
         elif profile.kind == "dataset" and profile.core_ref is not None:
             index[("dataset", str(profile.core_ref.id))] = page
+        elif semantic and (anchor := _semantic_anchor(profile)) is not None:
+            index[("dataset", anchor)] = page
     return index
 
 
@@ -319,7 +353,7 @@ def _policy_binding_errors(root: Path, selected: dict, captured) -> list[str]:
     if not isinstance(bindings, list):
         return [*errors, f"{spot} bindings must be a list"]
     pages_by_entity = {page.id: page for page in captured.kb.pages}
-    subject_index = _binding_subject_index(captured)
+    subject_index = _binding_subject_index(captured, semantic=revision >= 5)
     from ariadne.sources import parse_resource
 
     def closure_of(page):
@@ -353,6 +387,9 @@ def _policy_binding_errors(root: Path, selected: dict, captured) -> list[str]:
         kind, identity = subject["kind"], subject["identity"]
         if kind not in ("metric", "computation", "table", "dataset"):
             errors.append(f"{where} subject kind must be metric, computation, table or dataset")
+            continue
+        if not isinstance(identity, str):
+            errors.append(f"{where} subject identity must be a string")
             continue
         key = (kind, identity)
         page = subject_index.get(key)
@@ -396,14 +433,19 @@ def _policy_binding_errors(root: Path, selected: dict, captured) -> list[str]:
         ):
             errors.append(f"{where} operations must be a nonempty list of operation ids")
             continue
-        for operation in operations:
-            if operation not in _INTEGRATED_OPERATIONS:
-                errors.append(f"{where} names unknown integrated operation {operation!r}")
-            elif operation not in capability_operations:
-                errors.append(
-                    f"{where} names operation {operation!r} which is outside the "
-                    f"admission's support revision {revision} capability set"
-                )
+        if revision >= 5 and _semantic_anchor(page.ariadne_profile) is not None:
+            if operations != ["sql"] or enforcement is not None:
+                errors.append(f"{where} needs operations: [sql] and enforcement: null")
+                continue
+        else:
+            for operation in operations:
+                if operation not in _INTEGRATED_OPERATIONS:
+                    errors.append(f"{where} names unknown integrated operation {operation!r}")
+                elif operation not in capability_operations:
+                    errors.append(
+                        f"{where} names operation {operation!r} which is outside the "
+                        f"admission's support revision {revision} capability set"
+                    )
         policy_key = (policy["namespace"], policy["entity_id"])
         if policy_key not in closures[key]:
             errors.append(
@@ -423,13 +465,14 @@ def _policy_binding_errors(root: Path, selected: dict, captured) -> list[str]:
                 )
                 continue
             check = enforcement["check"]
-            if check not in EXISTING_CHECK_CATALOG:
+            catalog = existing_check_catalog(revision)
+            if check not in catalog:
                 errors.append(
                     f"{where} enforcement check {check!r} is not a spec0032 §10.2 catalog "
-                    f"id (catalog: {', '.join(sorted(EXISTING_CHECK_CATALOG))})"
+                    f"id (catalog: {', '.join(sorted(catalog))})"
                 )
                 continue
-            executed_for = EXISTING_CHECK_CATALOG[check]
+            executed_for = catalog[check]
             for operation in operations:
                 if operation in _INTEGRATED_OPERATIONS and operation not in executed_for:
                     errors.append(
@@ -592,6 +635,10 @@ def _technical_identity_errors(where: str, profile, sanctioned: set[tuple[str, s
     return errors
 
 
+class ServedMetadataUnavailable(ValueError):
+    """The admitted publication cannot supply its verified metadata view."""
+
+
 def candidate(root, kb_root, revision):
     """Reuse the producer's captured schema/catalog gate, then apply the
     consumer support of the SELECTED support revision."""
@@ -606,12 +653,17 @@ def candidate(root, kb_root, revision):
     captured = capture_revision(kb_root, revision)
     revision_number = selected.get("support_revision", 1)
     table = capability_table(revision_number)
-    # the sanctioned qualified model::metric definition inventory — the same
-    # static derivation the metric-completeness gate below compares against
+    from ariadne.adhoc_sql import dataset_id
+
+    # The metric inventory and v5 OSI identities come from the exact authored models.
     sanctioned: set[tuple[str, str]] = set()
+    dataset_keys = set()
+    anchors = set()
     for path in sorted((Path(root) / "semantic_layer" / "models").glob("*.y*ml")):
         parsed = ossie.parse_model(ossie.read_document(path), path.name)
         sanctioned.update((parsed.name, key) for key in parsed.metrics)
+        if revision_number >= 5:
+            dataset_keys.update(dataset_id(parsed.name, name) for name in parsed.datasets)
     for page in captured.kb.pages:
         profile = page.ariadne_profile
         if profile is None:
@@ -620,22 +672,25 @@ def candidate(root, kb_root, revision):
         if profile.kind not in table["profiles"]:
             errors.append(f"{where}: unsupported Ariadne profile kind '{profile.kind}'")
         elif profile.kind == "reference":
+            anchor = _semantic_anchor(profile) if revision_number >= 5 else None
+            if anchor is not None:
+                if anchor not in dataset_keys:
+                    errors.append(f"{where}: stale or invalid OSI dataset identity {anchor!r}")
+                if anchor in anchors:
+                    errors.append(f"{where}: duplicate OSI dataset Reference for {anchor!r}")
+                anchors.add(anchor)
             # the structured declaration (native.ariadne)
             # and the Core-attached disclosure slot (native.ariadne_evidence)
             # ARE the Reference contract; every other technical extension —
             # and any authored evidence value as authority — still refuses.
-            if (
-                set(profile.native)
-                & {
-                    "resource",
-                    "observed_value_columns",
-                    "attestation",
-                    "attester",
-                    "runtime",
-                    "dataset_sources",
-                }
-                or profile.core_ref is not None
-            ):
+            if set(profile.native) & {
+                "resource",
+                "observed_value_columns",
+                "attestation",
+                "attester",
+                "runtime",
+                "dataset_sources",
+            } or (profile.core_ref is not None and anchor is None):
                 errors.append(f"{where}: unsupported technical Ariadne profile extension")
         elif profile.kind in ("metric", "policy"):
             if (
@@ -764,6 +819,93 @@ def core_binding(record, evidence):
         "validation_digest": digest(evidence),
         "contracts_digest": digest(record.get("contracts") or {}),
     }
+
+
+def require_dataset_metadata(captured, lineage, scope=None):
+    """Every v5 dataset has exact reviewed coverage, and scoped anchors stay readable."""
+    from lumio_wiki.ariadne_context import policy_closure
+
+    tables = {}
+    anchors = {}
+    inventory = {"tables": {}, "anchors": anchors}
+    for page in captured.kb.pages:
+        profile = page.ariadne_profile
+        if profile is not None and profile.kind == "table" and profile.core_ref is not None:
+            tables.setdefault(str(profile.core_ref.id), []).append(page)
+    for dataset, resources in lineage.items():
+        for resource in resources:
+            matches = tables.get(resource, [])
+            if len(matches) != 1 or (scope is not None and matches[0].visibility not in scope):
+                raise ValueError(
+                    f"v5 dataset {dataset} requires a readable reviewed Table: {resource}"
+                )
+            inventory["tables"][resource] = matches[0].id
+    for page in captured.kb.pages:
+        profile = page.ariadne_profile
+        if profile is None or (anchor := _semantic_anchor(profile)) is None:
+            continue
+        if not lineage.get(anchor):
+            raise ValueError(f"v5 dataset Reference {anchor} has no approved table backing")
+        anchors[anchor] = page.id
+        if scope is not None:
+            _, diagnostics = policy_closure(
+                captured.kb.pages, profile, namespace=captured.manifest.namespace, scope=scope
+            )
+            if page.visibility not in scope or diagnostics:
+                raise ValueError(f"v5 dataset {anchor} is outside the operator Visibility Scope")
+    return inventory
+
+
+def sql_policy_view(record, snapshot, tables):
+    """Disclose the pinned candidate sets, or refuse before any data is bound."""
+    from ariadne.query_results import QueryResultError
+
+    manifest = record["bound_release"]
+    lineage = record["validation"]["report"]["sql_dataset_lineage"]
+    required = manifest["sql_metadata"]
+    visible = {(page.kind, page.entity_id) for page in snapshot.pages}
+    bindings = {}
+    for row in manifest["policy_bindings"]["bindings"]:
+        subject = row["subject"]
+        bindings.setdefault((subject["kind"], subject["identity"]), []).append(row["policy"])
+
+    def require(kind, entity):
+        if (kind, entity) not in visible:
+            raise QueryResultError(
+                "metadata_unavailable", "required served metadata is unavailable"
+            )
+
+    def refs(kind, identity):
+        policies = bindings.get((kind, identity), [])
+        for ref in policies:
+            require("policy", ref["entity_id"])
+        return sorted(policies, key=lambda ref: (ref["namespace"], ref["entity_id"]))
+
+    result = []
+    for table in tables:
+        resource = table["resource"]
+        direct = refs("table", resource)
+        candidates = []
+        effective = set()
+        for key, resources in sorted(lineage.items()):
+            if resource not in resources:
+                continue
+            for backing in resources:
+                require("table", required["tables"].get(backing))
+            if (anchor := required["anchors"].get(key)) is not None:
+                require("reference", anchor)
+            policies = refs("dataset", key)
+            candidates.append({"dataset": key, "policies": policies})
+            effective.add(frozenset((p["namespace"], p["entity_id"]) for p in direct + policies))
+        result.append(
+            {
+                "resource": resource,
+                "policy_applicability": "advisory" if len(effective) == 1 else "unknown",
+                "direct": direct,
+                "candidates": candidates,
+            }
+        )
+    return result
 
 
 def _binding_inventory(captured, scope):
@@ -1085,6 +1227,12 @@ def prepare_release(
     if errors:
         raise ValueError("; ".join(errors))
     assert captured is not None
+    sql_metadata = {}
+    if support_revision >= 5:
+        lineage = evidence["report"].get("sql_dataset_lineage")
+        if lineage is None:
+            raise ValueError("revision-5 release lacks validated SQL dataset lineage")
+        sql_metadata = {"sql_metadata": require_dataset_metadata(captured, lineage, scope)}
     if s3_destination:
         publication = native.preview_publication(
             root / "knowledge",
@@ -1156,6 +1304,7 @@ def prepare_release(
         },
         "bindings": _binding_inventory(captured, scope),
         "publication_review_digest": publication.review_digest,
+        **sql_metadata,
     }
     if support_revision >= 2:
         # the revision-2 Bound Release gains the two
@@ -1444,7 +1593,12 @@ def verify_release(record, snapshot):
         raise ValueError("incomplete Bound Release identity") from exc
     if not matches:
         raise ValueError("Bound Release mismatches Core/selector/scope/execution identity")
-    context = open_context(manifest)
+    try:
+        context = open_context(manifest)
+    except Exception as exc:
+        if recorded_revision >= 5:
+            raise ServedMetadataUnavailable(str(exc)) from exc
+        raise
     actual = []
     pages = {page.entity_id: page for page in context.pages}
     for binding in context.bindings:

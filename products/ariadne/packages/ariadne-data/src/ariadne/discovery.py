@@ -33,11 +33,17 @@ from ariadne.validate import candidate_scope_digest
 # name the same two operations.
 ROUTING_HINT = (
     "If no governed metric above answers your question, route it to the ad-hoc path: "
-    "call list_datasets() to see the queryable tables, then define_metric(definition) "
-    "to compute the answer (compiled and executed read-only; not saved). "
-    "For bounded record selection over one known table (no aggregation or persistence), "
-    "call query_records(request) with {dataset, fields, order, limit?} — never raw SQL."
+    "call list_datasets() to see the queryable tables, then sql(query) for a guarded, "
+    "read-only SELECT against the served release. SQL results are not governed."
 )
+
+
+def _supported_hint(manifest: dict) -> str:
+    """The release's active operations; retired ones are never advertised (spec 0040 §4.8)."""
+    removed = query_results.REMOVED_QUERY_OPERATIONS
+    active = [op for op in manifest["support"]["operations"] if op not in removed]
+    return f"Integrated supported operations: {', '.join(active)}."
+
 
 # the SPECIFIC missing-catalog error every
 # metric operation keeps on a human-admitted CONTEXT-ONLY snapshot (schemas/
@@ -186,10 +192,7 @@ class _DiscoverySession:
         hint = ROUTING_HINT
         if self._context_snapshot is not None:
             assert self._managed is not None
-            hint = (
-                "Integrated supported operations: "
-                f"{', '.join(self._managed['bound_release']['support']['operations'])}."
-            )
+            hint = _supported_hint(self._managed["bound_release"])
         raise ValueError(f"unknown metric {name!r}; available metrics: {available}. {hint}")
 
     def _metric_datasets(self, identity: str) -> list:
@@ -566,9 +569,7 @@ class _DiscoverySession:
                         and binding["model"] == self._metrics[entry["name"]]["model_name"]
                     )
                 )
-            hint = (
-                f"Integrated supported operations: {', '.join(manifest['support']['operations'])}."
-            )
+            hint = _supported_hint(manifest)
         return [*entries, hint]
 
     def save_example(self, submission: dict) -> dict:
@@ -798,6 +799,42 @@ class DiscoveryRuntime:
         raise TypeError(
             "DiscoveryRuntime is a project factory; use DiscoveryRuntime.open_project(project)"
         )
+
+    @staticmethod
+    def context(project: str | Path, question: str, *, include_sql: bool = False) -> dict:
+        from ariadne import context, lumio_context, run_log
+        from ariadne.query_results import QueryResultError
+
+        if not question.strip():
+            raise ValueError("context requires a nonempty question")
+        root = Path(project).resolve()
+        enabled = context.pack_budget_enabled(root)
+        with run_log.capture(root, "context", question=question) as run:
+            proposals.refuse_unsupported_project(root)
+            try:
+                record, snapshot = admission.resolve_admission(root)
+                manifest = record.get("bound_release") or {}
+                if manifest.get("support_revision") != 5:
+                    raise ValueError("context requires a served support revision 5 release")
+                metadata = lumio_context.verify_release(record, snapshot)
+            except lumio_context.ServedMetadataUnavailable:
+                raise QueryResultError(
+                    "metadata_unavailable", "required served metadata is unavailable"
+                ) from None
+            run.served_revision = record["commit"]
+            semantic = snapshot / "semantic_layer"
+            graph = load_graph(semantic) if (semantic / "models").is_dir() else None
+            examples = [
+                {key: hit[key] for key in ("id", "path", "question", "interpretation")}
+                | {"provenance": {"sql": hit["provenance"]["sql"]} if include_sql else {}}
+                for hit in lumio_context.search_examples(
+                    manifest, question, limit=len(metadata.pages), include_sql=include_sql
+                )
+            ]
+            result = run.finish(context.served_pack(record, graph, metadata, examples, question))
+        if enabled:
+            context.bound_pack(result)
+        return result
 
     @classmethod
     def open_project(cls, project: str | Path) -> _DiscoverySession:

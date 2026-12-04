@@ -41,6 +41,8 @@ Ordinary public querying resolves the immutable, validated, human-admitted proje
 
 No new command/tool can approve sources, admit artifacts, confirm mappings, run arbitrary Git/shell/filesystem operations, or submit raw SQL. Authoring/Combined retain the bounded artifact-edit capabilities; Analyst does not gain general Authoring edits. Human local Git review/reconciliation remains distinct from target-branch integration or publication.
 
+> **§3 superseded by [spec 0040](../../../../project/specs/2026-11-22-0040-one-cli-simple-governance.md) (B2):** `define_metric` is removed in `support_revision` 5 and reports `operation_removed`; ad-hoc questions use guarded `sql` ([ADR-0030](../adr/0030-guarded-ad-hoc-sql.md)).
+
 ## 3. Ephemeral Ad-hoc Metrics; explicit Authoring persistence
 
 `define_metric` retains its existing definition input, static source/SQL authority, grain and single-statement checks, bounded read-only execution, complete result, SQL and definition provenance, caveats and `governed: false`. It no longer reserves names/files, creates a proposal or writes artifacts on success. Failure likewise creates no authored state. Temporary execution machinery is not a durable draft store.

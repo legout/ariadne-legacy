@@ -665,8 +665,8 @@ def test_s3_destination_refusal_never_echoes_inline_credentials(tmp_path, capsys
 
 def test_s3_revision3_query_operations_serve_full_context_from_bound_release(tmp_path, monkeypatch):
     """#84 final S3 qualification (spec0032 §6, acceptance §8.7) over the
-    parent-owned labelled synthetic SeaweedFS service: the three revision-3
-    query operations run UNCHANGED — their exact authored oracles reused
+    parent-owned labelled synthetic SeaweedFS service: the surviving revision-3
+    detail operation runs UNCHANGED — their exact authored oracles reused
     from the local Q1 tests, never copied — with only the test-fixture
     storage backend changed: every created project declares the
     credential-free Knowledge S3 profile in ariadne.yaml BEFORE its proposal,
@@ -733,10 +733,10 @@ def test_s3_revision3_query_operations_serve_full_context_from_bound_release(tmp
     with monkeypatch.context() as adapter:
         adapter.setattr(local_context, "_p1_project", wrapped_project)
         adapter.setattr(local_context, "preview", wrapped_preview)
+        # The records and ad-hoc legs were retired with their operations (spec 0040
+        # §4.6); lumio_metric_mvp/lumio_local_context assert operation_removed.
         for child_name, test_name in (
             ("detail", "test_integrated_detail_requires_complete_input_context"),
-            ("records", "test_integrated_records_keep_calculation_policies_scoped"),
-            ("adhoc", "test_integrated_ad_hoc_metric_is_unsaved_and_context_bound"),
         ):
             child = tmp_path / child_name
             child.mkdir()
@@ -762,8 +762,7 @@ def test_s3_revision3_query_operations_serve_full_context_from_bound_release(tmp
                     test(child)
 
     # every created project published to its OWN unique in-scope S3 target
-    # through the adapter (the records leg publishes its project twice: A
-    # then B); nothing shared, nothing local
+    # through the adapter; nothing shared, nothing local
     assert destinations
     assert len(set(destinations.values())) == len(destinations)
     seen: dict[Path, int] = {}
@@ -771,12 +770,11 @@ def test_s3_revision3_query_operations_serve_full_context_from_bound_release(tmp
         assert destination in destinations.values()
         seen[project_root] = seen.get(project_root, 0) + 1
     assert set(seen) == set(destinations)
-    assert any(count > 1 for count in seen.values())  # the reused A/B leg
     # the descriptors prove the REAL S3 publications: the digest-bound
     # destination equals the mapped s3:// target (a mistakenly local
     # preview would leave a local path here and fail), the explicit profile
-    # selection, revision-3 capability with the three query operations, and
-    # no secret material anywhere in the descriptor
+    # selection, the revision-3 capability as admitted (older releases keep
+    # their recorded operations, spec 0040 §4.6), and no secret material
     for project_root, destination in sorted(destinations.items()):
         descriptor_path = project_root / ".ariadne" / "current.json"
         dumped = descriptor_path.read_text()
@@ -792,3 +790,88 @@ def test_s3_revision3_query_operations_serve_full_context_from_bound_release(tmp
         _no_secret_material(dumped)
     # all tmp state (projects, descriptors, published prefixes) is left in
     # place for parent proof — no cleanup runs in this journey
+
+
+def test_sql_guards_hold_against_live_s3_and_postgres(tmp_path, capsys):
+    """AC16 (spec 0040 §6) on the CI S3 job: a v5 release serving a scoped S3 parquet
+    source and a synthetic Postgres source answers qualified SELECTs, while G1 (path
+    traversal / outside prefix), G3 (postgres_query), G4 (secret DDL) and G5 (COPY)
+    refuse by their named guard before any read or write."""
+    import pwd
+
+    import duckdb
+    from ariadne.cli import main as cli
+    from tests.test_cli import create_git_demo_project
+
+    real_extensions = Path(pwd.getpwuid(os.getuid()).pw_dir) / ".duckdb"
+    isolated = Path(os.environ["HOME"]) / ".duckdb"
+    if real_extensions.is_dir() and not isolated.exists():
+        isolated.symlink_to(real_extensions)  # the job's installed httpfs/postgres only
+    dsn_env = "ARIADNE_TEST_PG_DSN"
+    dsn = os.environ.get(dsn_env, "")
+    assert dsn.startswith("postgresql://"), f"{dsn_env} must name the synthetic Postgres"
+    prefix = f"ariadne-s3/{tmp_path.parent.name}/guards"
+    bucket = _bucket()
+    sales = f"s3://{bucket}/{prefix}/sales"
+    private = f"s3://{bucket}/{prefix}/private/secret.parquet"
+    store = _s3_store()
+    for key, rows in ((f"{prefix}/sales/orders.parquet", "(1),(2)"), (private, "(42)")):
+        local = tmp_path / "parquet" / key.rsplit("/", 1)[-1]
+        local.parent.mkdir(exist_ok=True)
+        duckdb.sql(f"COPY (SELECT * FROM (VALUES {rows}) t(n)) TO '{local}' (FORMAT parquet)")
+        store.put(key.removeprefix(f"s3://{bucket}/"), local.read_bytes())
+    with duckdb.connect() as writer:
+        writer.execute(f"ATTACH '{dsn}' AS w (TYPE POSTGRES)")
+        writer.execute("DROP TABLE IF EXISTS w.public.guard_orders")
+        writer.execute("CREATE TABLE w.public.guard_orders AS SELECT 7 AS n")
+    os.environ["ARIADNE_TEST_PG_DSN"] = dsn  # the declared connection_env NAME
+    root, _db = create_git_demo_project(
+        tmp_path / "project",
+        5,
+        extra_registry=(
+            f"  - name: sales\n    type: parquet\n    storage: lake\n"
+            f"    path: {sales}/orders.parquet\n"
+            f"  - name: pg\n    type: postgres\n    connection_env: {dsn_env}\n"
+            "storages:\n  lake:\n    type: s3\n"
+            "    access_key_id_env: LUMIO_S3_ACCESS_KEY_ID\n"
+            "    secret_access_key_env: LUMIO_S3_SECRET_ACCESS_KEY\n"
+            "    endpoint_url_env: LUMIO_S3_ENDPOINT\n"
+            "    region_env: LUMIO_S3_REGION\n    url_style: path\n"
+            f"    scopes:\n      - {sales}/\n"
+        ),
+    )
+
+    def sql(query):
+        code = cli(["sql", query, "--project", str(root), "--json"])
+        out, err = capsys.readouterr()
+        return code, json.loads(out) if code == 0 else json.loads(err)["error"]
+
+    code, answer = sql("SELECT count(*) AS n FROM sales.orders")
+    assert code == 0 and answer["rows"] == [{"n": 2}] and answer["governed"] is False
+    code, answer = sql("SELECT n FROM pg.public.guard_orders")
+    assert code == 0 and answer["rows"] == [{"n": 7}]
+
+    refusals = {
+        # G1: the relation guard (quoted paths are never relations; no table function)
+        f"SELECT * FROM '{sales}/../private/secret.parquet'": "sql_relation_unqualified",
+        f"SELECT * FROM '{private}'": "sql_relation_unqualified",
+        f"SELECT * FROM read_parquet('{sales}/../private/secret.parquet')": (
+            "sql_function_not_allowed"
+        ),
+        # G3: the function/relation guard
+        "SELECT * FROM postgres_query('pg', 'SELECT usename FROM pg_user')": (
+            "sql_function_not_allowed"
+        ),
+        # G4 and G5: the statement guard
+        f"CREATE SECRET evil (TYPE s3, ENDPOINT '127.0.0.1:1', SCOPE '{sales}/z')": (
+            "sql_unsupported"
+        ),
+        "DROP SECRET evil": "sql_unsupported",
+        f"COPY (SELECT 1) TO '{sales}/w.parquet'": "sql_unsupported",
+    }
+    for query, expected in refusals.items():
+        code, error = sql(query)
+        assert code == 1 and error["code"] == expected, (query, error)
+        assert "42" not in json.dumps(error) and "secret.parquet" not in error["message"]
+    listed = {item["path"] for batch in store.list(f"{prefix}/sales/") for item in batch}
+    assert listed == {f"{prefix}/sales/orders.parquet"}  # G5 wrote nothing

@@ -202,7 +202,7 @@ def test_managed_s3_selection_binds_effective_target(tmp_path, monkeypatch):
         (knowledge / "policies/all-events-count.md").write_text(native_fixture.NATIVE_POLICY_PAGE)
         (project / "context_integration.yaml").write_text(
             native_fixture.NATIVE_SELECTOR.replace(
-                "support_revision: 2", "support_revision: 3"
+                "support_revision: 2", "support_revision: 5"
             ).replace("urn:uuid:authoring-fixture", "urn:demo:retail")
         )
         (knowledge / SOURCE_REFERENCE_MANIFEST_BASENAME).write_bytes(
@@ -333,6 +333,7 @@ def test_managed_s3_selection_binds_effective_target(tmp_path, monkeypatch):
         assert draft.proposal_of(project, (kept["generation"], kept["candidate_revision"])) == (
             prepared["native_proposal"]
         )
+        events_table = native_sources.table_resource("events", None, "events", "events")
         prepared_b = analytics.prepare_data_source(
             contributor,
             retry_key="request-managed-s3-b2",
@@ -340,6 +341,7 @@ def test_managed_s3_selection_binds_effective_target(tmp_path, monkeypatch):
             source="events_s3",
             table="events",
             business_questions=["Grant the changed effective S3 target exactly."],
+            sql_table_resource=events_table,
         )
         assert prepared_b["status"] == "pending_source_approval"
         assert prepared_b["native_candidate"] == prepared["native_candidate"]
@@ -378,18 +380,13 @@ def test_managed_s3_selection_binds_effective_target(tmp_path, monkeypatch):
             contributor,
             "retail",
             task_id,
-            "query_records",
-            {
-                "dataset": "events.events",
-                "fields": ["id", "amount", "region"],
-                "order": [{"field": "id", "direction": "asc"}],
-                "limit": 10,
-            },
+            "sql",
+            {"query": "SELECT id, amount, region FROM events.events ORDER BY id LIMIT 10"},
         )
         assert result["rows"] == [
             {"id": row[0], "amount": row[1], "region": row[2]} for row in fx.ORACLE_B_ROWS
         ]
-        assert result["governed"] is False  # every native bounded record query
+        assert result["governed"] is False  # ad-hoc SQL behind the reviewed table grant
         assert result["pinned"]["source_digest"] == approved_b["approval_digest"]
         assert not any(value in json.dumps(result) for value in credential_values if value)
 

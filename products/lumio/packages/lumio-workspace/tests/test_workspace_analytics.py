@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import hashlib
 import json
 import os
@@ -15,7 +16,14 @@ from threading import Barrier, BrokenBarrierError, Thread
 
 import duckdb
 import pytest
-from ariadne import admission, authoring_edits, authoring_sources, draft, execution, proposals
+from ariadne import (
+    admission,
+    authoring_edits,
+    authoring_sources,
+    draft,
+    execution,
+    proposals,
+)
 from ariadne import sources as native_sources
 from ariadne.authoring import AuthoringProject
 from lumio_wiki.artifact_store import LocalDirectoryArtifactStore, retain_artifact
@@ -36,6 +44,8 @@ from starlette.testclient import TestClient
 
 NAMESPACE = "urn:demo:retail"
 FILTER_EXPRESSION = "SUM(amount) FILTER (WHERE status = 'completed')"
+# Governed SQL may use compiler functions outside the analyst SQL allowlist (isfinite).
+FINITE_FILTER = "SUM(amount) FILTER (WHERE status = 'completed' AND isfinite(amount))"
 POLICY_ADDITION = "Only completed orders enter the reviewed EUR revenue calculation."
 SENTINEL = "PRIVATE-SENTINEL-NOT-FOR-THE-READER"
 CONTROL = """version: 2
@@ -257,13 +267,16 @@ def isolated_git_config(monkeypatch):
     monkeypatch.setenv("GIT_CONFIG_SYSTEM", os.devnull)
 
 
+ENTRIES_DDL = "CREATE TABLE entries (id INTEGER, amount INTEGER, status VARCHAR);\n"
+# The orders schema document: _sqlite executes exactly these bytes, and the v5
+# baseline keeps them as data/orders.sql, the original its authored Table page cites.
+ORDERS_DDL = "CREATE TABLE orders (id INTEGER, amount INTEGER, status VARCHAR);\n"
+
+
 def _sqlite(path: Path, rows: list[tuple], *, table: str = "entries") -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     connection = sqlite3.connect(path)
-    connection.executescript(
-        "CREATE TABLE entries (id INTEGER, amount INTEGER, status VARCHAR);\n"
-        "CREATE TABLE orders (id INTEGER, amount INTEGER, status VARCHAR);"
-    )
+    connection.executescript(ENTRIES_DDL + ORDERS_DDL)
     if table == "entries":
         for row in rows:
             connection.execute("INSERT INTO entries VALUES (?, ?, ?)", (*row,))
@@ -287,26 +300,94 @@ def _git(cwd: Path, *arguments: str) -> str:
 MODEL_SOURCE = "model-retail_sales"
 COMPUTATION_ENTITY = "entity:retail-sales-orders-revenue-computation"
 MODEL_DIGEST = hashlib.sha256(MODEL.encode("utf-8")).hexdigest()
+ORDERS_TABLE_RESOURCE = "ariadne://table/" + base64.urlsafe_b64encode(
+    b'["orders","orders","main","orders"]'
+).decode().rstrip("=")
+TABLE_ENTITY = "entity:orders-main-orders-table"
+DDL_SOURCE = "orders-schema-ddl"
+DDL_DIGEST = hashlib.sha256(ORDERS_DDL.encode("utf-8")).hexdigest()
+# Hand-authored from data/orders.sql; it states only what that DDL declares.
+TABLE_PAGE = f"""---
+id: {TABLE_ENTITY}
+title: Orders Table
+entity_types: [table]
+tags: [table, orders]
+summary: The orders table declared by the orders schema DDL.
+lifecycle: approved
+visibility: internal
+sources:
+  - id: {DDL_SOURCE}
+    title: Orders schema DDL (data/orders.sql)
+ariadne_profile:
+  version: 1
+  kind: table
+  core_ref: {{kind: resource, id: "{ORDERS_TABLE_RESOURCE}"}}
+  native:
+    type: table
+    title: Orders Table
+    description: Table orders with columns id INTEGER, amount INTEGER and status VARCHAR.
+    tags: [table, orders]
+    resource: "{ORDERS_TABLE_RESOURCE}"
+    sources:
+      - id: {DDL_SOURCE}
+        title: Orders schema DDL (data/orders.sql)
+---
+
+# Orders Table
+
+The orders schema DDL declares table `orders` with columns `id INTEGER`,
+`amount INTEGER` and `status VARCHAR`. It states no row meaning or grain.
+"""
+
+
+def _private_profile(root: Path) -> Path:
+    """The required-retention private profile (one per test root; identical rewrites)."""
+    private = root / "private"
+    (private / "registry").mkdir(parents=True, exist_ok=True)
+    (private / "artifacts").mkdir(exist_ok=True)
+    profile = private / "profile.json"
+    profile.write_text(
+        json.dumps(
+            {
+                "schema_version": 1,
+                "namespace": NAMESPACE,
+                "source_registry": str(private / "registry"),
+                "retention": "required",
+                "artifact_store": {"kind": "local", "root": str(private / "artifacts")},
+            }
+        ),
+        encoding="utf-8",
+    )
+    return profile
 
 
 def _retain_model(profile: Path) -> None:
     """Register and retain the model original in the profile's registry/store."""
+    _retain(profile, MODEL_SOURCE, MODEL.encode("utf-8"), MODEL_DIGEST)
+
+
+def _retain(profile: Path, source_id: str, raw: bytes, digest: str) -> None:
+    """Native Source Version + artifact retention of exact bytes, read back verified."""
     settings = json.loads(profile.read_text(encoding="utf-8"))
     registry = SourceRegistry(Path(settings["source_registry"]))
-    registry.register_version(MODEL_SOURCE, MODEL.encode("utf-8"))
+    version, _action = registry.register_version(source_id, raw)
+    assert version.content_hash == digest
     store = LocalDirectoryArtifactStore(Path(settings["artifact_store"]["root"]))
     retained = retain_artifact(
         store,
         registry,
-        source_id=MODEL_SOURCE,
-        raw_bytes=MODEL.encode("utf-8"),
+        source_id=source_id,
+        raw_bytes=raw,
         content_type="text/plain",
-        filename=f"{MODEL_SOURCE}.txt",
+        filename=f"{source_id}.txt",
     )
-    assert retained == MODEL_DIGEST
+    assert retained == digest
+    assert store.get_artifact(source_id=source_id, content_hash=digest) == raw
 
 
-def _native_baseline(root: Path) -> tuple[Path, AuthoringProject, dict, str]:
+def _native_baseline(
+    root: Path, *, support_revision: int = 2
+) -> tuple[Path, AuthoringProject, dict, str]:
     project = root / "proj"
     project.mkdir(parents=True)
     _sqlite(
@@ -317,32 +398,48 @@ def _native_baseline(root: Path) -> tuple[Path, AuthoringProject, dict, str]:
     cancellation = CANCELLATION.replace("visibility: public", "visibility: internal").replace(
         "lifecycle: approved", "lifecycle: approved\nsynthetic: true"
     )
+    control = CONTROL
+    bindings = {COMPUTATION_ENTITY: {MODEL_SOURCE: MODEL_DIGEST}}
+    if support_revision == 5:
+        control = control.replace("ontology:", "  - name: datasets\n  - name: tables\nontology:")
+        control += "    dataset: {}\n    table: {}\n"
+        # Same-source canary: any read of entries.id fails with the sentinel in its error.
+        canary = sqlite3.connect(project / "data" / "baseline.sqlite")
+        canary.execute("INSERT INTO entries VALUES (?, 0, 'canary')", (SENTINEL,))
+        canary.commit()
+        canary.close()
+        bindings[TABLE_ENTITY] = {DDL_SOURCE: DDL_DIGEST}
     files = {
         "ariadne.yaml": (
             "sources:\n  - name: orders\n    type: sqlite\n    path: data/baseline.sqlite\n"
         ),
         "data/seed_notes.md": "# Seed notes\n\nCompleted orders enter recognized revenue.\n",
         "semantic_layer/models/retail_sales.yml": MODEL,
-        "knowledge/lumio.yaml": CONTROL,
+        "knowledge/lumio.yaml": control,
         "knowledge/metrics/retail-revenue.md": METRIC,
         "knowledge/policies/retail-return-policy.md": RETURN_POLICY,
         "knowledge/policies/cancelled-orders.md": cancellation,
-        "context_integration.yaml": SELECTOR,
+        "context_integration.yaml": SELECTOR.replace(
+            "support_revision: 2", f"support_revision: {support_revision}"
+        ),
     }
+    if support_revision == 5:
+        files["data/orders.sql"] = ORDERS_DDL
+        files["knowledge/tables/orders.md"] = TABLE_PAGE
     for relative, content in files.items():
         path = project / relative
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(content, encoding="utf-8")
     manifest = project / "knowledge" / SOURCE_REFERENCE_MANIFEST_BASENAME
-    # The Core-generated Computation cites the OSI model; integrated retention
-    # requires that original bound here and retained (see _retain_model).
+    # The Core-generated Computation cites the OSI model (and the v5 Table page its
+    # DDL); integrated retention requires those originals bound here and retained.
     manifest.write_bytes(
         serialize_source_reference_manifest(
             SourceReferenceManifest(
                 version=1,
                 namespace=NAMESPACE,
-                sources={MODEL_SOURCE: "active"},
-                bindings={COMPUTATION_ENTITY: {MODEL_SOURCE: MODEL_DIGEST}},
+                sources={source: "active" for entity in bindings.values() for source in entity},
+                bindings=bindings,
             )
         )
     )
@@ -362,7 +459,8 @@ def _native_baseline(root: Path) -> tuple[Path, AuthoringProject, dict, str]:
         digest,
         by="human:test-operator",
     )
-    return project, api, started, started["candidate_revision"]
+    revision = started["candidate_revision"]
+    return project, api, started, revision
 
 
 def _decide(review: ReviewService, reviewer: Actor, task_id: str) -> dict:
@@ -496,6 +594,7 @@ def _xlsx_service(tmp_path: Path, project: Path):
     "lifecycle_case",
     [
         "journey",
+        "sql_scope",
         "sample_budget_on",
         "joiner_reject",
         "busy_reuse",
@@ -528,30 +627,22 @@ def _xlsx_service(tmp_path: Path, project: Path):
 def test_source_grant_and_combined_review_gate_pinned_query(tmp_path, monkeypatch, lifecycle_case):
     # A real integrated admitted baseline is fixture setup. The journey below
     # adds a new SQLite source through the service, never through fixture SQL.
-    project, api, started, revision = _native_baseline(tmp_path / "baseline")
+    sql_scope = lifecycle_case == "sql_scope"
+    project, api, started, revision = _native_baseline(
+        tmp_path / "baseline", support_revision=5 if sql_scope else 2
+    )
     validated = api.validate_proposal(started["proposal"], revision)
     assert validated["ok"] is True, validated["errors"]
     native_review = api.review_proposal(started["proposal"])
     destination = tmp_path / "published"
     private = tmp_path / "private"
-    registry = private / "registry"
-    artifacts = private / "artifacts"
-    registry.mkdir(parents=True)
-    artifacts.mkdir()
-    profile = private / "profile.json"
-    profile.write_text(
-        json.dumps(
-            {
-                "schema_version": 1,
-                "namespace": NAMESPACE,
-                "source_registry": str(registry),
-                "retention": "required",
-                "artifact_store": {"kind": "local", "root": str(artifacts)},
-            }
-        ),
-        encoding="utf-8",
-    )
+    profile = _private_profile(tmp_path)
     _retain_model(profile)
+    if sql_scope:
+        # The exact document bytes on disk, not the in-test literal, become the original.
+        ddl = (project / "data" / "orders.sql").read_bytes()
+        assert hashlib.sha256(ddl).hexdigest() == DDL_DIGEST
+        _retain(profile, DDL_SOURCE, ddl, DDL_DIGEST)
     overall = admission.overall_review(
         project,
         started["proposal"],
@@ -661,6 +752,189 @@ def test_source_grant_and_combined_review_gate_pinned_query(tmp_path, monkeypatc
 
     monkeypatch.setattr(execution, "build_connection", spy)
     monkeypatch.setattr(native_sources, "build_connection", spy)
+
+    if sql_scope:
+        resource = native_sources.table_resource("orders", "orders", "main", "orders")
+        # Reuse the admitted source without opening it at either preparation or review.
+        bindings.write_text(
+            json.dumps(
+                {
+                    "baseline": [
+                        {"name": "orders", "type": "sqlite", "path": "data/baseline.sqlite"},
+                    ]
+                }
+            ),
+            encoding="utf-8",
+        )
+        token = state.issue_local_credential("contributor", "api", expires_at=1_800_000_000)[1]
+        headers = {
+            "Authorization": f"Bearer {token}",
+            "Accept": "application/json, text/event-stream",
+            "MCP-Protocol-Version": "2025-06-18",
+        }
+
+        def tool_call(name, arguments):
+            with TestClient(create_app(config), base_url="https://workspace.test") as client:
+                response = client.post(
+                    "/mcp",
+                    headers=headers,
+                    json={
+                        "jsonrpc": "2.0",
+                        "id": 1,
+                        "method": "tools/call",
+                        "params": {"name": name, "arguments": arguments},
+                    },
+                )
+            assert response.status_code == 200, response.text
+            return response.json()["result"]
+
+        # A malformed or non-canonical table resource refuses before any task exists.
+        import base64
+
+        def payload(parts, pad=""):
+            raw = base64.urlsafe_b64encode(json.dumps(parts).encode()).decode()
+            return "ariadne://table/" + raw.rstrip("=") + pad
+
+        for bad in (
+            payload(["orders", "orders", "main", None]),
+            payload(["orders", "orders", "main", ""]),
+            # Canonical encoding, but an empty catalog is neither null nor an attach name.
+            native_sources.table_resource("orders", "", "main", "orders"),
+            resource + "==",
+        ):
+            malformed = tool_call(
+                "prepare_data_source",
+                {
+                    "retry_key": f"malformed-{len(bad)}-{bad[-3:]}",
+                    "project": "retail",
+                    "source": "baseline",
+                    "table": "orders",
+                    "business_questions": ["How many orders?"],
+                    "sql_table_resource": bad,
+                },
+            )
+            assert malformed["isError"], bad
+        prepared = tool_call(
+            "prepare_data_source",
+            {
+                "retry_key": "reviewed-sql-scope",
+                "project": "retail",
+                "source": "baseline",
+                "table": "orders",
+                "business_questions": ["How many orders?"],
+                "sql_table_resource": resource,
+            },
+        )
+        assert not prepared["isError"], prepared
+        task = prepared["structuredContent"]["task_id"]
+        arguments = {
+            "project": "retail",
+            "source_task_id": task,
+            "operation": "sql",
+            "request": {"query": "SELECT count(*) AS n FROM orders.main.orders"},
+        }
+        # The private pair enables the run log: each SQL request is logged once, denials too.
+        from ariadne import profile_pair
+
+        sibling = profile_pair.sibling_path(profile)
+        profile_pair.write_private(sibling, json.dumps(profile_pair.default_sibling(NAMESPACE)))
+        profile_pair.record(project, profile, sibling)
+        runs = project / ".ariadne" / "runs.duckdb"
+        # Commit B becomes current after this request pinned A: the denial keeps A.
+        pins = []
+        real_resolve, real_current = admission.resolve_admission, admission.load_current
+
+        def pin_then_publish(project):
+            resolved = real_resolve(project)
+            pins.append(resolved[0]["commit"])
+            return resolved
+
+        def current_after_pin(project):
+            record = real_current(project)
+            return {**record, "commit": "b" * 40} if pins and record else record
+
+        with monkeypatch.context() as race:
+            race.setattr(admission, "resolve_admission", pin_then_publish)
+            race.setattr(admission, "load_current", current_after_pin)
+            pending = tool_call("query_data", arguments)
+        assert pending["isError"]
+        assert pending["structuredContent"]["error"]["code"] == "data_grant_missing"
+        assert pins[0] not in json.dumps(pending)  # the refusal discloses no pin
+        with duckdb.connect(str(runs), read_only=True) as con:
+            denied = con.execute("SELECT served_revision FROM runs").fetchall()
+        assert denied == [(pins[0],)]
+        assert not opened
+        # A tableless SELECT still needs the caller's complete grant and reviewed scope.
+        tableless = tool_call("query_data", {**arguments, "request": {"query": "SELECT 1 AS n"}})
+        assert tableless["isError"]
+        assert tableless["structuredContent"]["error"]["code"] == "data_grant_missing"
+        assert "pinned" not in tableless["structuredContent"]
+
+        context = review.get(reviewer, task)
+        page = unescape(render_review(context, None))
+        assert resource in page and "orders.main.orders" in page
+        review.decide(reviewer, task, context.action_digest, "approve")
+        assert not opened
+        answer = tool_call("query_data", arguments)
+        assert not answer["isError"], answer
+        assert answer["structuredContent"]["governed"] is False
+        assert answer["structuredContent"]["rows"] == [{"n": 3}]
+        with duckdb.connect(str(runs), read_only=True) as con:
+            logged = con.execute(
+                "SELECT operation, outcome, row_count, normalized_sql IS NULL FROM runs "
+                "ORDER BY occurred_at"
+            ).fetchall()
+        assert logged[:2] == [("sql", "data_grant_missing", 0, True)] * 2  # no caller text
+        assert [row[:3] for row in logged[2:]] == [("sql", "ok", 1)]
+        # Same source, unreviewed table: refused by name before binding or reading.
+        # Live canary: reading entries.id at all surfaces the sentinel row's error.
+        probe = duckdb.connect()
+        probe.execute(
+            f"ATTACH '{project / 'data' / 'baseline.sqlite'}' AS o (TYPE SQLITE, READ_ONLY)"
+        )
+        with pytest.raises(duckdb.Error, match=SENTINEL):
+            probe.sql("SELECT id FROM o.main.entries").fetchall()
+        probe.close()
+        executed = []
+        real_fetch = execution.DuckDBExecution.fetch_bounded
+
+        def fetch_spy(self, sql, *args, **kwargs):
+            executed.append(sql)
+            return real_fetch(self, sql, *args, **kwargs)
+
+        monkeypatch.setattr(execution.DuckDBExecution, "fetch_bounded", fetch_spy)
+        opened.clear()
+        # AC21: a join of the reviewed table with an unreviewed one refuses the same way.
+        for query in (
+            "SELECT count(*) FROM orders.main.entries",
+            "SELECT count(*) FROM orders.main.orders o JOIN orders.main.entries e ON o.id = e.id",
+        ):
+            other = {**arguments, "request": {"query": query}}
+            refused = tool_call("query_data", other)
+            assert refused["isError"]
+            error = refused["structuredContent"]["error"]
+            assert error["code"] == "data_grant_missing"
+            assert "orders.main.entries" in error["message"]
+            assert refused["structuredContent"]["rows"] == []
+            # No user data: the checked SELECT never executed and the canary never surfaced.
+            assert executed == []
+            assert SENTINEL not in json.dumps(refused)
+        # The retired ad-hoc operations report operation_removed, never reroute.
+        removed = tool_call("query_data", {**arguments, "operation": "query_records"})
+        assert removed["structuredContent"]["error"]["code"] == "operation_removed"
+        # The served publication goes missing: sql refuses generically without its path, and
+        # the retired operations still report operation_removed without resolving a release.
+        import shutil
+
+        shutil.rmtree(destination)
+        unavailable = tool_call("query_data", arguments)
+        assert unavailable["isError"], unavailable
+        assert unavailable["structuredContent"]["error"]["code"] == "metadata_unavailable"
+        assert str(destination) not in json.dumps(unavailable)
+        for retired in ("query_records", "define_metric"):
+            removed = tool_call("query_data", {**arguments, "operation": retired})
+            assert removed["structuredContent"]["error"]["code"] == "operation_removed"
+        return
 
     rejected = analytics.prepare_data_source(
         contributor,
@@ -837,9 +1111,9 @@ def test_source_grant_and_combined_review_gate_pinned_query(tmp_path, monkeypatc
     _, snapshot = admission.resolve_admission(project)
     model = (snapshot / "semantic_layer/models/retail_sales.yml").read_text(encoding="utf-8")
     changed_model = model.replace("orders.main.orders", "orders_sqlite.main.entries").replace(
-        "SUM(CASE WHEN status <> 'cancelled' THEN amount ELSE 0 END)", FILTER_EXPRESSION
+        "SUM(CASE WHEN status <> 'cancelled' THEN amount ELSE 0 END)", FINITE_FILTER
     )
-    assert FILTER_EXPRESSION in changed_model
+    assert FINITE_FILTER in changed_model
     if lifecycle_case == "failed_joined_contribution":
         before = draft.status(project)
         assert before is not None
@@ -888,7 +1162,7 @@ def test_source_grant_and_combined_review_gate_pinned_query(tmp_path, monkeypatc
     context = review.get(reviewer, contribution_task)
     html = render_review(context, config.published_version)
     rendered = unescape(html)
-    assert FILTER_EXPRESSION in rendered
+    assert FINITE_FILTER in rendered
     assert POLICY_ADDITION in rendered
     proposal = candidate["native_proposal"]
     committed = submitted["native_candidate"]
@@ -916,6 +1190,12 @@ def test_source_grant_and_combined_review_gate_pinned_query(tmp_path, monkeypatc
 
     monkeypatch.setattr(admission, "resolve_admission", resolve_spy)
     resolved_commits.clear()
+    # The private pair enables the run log: a governed Workspace read is logged once.
+    from ariadne import profile_pair
+
+    sibling = profile_pair.sibling_path(profile)
+    profile_pair.write_private(sibling, json.dumps(profile_pair.default_sibling(NAMESPACE)))
+    profile_pair.record(project, profile, sibling)
     result = analytics.query_data(
         contributor,
         "retail",
@@ -923,6 +1203,10 @@ def test_source_grant_and_combined_review_gate_pinned_query(tmp_path, monkeypatc
         "get_metric",
         {"name": "revenue"},
     )
+    with duckdb.connect(str(project / ".ariadne" / "runs.duckdb"), read_only=True) as con:
+        logged = con.execute("SELECT operation, outcome, row_count, relations FROM runs").fetchall()
+    assert logged == [("query", "ok", 1, ["orders_sqlite.main.entries"])]
+    assert "run_log" not in result
     assert result["rows"] == [{"revenue": 30.0}]
     assert result["governed"] is True
     assert result["context"]["bound_release"] == published["bound_release"]
@@ -1889,23 +2173,7 @@ def test_knowledge_only_contribution_needs_no_data_grant(tmp_path, monkeypatch):
     native_review = api.review_proposal(proposal["proposal"])
     destination = tmp_path / "published"
     private = tmp_path / "private"
-    registry = private / "registry"
-    artifacts = private / "artifacts"
-    registry.mkdir(parents=True)
-    artifacts.mkdir()
-    profile = private / "profile.json"
-    profile.write_text(
-        json.dumps(
-            {
-                "schema_version": 1,
-                "namespace": NAMESPACE,
-                "source_registry": str(registry),
-                "retention": "required",
-                "artifact_store": {"kind": "local", "root": str(artifacts)},
-            }
-        ),
-        encoding="utf-8",
-    )
+    profile = _private_profile(tmp_path)
     _retain_model(profile)
     overall = admission.overall_review(
         project,

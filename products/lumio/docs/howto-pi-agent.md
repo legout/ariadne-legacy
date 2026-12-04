@@ -154,8 +154,10 @@ With analytics enabled by the owner, use the structured corpus files
    governed revision.
 
 6. **Query the admitted revision**: `query_data` with `get_metric`/
-   `query_metrics` (governed), `query_detail`, `query_records`, or an
-   explicitly ungoverned one-shot `define_metric`. Its prerequisite is the
+   `query_metrics` (governed), `query_detail`, or explicitly ungoverned
+   `sql` (`{"query": "SELECT …"}`) over the one table the data-grant review
+   bound (`sql_table_resource`); the retired `query_records` and
+   `define_metric` report `operation_removed`. Its prerequisite is the
    admitted revision from step 5 — source approval, data authorization and
    profiling alone make nothing queryable. Answers carry the governance
    label, mandatory context, citations, and the pinned commit.

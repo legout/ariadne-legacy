@@ -63,6 +63,8 @@ language or Policy-to-SQL compiler, inferred joins/equivalence, raw-SQL tools,
 new engines, automatic measurement/admission, source-data snapshotting,
 private application/Agent adoption, deployment and software publication.
 
+> **Ad-hoc and record operations superseded by [spec 0040](../../../../project/specs/2026-11-22-0040-one-cli-simple-governance.md) (B2):** `support_revision` 5 amends the operation table: `sql` and `context` replace `query_records` and `define_metric` ([ADR-0030](../adr/0030-guarded-ad-hoc-sql.md)); revisions 1–4 keep their recorded tables.
+
 ## 2. Operations and authority
 
 - query_detail remains a governed detail projection over the admitted semantic
@@ -81,6 +83,8 @@ unapproved source after integration validation fails. Existing operator and
 Analyst role boundaries remain; enabling execution does not grant authoring.
 
 ## 3. Complete physical-source Context coverage
+
+**Approved v5 exception:** [spec 0040's AC15 amendment](../../../../project/specs/2026-11-22-0040-one-cli-simple-governance.md#approved-v5-ac15-amendment-338), [owner-approved at `95ccbca`](https://github.com/legout/ariadne/issues/338#issuecomment-7377361702), specifies separately identified OSI dataset Reference anchors, all-dataset static relation lineage and admission visibility. It qualifies §§3–5 and 10.1–10.3 for that narrow v5 variant only; the physical collection Dataset Overview, existing governed operations and historical approvals remain unchanged.
 
 Resolve every physical dependency actually consumed by the request to its
 canonical Resource identity in the admitted release. Include lookup tables,

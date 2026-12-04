@@ -170,25 +170,37 @@ def _native_metric_page(metric: str, policies: tuple[str, ...]) -> str:
     )
 
 
-def _selector_text() -> str:
+def _selector_text(support_revision: int = 4, extra_operations: tuple[str, ...] = ()) -> str:
     """The revision-4 integrated selector: the §10.1 opt-in plus the authored
     binding inventory classifying every metric's complete typed closure."""
+    operations = ", ".join(("get_metric", "query_metrics", *extra_operations))
     bindings = "".join(
         f"    - subject: {{kind: metric, identity: orders::{_key(metric)}}}\n"
         f"      policy: {{namespace: {NAMESPACE}, entity_id: entity:{policy}}}\n"
-        "      operations: [get_metric, query_metrics]\n"
+        f"      operations: [{operations}]\n"
         "      enforcement: null\n"
         for metric, policies in _METRIC_CLOSURE.items()
         for policy in policies
     )
     return (
         "version: 1\nmode: integrated\nsubtree: knowledge\n"
-        f"namespace: {NAMESPACE}\nprofile: ariadne-context/1\nsupport_revision: 4\n"
+        f"namespace: {NAMESPACE}\nprofile: ariadne-context/1\n"
+        f"support_revision: {support_revision}\n"
         f"policy_bindings:\n  version: 1\n  bindings:\n{bindings}"
     )
 
 
-def create_git_demo_project(root: Path) -> tuple[Path, Path]:
+def create_git_demo_project(
+    root: Path,
+    support_revision: int = 4,
+    *,
+    native_catalog: Path | None = None,
+    dataset_policies: bool = False,
+    join_example: bool = False,
+    file_view: bool = False,
+    extra_registry: str = "",
+    extra_operations: tuple[str, ...] = (),
+) -> tuple[Path, Path]:
     """Build and human-admit the synthetic retail project as one real native
     Knowledge Base: the public initializer scaffolds ``knowledge/`` (explicit
     namespace and machine-local private profile, actual Control File + Source
@@ -205,10 +217,13 @@ def create_git_demo_project(root: Path) -> tuple[Path, Path]:
     run_git(root, "config", "user.email", "tests@ariadne.local")
     _scaffold(root, NAMESPACE, root.parent / _PRIVATE_PROFILE)
     db = seed_demo_db(root / "data" / "demo.db")
-    (root / "ariadne.yaml").write_text(
-        "sources:\n  - name: demo\n    type: sqlite\n    path: data/demo.db\n",
-        encoding="utf-8",
-    )
+    registry = "sources:\n  - name: demo\n    type: sqlite\n    path: data/demo.db\n"
+    if native_catalog is not None:
+        registry += f"  - name: cat\n    type: duckdb\n    path: {native_catalog}\n"
+    if file_view:
+        (root / "data" / "sample.csv").write_text("n\n7\n", encoding="utf-8")
+        registry += "  - name: file\n    type: csv\n    path: data/sample.csv\n    table: sample\n"
+    (root / "ariadne.yaml").write_text(registry + extra_registry, encoding="utf-8")
     (root / "data" / "seed_notes.md").write_text(
         "# Seed notes\n\nExclude CANCELLED and RETURNED rows. "
         "Convert pre-2024 EMEA EUR/GBP values before aggregation.\n",
@@ -237,12 +252,92 @@ def create_git_demo_project(root: Path) -> tuple[Path, Path]:
             for metric, policies in _METRIC_CLOSURE.items()
         },
     }
+    selector = _selector_text(support_revision, extra_operations)
+    if join_example:
+        import sqlite3
+
+        with sqlite3.connect(db) as con:
+            con.executescript("""
+                CREATE TABLE parents (id INTEGER PRIMARY KEY, amount INTEGER);
+                INSERT INTO parents VALUES (1, 10), (2, 20);
+                CREATE TABLE children (id INTEGER PRIMARY KEY, parent_id INTEGER);
+                INSERT INTO children VALUES (3, 1), (4, 1), (5, 2);
+            """)
+        (model.parent / "family.yml").write_text(
+            """\
+version: 0.3.0.dev0
+name: family
+datasets:
+- name: parents
+  source: demo.main.parents
+  primary_key: [id]
+  fields: [{name: id, expression: {sql: id}}]
+- name: children
+  source: demo.main.children
+  primary_key: [id]
+  fields:
+  - {name: id, expression: {sql: id}}
+  - {name: parent_id, expression: {sql: parent_id}}
+""",
+            encoding="utf-8",
+        )
+        (model.parents[1] / "graph.yml").write_text(
+            """\
+version: 1
+relationships:
+- name: children_to_parents
+  from: children
+  from_columns: [parent_id]
+  to: parents
+  to_columns: [id]
+  cardinality: many_to_one
+""",
+            encoding="utf-8",
+        )
+    if dataset_policies:
+        import yaml
+
+        doc = yaml.safe_load(GOLDEN_OSI)
+        doc["datasets"].append(
+            {
+                "name": "paid_orders",
+                "source": "WITH paid AS (SELECT order_id FROM demo.main.orders "
+                "WHERE status = 'COMPLETED') SELECT order_id FROM paid",
+                "primary_key": ["order_id"],
+                "fields": [{"name": "order_id", "expression": {"sql": "order_id"}}],
+            }
+        )
+        model.write_text(yaml.safe_dump(doc), encoding="utf-8")
+        for name, dataset, policy in (
+            ("billing", "osi-dataset:WyJvcmRlcnMiLCJvcmRlcnMiXQ", "order-status-billing"),
+            ("paid", "osi-dataset:WyJvcmRlcnMiLCJwYWlkX29yZGVycyJd", "emea-currency-cutover"),
+        ):
+            selector += (
+                f"    - subject: {{kind: dataset, identity: {dataset}}}\n"
+                f"      policy: {{namespace: {NAMESPACE}, entity_id: entity:{policy}}}\n"
+                "      operations: [sql]\n      enforcement: null\n"
+            )
+            pages[f"references/{name}-dataset.md"] = (
+                "---\n"
+                f"id: entity:{name}-dataset\ntitle: {name} dataset\n"
+                "entity_types: [reference]\ntags: [orders]\n"
+                "lifecycle: approved\nvisibility: public\n"
+                "sources: [{id: seed-notes, title: Seed notes}]\n"
+                "ariadne_profile:\n  version: 1\n  kind: reference\n"
+                f"  core_ref: {{kind: semantic, id: {dataset}}}\n"
+                f"  required_policies: [{{namespace: {NAMESPACE}, entity_id: entity:{policy}}}]\n"
+                "  native:\n    type: reference\n"
+                f"    title: {name} dataset\n    description: Reviewed orders definition.\n"
+                "    tags: [orders]\n    stale_after: 2027-12-31\n"
+                "    sources: [{id: seed-notes, title: Seed notes, resource: data/seed_notes.md}]\n"
+                f"---\n\n# {name} dataset\n\nReviewed orders definition.\n"
+            )
     kb = root / "knowledge"
     for rel, content in pages.items():
         page = kb / rel
         page.parent.mkdir(parents=True, exist_ok=True)
         page.write_text(content, encoding="utf-8")
-    (root / "context_integration.yaml").write_text(_selector_text(), encoding="utf-8")
+    (root / "context_integration.yaml").write_text(selector, encoding="utf-8")
     tracked = [
         "AGENTS.md",
         ".env.example",
@@ -253,14 +348,20 @@ def create_git_demo_project(root: Path) -> tuple[Path, Path]:
         "context_integration.yaml",
         "knowledge",
     ]
+    if join_example:
+        tracked += ["semantic_layer/models/family.yml", "semantic_layer/graph.yml"]
     run_git(root, "add", "--", *tracked)
     run_git(root, "commit", "-q", "-m", "human: synthetic retail project", "--", *tracked)
     api = AuthoringProject(root)
     started = api.start_proposal()
     approved(api, root, started)
-    refreshed = api.refresh_schema(
-        started["proposal"], started["candidate_revision"], [_DEMO_ASSET]
-    )
+    assets = [_DEMO_ASSET]
+    if support_revision >= 5:
+        # The golden OSI dataset's derived source joins orders to these rates.
+        assets.append({**_DEMO_ASSET, "table": "currency_conversion_rate"})
+    if join_example:
+        assets += [{**_DEMO_ASSET, "table": name} for name in ("children", "parents")]
+    refreshed = api.refresh_schema(started["proposal"], started["candidate_revision"], assets)
     validated = api.validate_proposal(started["proposal"], refreshed["revision"])
     assert validated["ok"] is True, validated["errors"]
     review = api.review_proposal(started["proposal"])
@@ -292,6 +393,11 @@ def served(tmp_path_factory):
     return create_git_demo_project(tmp_path_factory.mktemp("cli") / "project")
 
 
+@pytest.fixture(scope="module")
+def served_v5(tmp_path_factory):
+    return create_git_demo_project(tmp_path_factory.mktemp("cli-v5") / "project", 5)
+
+
 def run_cli(served, _unused_path, *args, stdin=None):
     project, _db = served
     return cli([*args, "--project", str(project), "--json"], stdin=stdin)
@@ -313,6 +419,573 @@ def make_runtime(served, _unused_path):
 def project_refs(served):
     project, _db = served
     return run_git(project, "for-each-ref", "--format=%(refname)=%(objectname)", "refs/heads")
+
+
+# B2's function classes use the plan's independent examples.
+@pytest.mark.parametrize(
+    ("query", "rows"),
+    [
+        ("SELECT 2 + 3 AS v, 'abc' LIKE 'a%' AS matches", [{"v": 5, "matches": True}]),
+        (
+            "WITH x AS (SELECT 1 AS v UNION ALL SELECT 2 UNION ALL SELECT 3) "
+            "SELECT COUNT(*) AS n, quantile_cont(v, 0.5) AS q FROM x",
+            [{"n": 3, "q": 2.0}],
+        ),
+        (
+            "WITH x AS (SELECT 10 AS v UNION ALL SELECT 20) "
+            "SELECT v, ROW_NUMBER() OVER (ORDER BY v) AS n FROM x ORDER BY v",
+            [{"v": 10, "n": 1}, {"v": 20, "n": 2}],
+        ),
+        ("SELECT ABS(-3) AS v", [{"v": 3}]),
+        (
+            "SELECT YEAR(DATE '2024-01-02') AS y, "
+            "CAST(DATE '2024-01-31' - INTERVAL 1 DAY AS DATE) AS d",
+            [{"y": 2024, "d": "2024-01-30"}],
+        ),
+        ("SELECT UPPER('ab') AS s, string_split('a,b', ',')[2] AS t", [{"s": "AB", "t": "b"}]),
+        ("SELECT nullif(0, 0) AS n, split_part('a,b', ',', 2) AS s", [{"n": None, "s": "b"}]),
+    ],
+    ids=["operators", "aggregate", "window", "math", "date", "string", "system-macros"],
+)
+def test_sql_allowed_function_classes(served_v5, tmp_path, capsys, query, rows):
+    code = run_cli(served_v5, tmp_path, "sql", query)
+    captured = capsys.readouterr()
+    assert code == 0, captured.err
+    result = json.loads(captured.out)
+    assert result["governed"] is False
+    assert result["rows"] == rows
+    assert result["result"] == {
+        "status": "complete",
+        "complete": True,
+        "scope": "requested_query",
+        "returned_rows": len(rows),
+    }
+
+
+@pytest.mark.parametrize(
+    ("query", "expected"),
+    [
+        ("SELECT * FROM read_csv('~/.env')", "sql_function_not_allowed"),
+        ("SELECT * FROM 'private.csv'", "sql_relation_unqualified"),
+        ("SELECT * FROM postgres_query('db', 'select 1')", "sql_function_not_allowed"),
+        ("SELECT * FROM glob('*')", "sql_function_not_allowed"),
+        ("SELECT unnest([1, 2])", "sql_function_not_allowed"),
+        ("SHOW TABLES", "sql_unsupported"),
+        ("DESCRIBE demo.main.orders", "sql_unsupported"),
+        ("SUMMARIZE demo.main.orders", "sql_unsupported"),
+        ("PIVOT demo.main.orders ON status USING count(*)", "sql_unsupported"),
+        ("WITH RECURSIVE x AS (SELECT 1) SELECT * FROM x", "sql_unsupported"),
+        ("EXPLAIN SELECT 1", "sql_unsupported"),
+        ("EXPLAIN ANALYZE SELECT 1", "sql_unsupported"),
+        ("COPY (SELECT 1) TO 'outside.csv'", "sql_unsupported"),
+        ("ATTACH 'outside.db' AS other", "sql_unsupported"),
+        ("SET threads = 1", "sql_unsupported"),
+        ("CREATE SECRET s (TYPE S3)", "sql_unsupported"),
+        ("SELECT 1; SELECT 2", "not_one_statement"),
+        ("SELECT * FROM orders", "sql_relation_unqualified"),
+        ("WITH x AS (SELECT * FROM x) SELECT * FROM x", "sql_relation_unqualified"),
+        (
+            "WITH x AS (SELECT * FROM y), y AS (SELECT 1) SELECT * FROM x",
+            "sql_relation_unqualified",
+        ),
+        ("SELECT * FROM demo.main.not_served", "relation_not_served"),
+    ],
+)
+def test_sql_refuses_unsafe_statements(served_v5, tmp_path, capsys, query, expected):
+    code = run_cli(served_v5, tmp_path, "sql", query)
+    captured = capsys.readouterr()
+    assert code == 1
+    assert captured.out == ""
+    refusal = json.loads(captured.err)
+    assert refusal["error"]["code"] == expected
+    assert refusal["rows"] == []
+    assert refusal["result"] == {"status": "refused", "complete": False, "returned_rows": 0}
+    assert refusal["persistence"] == {"status": "not_saved"}
+    assert query not in captured.err
+
+
+def test_sql_from_first_and_window_over_served_table(served_v5, tmp_path, capsys):
+    queries = [
+        ("FROM demo.main.orders SELECT count(*) AS n", [{"n": 500}]),
+        (
+            "SELECT order_id, row_number() OVER (ORDER BY order_id) AS n "
+            "FROM demo.main.orders QUALIFY n <= 2 ORDER BY order_id",
+            [{"order_id": 1, "n": 1}, {"order_id": 2, "n": 2}],
+        ),
+    ]
+    for query, rows in queries:
+        assert run_cli(served_v5, tmp_path, "sql", query) == 0
+        result = json.loads(capsys.readouterr().out)
+        assert result["rows"] == rows
+        assert result["governed"] is False
+        assert result["served_revision"]
+        assert len(result["tables"]) == 1
+        assert result["tables"][0]["name"] == "demo.main.orders"
+        assert result["tables"][0]["resource"].startswith("ariadne://table/")
+        assert all(p["policy_applicability"] != "enforced" for p in result["policies"])
+    # SEMI/ANTI membership filters still read their right-hand relation (spec 0040 §4.2.2).
+    for join in ("SEMI", "ANTI"):
+        query = (
+            f"SELECT count(*) AS n FROM demo.main.orders o {join} JOIN demo.main.customers c "
+            "ON o.customer_id = c.id"
+        )
+        assert run_cli(served_v5, tmp_path, "sql", query) == 0
+        tables = json.loads(capsys.readouterr().out)["tables"]
+        assert {table["name"] for table in tables} == {"demo.main.orders", "demo.main.customers"}
+
+
+def test_sql_rejects_nested_unlisted_function(served_v5, tmp_path, capsys):
+    query = "WITH x AS (SELECT md5('secret') AS v) SELECT v FROM x"
+    assert run_cli(served_v5, tmp_path, "sql", query) == 1
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    refusal = json.loads(captured.err)
+    assert refusal["error"]["code"] == "sql_function_not_allowed"
+    assert refusal["rows"] == []
+    assert query not in captured.err
+
+
+def test_sql_refuses_catalog_macros_but_accepts_system_nullif(tmp_path, capsys):
+    import duckdb
+
+    catalog = tmp_path / "macros.duckdb"
+    with duckdb.connect(str(catalog)) as con:
+        con.execute("CREATE TABLE orders AS SELECT 'north' AS name, 5 AS amount")
+        con.execute("CREATE MACRO upper(x) AS 'catalog'")
+        con.execute("CREATE MACRO nullif(a,b) AS b")
+    served = create_git_demo_project(tmp_path / "project", 5, native_catalog=catalog)
+    for expression in ("cat.main.upper(name)", "cat.main.nullif(amount, 0)"):
+        assert run_cli(served, tmp_path, "sql", f"SELECT {expression} FROM cat.main.orders") == 1
+        captured = capsys.readouterr()
+        assert captured.out == ""
+        assert json.loads(captured.err)["error"]["code"] == "sql_function_non_system"
+    query = "SELECT nullif(amount, 0) AS v FROM cat.main.orders"
+    assert run_cli(served, tmp_path, "sql", query) == 0
+    assert json.loads(capsys.readouterr().out)["rows"] == [{"v": 5}]
+
+
+def test_sql_current_date_rejects_column_ambiguity(served_v5, tmp_path, capsys):
+    query = "WITH x AS (SELECT 1 AS current_date) SELECT current_date FROM x"
+    assert run_cli(served_v5, tmp_path, "sql", query) == 1
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    refusal = json.loads(captured.err)
+    assert refusal["error"]["code"] == "sql_current_date_ambiguous"
+    assert refusal["rows"] == []
+    assert run_cli(served_v5, tmp_path, "sql", "SELECT current_date AS d") == 0
+    result = json.loads(capsys.readouterr().out)
+    assert re.fullmatch(r"\d{4}-\d{2}-\d{2}", result["rows"][0]["d"])
+
+
+def test_sql_save_flag_is_not_accepted_in_b2(served_v5, tmp_path, capsys, monkeypatch):
+    assert run_cli(served_v5, tmp_path, "sql", "SELECT 1", "--save", "x") == 1
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert json.loads(captured.err)["error"]["type"] == "UsageError"
+    # MCP: a reserved S argument is an invalid-arguments failure before any SQL runs (§4.8).
+    from mcp.server.mcpserver.exceptions import ToolError
+
+    from tests.mcp_inproc import build
+
+    ran = []
+    monkeypatch.setattr(QueryRuntime, "sql", lambda *a, **k: ran.append(a) or {})
+    app = build(served_v5[0])
+    for name, arguments in (
+        ("sql", {"query": "SELECT 1", "save_as": "x"}),
+        ("sql", {"saved": "x"}),
+        ("context", {"question": "orders?", "save_as": "x"}),
+    ):
+        with pytest.raises(ToolError, match="unsupported arguments"):
+            asyncio.run(app.call_tool(name, arguments))
+    # The invalid-arguments message stays small: it never echoes caller-chosen key names.
+    flood = {"query": "SELECT 1", **{f"k{i}_" + "z" * 1000: 1 for i in range(200)}}
+    with pytest.raises(ToolError) as raised:
+        asyncio.run(app.call_tool("sql", flood))
+    assert "zzz" not in str(raised.value) and len(str(raised.value)) < 200
+    assert ran == []
+
+
+def test_sql_discloses_table_and_advisory_policy_shape(tmp_path, capsys):
+    served_v5 = create_git_demo_project(tmp_path / "project", 5, dataset_policies=True)
+    query = "SELECT count(*) AS n FROM demo.main.orders"
+    assert run_cli(served_v5, tmp_path, "sql", query) == 0
+    result = json.loads(capsys.readouterr().out)
+    assert result["rows"] == [{"n": 500}]
+    assert result["columns"] == ["n"]
+    assert len(result["tables"]) == len(result["policies"]) == 1
+    table = result["tables"][0]
+    assert set(table) == {"name", "resource"}
+    assert table["name"] == "demo.main.orders"
+    assert table["resource"].startswith("ariadne://table/")
+    policy = result["policies"][0]
+    assert policy["resource"] == table["resource"]
+    assert policy["policy_applicability"] in ("advisory", "unknown")
+    assert isinstance(policy["direct"], list)
+    assert isinstance(policy["candidates"], list)
+    assert "enforced" not in json.dumps(result["policies"])
+    assert policy["policy_applicability"] == "unknown"
+    assert policy["direct"] == []
+    assert {candidate["dataset"]: candidate["policies"] for candidate in policy["candidates"]} == {
+        "osi-dataset:WyJvcmRlcnMiLCJvcmRlcnMiXQ": [
+            {"namespace": NAMESPACE, "entity_id": "entity:order-status-billing"}
+        ],
+        "osi-dataset:WyJvcmRlcnMiLCJwYWlkX29yZGVycyJd": [
+            {"namespace": NAMESPACE, "entity_id": "entity:emea-currency-cutover"}
+        ],
+    }
+    assert {
+        "code": "policy_unknown",
+        "tables": ["demo.main.orders"],
+        "relationship": None,
+    } in result["warnings"]
+    # Only the orders dataset joins the rates table: one candidate set, so advisory.
+    query = "SELECT count(*) AS n FROM demo.main.currency_conversion_rate"
+    assert run_cli(served_v5, tmp_path, "sql", query) == 0
+    result = json.loads(capsys.readouterr().out)
+    [policy] = result["policies"]
+    assert policy["policy_applicability"] == "advisory" and policy["direct"] == []
+    assert policy["candidates"] == [
+        {
+            "dataset": "osi-dataset:WyJvcmRlcnMiLCJvcmRlcnMiXQ",
+            "policies": [{"namespace": NAMESPACE, "entity_id": "entity:order-status-billing"}],
+        }
+    ]
+    assert not any(warning["code"] == "policy_unknown" for warning in result["warnings"])
+
+
+def test_sql_unavailable_policy_metadata_refuses_generically_on_cli_and_mcp(tmp_path, capsys):
+    """AC15 (approved amendment): a missing mandatory Policy view refuses
+    `metadata_unavailable` identically on CLI and MCP, before binding or reading,
+    without hidden names, paths or counts."""
+    import shutil
+
+    from ariadne import execution, sources
+    from tests.mcp_inproc import call
+
+    served = create_git_demo_project(tmp_path / "project", 5, dataset_policies=True)
+    project, _db = served
+    shutil.rmtree(project.parent / _PUBLISHED)  # the served knowledge is gone
+
+    def unreachable(*args, **kwargs):  # pragma: no cover - only on a regression
+        raise AssertionError("metadata refusal opened a source")
+
+    query = "SELECT count(*) AS n FROM demo.main.orders"
+    patch = pytest.MonkeyPatch()
+    try:
+        patch.setattr(sources, "build_connection", unreachable)
+        patch.setattr(execution, "build_connection", unreachable)
+        assert run_cli(served, tmp_path, "sql", query) == 1
+        captured = capsys.readouterr()
+        is_error, mcp = call(project, "sql", {"query": query})
+    finally:
+        patch.undo()
+    assert captured.out == ""
+    refusal = json.loads(captured.err)
+    assert is_error and mcp == refusal
+    assert refusal["error"]["code"] == "metadata_unavailable"
+    assert refusal["error"]["exhausted_bound"] == {}
+    assert refusal["error"]["observed"] == {}
+    assert refusal["rows"] == []
+    for hidden in (_PUBLISHED, str(project), "emea-currency-cutover", "osi-dataset:"):
+        assert hidden not in captured.err
+
+
+@pytest.mark.parametrize(
+    ("case", "diagnostic"),
+    [
+        ("stale_anchor", "stale or invalid OSI dataset identity"),
+        ("duplicate_anchor", "duplicate OSI dataset Reference"),
+        ("missing_classification", "has no authored policy_bindings classification"),
+        ("unregistered_relation", "lineage is unproved"),
+        ("recursive_source", "WITH RECURSIVE"),
+        ("table_function_source", "table function"),
+    ],
+)
+def test_v5_dataset_policy_admission_refuses_incomplete_lineage(tmp_path, case, diagnostic):
+    """AC15 admission matrix (approved amendment): a stale or duplicate anchor, a
+    missing transitive classification or an unprovable dataset lineage refuses the
+    whole revision-5 validation; the served release keeps its old mapping."""
+    import yaml
+
+    from ariadne import admission, draft
+
+    root, _db = create_git_demo_project(tmp_path / "project", 5, dataset_policies=True)
+    served = admission.load_current(root)
+    assert served is not None
+    api = AuthoringProject(root)
+    started = api.start_proposal()
+    view = draft.status(root)
+    assert view is not None
+    pin = (view["generation"], view["candidate_revision"])
+    model_rel = "semantic_layer/models/orders.yml"
+    page_rel = "knowledge/references/paid-dataset.md"
+    paid = "osi-dataset:WyJvcmRlcnMiLCJwYWlkX29yZGVycyJd"
+    edits = {}
+    if case == "stale_anchor":
+        page = (root / page_rel).read_text(encoding="utf-8")
+        edits[page_rel] = page.replace(paid, "osi-dataset:WyJvcmRlcnMiLCJnb25lIl0")
+    elif case == "duplicate_anchor":
+        page = (root / page_rel).read_text(encoding="utf-8")
+        # A new page cannot author system-stamped trust claims.
+        edits["knowledge/references/paid-copy.md"] = page.replace(
+            "entity:paid-dataset", "entity:paid-copy"
+        ).replace("    stale_after: 2027-12-31\n", "")
+    elif case == "missing_classification":
+        selector = yaml.safe_load((root / "context_integration.yaml").read_text())
+        rows = selector["policy_bindings"]["bindings"]
+        rows[:] = [row for row in rows if row["subject"]["identity"] != paid]
+        edits["context_integration.yaml"] = yaml.safe_dump(selector, sort_keys=False)
+    else:
+        source = {
+            "unregistered_relation": "SELECT order_id FROM demo.main.absent_orders",
+            "recursive_source": "WITH RECURSIVE r AS (SELECT 1 AS order_id UNION ALL "
+            "SELECT order_id + 1 FROM r WHERE order_id < 3) SELECT order_id FROM r",
+            "table_function_source": "SELECT order_id FROM read_csv('data/orders.csv')",
+        }[case]
+        doc = yaml.safe_load((root / model_rel).read_text(encoding="utf-8"))
+        next(d for d in doc["datasets"] if d["name"] == "paid_orders")["source"] = source
+        edits[model_rel] = yaml.safe_dump(doc)
+    for rel, content in edits.items():
+        pin = (pin[0], draft.edit_artifact(root, pin, rel, content)["revision"])
+    validated = api.validate_proposal(started["proposal"], pin[1])
+    assert validated["ok"] is False
+    assert any(diagnostic in error for error in validated["errors"]), validated["errors"]
+    current = admission.load_current(root)
+    assert current is not None and current["commit"] == served["commit"]
+
+
+def test_sql_run_log_records_only_normalized_success_and_refusal_codes(tmp_path, capsys):
+    import duckdb
+
+    from ariadne import profile_pair
+
+    served = create_git_demo_project(tmp_path / "project", 5)
+    project, _ = served
+    log = project / ".ariadne" / "runs.duckdb"
+    lumio = project.parent / _PRIVATE_PROFILE
+    sibling = profile_pair.sibling_path(lumio)
+    profile_pair.write_private(sibling, json.dumps(profile_pair.default_sibling(NAMESPACE)))
+    profile_pair.record(project, lumio, sibling)
+    before_parse = "SELECT 1; SELECT 2 -- postgres://fake_user:fake_password@private.invalid/db"
+    missing_table = (
+        "SELECT order_id AS Alice_Refusal FROM demo.main.private_unserved -- PrivateNote"
+    )
+    success = (
+        "WITH Alice_Cte AS (SELECT 'PrivateLiteral' AS Alice_Column) "
+        "SELECT Alice_Column AS Alice_Output FROM Alice_Cte -- PrivateSuccess"
+    )
+    for query in (before_parse, missing_table):
+        assert run_cli(served, tmp_path, "sql", query) == 1
+        capsys.readouterr()
+    assert run_cli(served, tmp_path, "sql", success) == 0
+    assert json.loads(capsys.readouterr().out)["rows"] == [{"Alice_Output": "PrivateLiteral"}]
+    assert (log.stat().st_mode & 0o777) == 0o600
+    assert (
+        run_git(project, "check-ignore", ".ariadne/runs.duckdb").strip() == ".ariadne/runs.duckdb"
+    )
+    with duckdb.connect(str(log), read_only=True) as con:
+        records = con.execute(
+            "SELECT operation, outcome, normalized_sql, row_count FROM runs ORDER BY occurred_at"
+        ).fetchall()
+    assert records == [
+        ("sql", "not_one_statement", None, 0),
+        ("sql", "relation_not_served", None, 0),
+        ("sql", "ok", "WITH c1 AS (SELECT ? AS a1) SELECT a1 AS a2 FROM c1", 1),
+    ]
+    disk = log.read_bytes()
+    assert all(
+        value not in disk
+        for value in (
+            b"postgres://",
+            b"fake_password",
+            b"Alice",
+            b"PrivateNote",
+            b"PrivateLiteral",
+            b"PrivateSuccess",
+        )
+    )
+
+    log.rename(log.with_suffix(".offline"))
+    log.mkdir()
+    assert run_cli(served, tmp_path, "sql", "SELECT 7 AS n") == 0
+    assert json.loads(capsys.readouterr().out)["run_log"] == "unavailable"
+    # A refused preview (no active draft) keeps its own error and adds the notice.
+    assert run_cli(served, tmp_path, "preview", "order_count") == 1
+    refused = json.loads(capsys.readouterr().err)
+    assert "no active draft" in refused["error"]["message"]
+    assert refused["run_log"] == "unavailable"
+    # The notice counts toward the CLI error budget: an unknown-metric refusal that fits
+    # alone (as measured with the log available) is bounded once the notice is appended.
+    unknown = ["query", "m" * 4000, "--project", str(project), "--json"]
+    registry = project / "ariadne.yaml"
+    original = registry.read_text(encoding="utf-8")
+    log.rmdir()
+    assert cli(unknown) == 1
+    alone = capsys.readouterr().err.strip()
+    assert "run_log" not in json.loads(alone) and "m" * 4000 in alone
+    budget = len(alone.encode())
+    registry.write_text(
+        original + f"\nquery:\n  output_budget_enabled: true\n  response_bytes: {budget}\n",
+        encoding="utf-8",
+    )
+    assert cli(unknown) == 1  # still fits alone: kept verbatim
+    assert capsys.readouterr().err.strip() == alone
+    log.unlink()
+    log.mkdir()
+    assert cli(unknown) == 1
+    bounded = capsys.readouterr().err.strip()
+    assert len(bounded.encode()) <= budget
+    assert json.loads(bounded)["error"]["code"] == "result_byte_limit"
+    assert json.loads(bounded)["run_log"] == "unavailable"
+    registry.write_text(original, encoding="utf-8")
+    log.rmdir()
+    settings = profile_pair.load(project)
+    path = Path(settings.pop("ariadne_settings"))
+    settings.pop("lumio_profile")
+    settings["run_log"]["enabled"] = False
+    path.write_text(json.dumps(settings), encoding="utf-8")
+    assert run_cli(served, tmp_path, "sql", "SELECT 8 AS n") == 0
+    assert "run_log" not in json.loads(capsys.readouterr().out)
+    assert not log.exists()
+
+
+def test_sql_denies_unavailable_file_view_by_exact_reviewed_identity(tmp_path, monkeypatch):
+    from ariadne import sources
+    from ariadne.query_results import QueryResultError
+
+    project, _ = create_git_demo_project(tmp_path / "project", 5, file_view=True)
+    assert QueryRuntime.sql(project, 'SELECT n FROM file."sample"')["rows"] == [{"n": 7}]
+    path = project / "data" / "sample.csv"
+    path.rename(path.with_suffix(".offline"))
+
+    def no_connection(*args, **kwargs):
+        pytest.fail("a request denied from its exact file declaration must not open a source")
+
+    def review_orders_only(ref):
+        if ref["resource"] != sources.table_resource("demo", "demo", "main", "orders"):
+            raise QueryResultError("data_grant_missing", f"No table grant for {ref['name']}")
+
+    monkeypatch.setattr(sources, "build_connection", no_connection)
+    for query, code in (
+        ('SELECT n FROM file."sample"', "data_grant_missing"),
+        ("SELECT n FROM file.absent", "relation_not_served"),
+    ):
+        with pytest.raises(QueryResultError) as raised:
+            QueryRuntime.sql(project, query, authorize_table=review_orders_only)
+        assert raised.value.code == code
+        if code == "data_grant_missing":
+            assert 'file."sample"' in str(raised.value)
+
+
+def test_sql_aggregate_distinguishes_declared_fanout_from_undeclared_join(tmp_path, capsys):
+    served = create_git_demo_project(tmp_path / "project", 5, join_example=True)
+    for key, amount, warning_codes, column in (
+        ("parent_id", 40, {"fanout"}, "p.amount"),  # three matching rows: 10 + 10 + 20
+        ("parent_id", 40, {"fanout"}, "amount"),  # bare, but only parents has amount
+        ("id", None, {"undeclared_join", "grain_unknown"}, "p.amount"),  # disjoint keys
+    ):
+        query = (
+            f"SELECT sum({column}) AS amount FROM demo.main.parents p "
+            f"JOIN demo.main.children c ON p.id = c.{key}"
+        )
+        assert run_cli(served, tmp_path, "sql", query) == 0
+        result = json.loads(capsys.readouterr().out)
+        assert result["rows"] == [{"amount": amount}]
+        assert {warning["code"] for warning in result["warnings"]} == warning_codes
+        assert all(
+            set(warning["tables"]) == {"demo.main.parents", "demo.main.children"}
+            and warning["relationship"] == ("children_to_parents" if key == "parent_id" else None)
+            for warning in result["warnings"]
+        )
+    # An independent scalar aggregate repeated by the outer join is not fed by it,
+    # including when its own FROM alias shadows the outer one-side alias.
+    for projection in (
+        "(SELECT sum(amount) FROM demo.main.parents)",
+        "(SELECT sum(p.amount) FROM demo.main.parents p)",
+        "(SELECT sum(total) FROM demo.main.parents q(pid, total))",
+        "(SELECT sum(p.total) FROM demo.main.parents p(pid, total))",
+    ):
+        query = (
+            f"SELECT {projection} AS amount FROM demo.main.parents p "
+            "JOIN demo.main.children c ON p.id = c.parent_id"
+        )
+        assert run_cli(served, tmp_path, "sql", query) == 0
+        result = json.loads(capsys.readouterr().out)
+        assert result["rows"] == [{"amount": 30}] * 3  # 10 + 20 per outer row
+        assert result["warnings"] == []
+    # A nested SELECT correlated to the one side still sums it per joined row: 10 + 10 + 20,
+    # also when its own FROM lacks the column (children has no amount), whether the
+    # inner FROM reuses the outer alias or renames its columns with an alias list.
+    for projection in (
+        "sum((SELECT p.amount))",
+        "(SELECT sum(p.amount))",
+        "sum((SELECT amount FROM demo.main.children lookup WHERE lookup.id = 3))",
+        "sum((SELECT p.amount FROM demo.main.children p WHERE p.id = 3))",
+        "sum((SELECT amount FROM demo.main.children lookup(child_id, parent_id) "
+        "WHERE lookup.child_id = 3))",
+    ):
+        query = (
+            f"SELECT {projection} AS amount FROM demo.main.parents p "
+            "JOIN demo.main.children c ON p.id = c.parent_id"
+        )
+        assert run_cli(served, tmp_path, "sql", query) == 0
+        result = json.loads(capsys.readouterr().out)
+        assert result["rows"] == [{"amount": 40}]
+        assert result["warnings"] == [
+            {
+                "code": "fanout",
+                "tables": ["demo.main.children", "demo.main.parents"],
+                "relationship": "children_to_parents",
+            }
+        ]
+
+
+def test_sql_output_budget_preserves_duplicate_labels_and_refuses_exhaustion(
+    served_v5, tmp_path, capsys
+):
+    root, _ = served_v5
+    registry = root / "ariadne.yaml"
+    original = registry.read_text(encoding="utf-8")
+    try:
+        registry.write_text(
+            original + "\nquery:\n  output_budget_enabled: true\n  max_rows: 2\n  cell_bytes: 32\n",
+            encoding="utf-8",
+        )
+        query = "SELECT 1 AS x, 2 AS x, 3 AS x_1; -- keep statement terminators valid"
+        assert run_cli(served_v5, tmp_path, "sql", query) == 0
+        result = json.loads(capsys.readouterr().out)
+        assert result["columns"] == ["x", "x_2", "x_1"]
+        assert result["rows"] == [{"x": 1, "x_2": 2, "x_1": 3}]
+
+        query = "SELECT '🦆; -- value' AS v /* trailing comment */ ; -- outside the statement"
+        assert run_cli(served_v5, tmp_path, "sql", query) == 0
+        assert json.loads(capsys.readouterr().out)["rows"] == [{"v": "🦆; -- value"}]
+
+        query = "SELECT 1; SELECT 2"
+        assert run_cli(served_v5, tmp_path, "sql", query) == 1
+        assert json.loads(capsys.readouterr().err)["error"]["code"] == "not_one_statement"
+
+        query = "SELECT rpad('a', 1000000, 'b') AS private_alias"
+        assert run_cli(served_v5, tmp_path, "sql", query) == 1
+        captured = capsys.readouterr()
+        assert captured.out == ""
+        refusal = json.loads(captured.err)
+        assert refusal["error"]["code"] == "result_cell_limit"
+        assert refusal["error"]["exhausted_bound"] == {"cell_bytes": 32}
+        assert "private_alias" not in captured.err
+        assert refusal["rows"] == []
+
+        query = "SELECT order_id FROM demo.main.orders ORDER BY order_id"
+        assert run_cli(served_v5, tmp_path, "sql", query) == 1
+        captured = capsys.readouterr()
+        assert captured.out == ""
+        refusal = json.loads(captured.err)
+        assert refusal["error"]["code"] == "result_row_limit"
+        assert refusal["error"]["exhausted_bound"] == {"max_rows": 2}
+        assert refusal["error"]["observed"] == {"rows_lower_bound": 3}
+        assert refusal["rows"] == []
+    finally:
+        registry.write_text(original, encoding="utf-8")
 
 
 # --- All five commands: parity with the runtime + the one-value JSON contract --
@@ -491,6 +1164,86 @@ def test_serve_main_startup_failure_not_masked_as_missing_mcp(tmp_path, monkeypa
     assert "error:" in err  # the runtime startup failure itself
 
 
+def test_revision4_upgrade_refuses_old_build_and_removed_bindings_until_v5(
+    tmp_path, capsys, monkeypatch
+):
+    """AC19: after the B2 build lands, the revision-4 release is refused by its build
+    identity (status names it), the removed operations report operation_removed, a v5
+    draft still binding define_metric is refused by name, and once the binding is gone
+    the v5 release validates, admits and answers governed and sql queries."""
+    import yaml
+
+    from ariadne import admission, lumio_context
+
+    # The old release itself binds the retired operation (a legal revision-4 binding).
+    root, _db = create_git_demo_project(tmp_path / "project", extra_operations=("define_metric",))
+    selector = yaml.safe_load((root / "context_integration.yaml").read_text())
+    old = admission.load_current(root)
+    assert old is not None
+    assert "define_metric" in old["bound_release"]["policy_bindings"]["bindings"][0]["operations"]
+    real = lumio_context.execution_identity()
+    monkeypatch.setattr(lumio_context, "execution_identity", lambda: {**real, "build": "b2"})
+
+    cli(["status", "--project", str(root), "--json"])
+    report = json.loads(capsys.readouterr().out)
+    assert report["ready"] is False and "execution identity" in report["ready_reason"]
+    assert cli(["query", "order_count", "--project", str(root), "--json"]) == 1
+    assert "execution identity" in capsys.readouterr().err
+    assert cli(["sql", "SELECT 1", "--project", str(root), "--json"]) == 1
+    capsys.readouterr()
+    assert cli(["define-metric", "--project", str(root), "--json"]) == 1
+    assert json.loads(capsys.readouterr().err)["error"]["code"] == "operation_removed"
+
+    from ariadne import draft
+
+    api = AuthoringProject(root)
+    started = api.start_proposal()
+    selector["support_revision"] = 5
+    rel = "context_integration.yaml"
+    view = draft.status(root)
+    assert view is not None
+    pin = (view["generation"], view["candidate_revision"])
+    revision = draft.edit_artifact(root, pin, rel, yaml.safe_dump(selector, sort_keys=False))
+    refused = api.validate_proposal(started["proposal"], revision["revision"])
+    assert refused["ok"] is False
+    assert any("'define_metric'" in error for error in refused["errors"]), refused["errors"]
+
+    for row in selector["policy_bindings"]["bindings"]:
+        row["operations"].remove("define_metric")
+    pin = (pin[0], revision["revision"])
+    revision = draft.edit_artifact(root, pin, rel, yaml.safe_dump(selector, sort_keys=False))
+    assets = [_DEMO_ASSET, {**_DEMO_ASSET, "table": "currency_conversion_rate"}]
+    refreshed = api.refresh_schema(started["proposal"], revision["revision"], assets)
+    validated = api.validate_proposal(started["proposal"], refreshed["revision"])
+    assert validated["ok"] is True, validated["errors"]
+    review = api.review_proposal(started["proposal"])
+    served = admission.load_current(root)
+    assert served is not None
+    with redirect_stdout(io.StringIO()):
+        composite = admission.overall_review(
+            root,
+            review["proposal"],
+            review["revision"],
+            review["review_digest"],
+            destination=root.parent / _PUBLISHED,
+            expected_current=served["bound_release"]["knowledge"]["published_version"],
+        )
+        admission.admit_revision(
+            root,
+            review["proposal"],
+            review["revision"],
+            review["review_digest"],
+            confirmed_by="human:synthetic-operator",
+            overall_preview=composite,
+            confirmed_overall_digest=composite["digest"],
+        )
+    assert cli(["query", "order_count", "--project", str(root), "--json"]) == 0, capsys.readouterr()
+    capsys.readouterr()
+    query = "SELECT count(*) AS n FROM demo.main.orders"
+    assert cli(["sql", query, "--project", str(root), "--json"]) == 0
+    assert json.loads(capsys.readouterr().out)["governed"] is False
+
+
 def test_query_metrics_without_admission_errors_per_the_json_contract(tmp_path, capsys):
     """A project without a human admission fails closed with one JSON error."""
     project = tmp_path / "no-admission"
@@ -519,10 +1272,8 @@ _TABLE = (
         "list-metrics",
         "list-datasets",
         "get-metric",
-        "define-metric",
         "query-metrics",
         "query-detail",
-        "query-records",
         "search-context",
         "search-examples",
         "save-example",
@@ -535,6 +1286,24 @@ def test_removed_commands_have_no_alias(removed, capsys):
     assert cli([removed]) == 1
     error = error_payload(capsys.readouterr().err)
     assert error["type"] == "UsageError"
+
+
+@pytest.mark.parametrize("operation", ["define_metric", "query_records"])
+def test_retired_query_commands_name_sql_without_opening_a_project(tmp_path, capsys, operation):
+    command = operation.replace("_", "-")
+    assert cli([command, "--project", str(tmp_path / "absent"), "--json"]) == 1
+    captured = capsys.readouterr()
+    assert not captured.out
+    refusal = json.loads(captured.err)
+    assert refusal["rows"] == []
+    assert refusal["result"] == {"status": "refused", "complete": False, "returned_rows": 0}
+    error = refusal["error"]
+    assert error["code"] == "operation_removed"
+    assert operation in error["message"] and "sql" in error["message"]
+    with pytest.raises(SystemExit) as exc:
+        cli(["--help"])
+    assert exc.value.code == 0
+    assert command not in capsys.readouterr().out
 
 
 def test_every_documented_subcommand_has_working_help(capsys):

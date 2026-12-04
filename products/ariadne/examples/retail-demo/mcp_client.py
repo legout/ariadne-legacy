@@ -118,7 +118,15 @@ async def run(args: argparse.Namespace) -> None:
             for entry in metrics[:-1]:
                 print(f"  {entry['name']}: {entry['description']}")
             hint = metrics[-1]  # spec rev 4 §8.12: the response ends with the routing hint
-            assert isinstance(hint, str) and "define_metric" in hint, "routing hint missing"
+            # Standalone names the sql(query) route; an integrated release lists its operations.
+            advertised = (
+                hint.removeprefix("Integrated supported operations: ").rstrip(".").split(", ")
+                if isinstance(hint, str)
+                else []
+            )
+            assert isinstance(hint, str) and ("sql(query)" in hint or "sql" in advertised), (
+                "routing hint does not advertise sql"
+            )
             print(f"  routing hint: {hint}")
             assert {"gross_margin", "order_count"} <= {m["name"] for m in metrics[:-1]}
 

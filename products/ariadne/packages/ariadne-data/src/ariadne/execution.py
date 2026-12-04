@@ -21,6 +21,7 @@ no workflow module.
 
 from __future__ import annotations
 
+import math
 import threading
 import time
 from contextlib import contextmanager
@@ -185,13 +186,50 @@ class BoundedCollection:
         self.cell_overflow = cell_overflow
 
 
+def _distinct_labels(names: list[str]) -> list[str]:
+    seen: set[str] = set()
+    reserved = set(names)
+    labels = []
+    for name in names:
+        label = name
+        if name in seen:
+            index = 1
+            while f"{name}_{index}" in reserved:
+                index += 1
+            label = f"{name}_{index}"
+            reserved.add(label)
+        seen.add(label)
+        labels.append(label)
+    return labels
+
+
+def _checked_output_guard(sql: str, types: list[str], limits: dict) -> str:
+    # DuckDB's positional references survive its subquery name deduplication.
+    projected = []
+    for index, typ in enumerate(types, 1):
+        value = f"#{index}"
+        if classify_output_type(typ) == "variable":
+            arg = value if typ in {"BLOB", "VARBINARY"} else f"system.main.encode({value}::VARCHAR)"
+            oversized = f"system.main.octet_length({arg}) > {limits['cell_bytes']}"
+            projected.extend((f"CASE WHEN {oversized} THEN NULL ELSE {value} END", oversized))
+        else:
+            projected.append(value)
+    return f"SELECT {', '.join(projected)} FROM (\n{sql}\n) LIMIT {limits['max_rows'] + 1}"
+
+
 class DuckDBExecution:
     """The concrete DuckDB execution owner: connection, catalog, bind, result
     collection and close — moved intact from the query runtime;
     every guarded operation is the historical one, in the historical order."""
 
     def __init__(
-        self, registry: Registry, *, budget=None, selected_assets=None, locked: bool = False
+        self,
+        registry: Registry,
+        *,
+        budget=None,
+        selected_assets=None,
+        locked: bool = False,
+        sql_authorize=None,
     ) -> None:
         """The one DuckDB session over the registry sources:
         :func:`ariadne.sources.build_connection` executes its deterministic
@@ -207,6 +245,8 @@ class DuckDBExecution:
         selection: dict = {}
         if selected_assets is not None:
             selection["selected_assets"] = selected_assets
+        if sql_authorize is not None:
+            selection["sql_authorize"] = sql_authorize
         if locked:  # validation/authoring: sealed to the approved registry
             selection["locked"] = True
         if deadline is not None:
@@ -257,7 +297,12 @@ class DuckDBExecution:
         return columns, rows
 
     def fetch_bounded(
-        self, sql: str, limits: dict, budget: DeadlineBudget | NoDeadline
+        self,
+        sql: str,
+        limits: dict,
+        budget: DeadlineBudget | NoDeadline,
+        *,
+        checked_select: bool = False,
     ) -> BoundedCollection:
         """Bounded collection of one compiled query's result (spec 0014 §4,
         issue #56/S1): sql is the compile step's output and nothing else
@@ -277,24 +322,36 @@ class DuckDBExecution:
         (fix pass 1, finding 4): a physical output column whose name
         collides with the ``__ariadne_cell_overflow_`` namespace is still a
         value column — never swallowed or misread as a marker."""
-        relation = self.con.sql(sql)  # bind-only: schema without execution
-        columns = list(relation.columns)
-        types = [str(t) for t in relation.types]
+        # The checked SELECT may reach this binder only after authorization on this session.
+        with budget.guard(self.con):
+            relation = self.con.sql(sql)
+            columns = list(relation.columns)
+            types = [str(t) for t in relation.types]
+        error_labels = columns
+        if checked_select:
+            columns = _distinct_labels(columns)
+            error_labels = [f"column_{index}" for index in range(1, len(columns) + 1)]
         unsupported = [
             name
-            for name, type_name in zip(columns, types)
+            for name, type_name in zip(error_labels, types)
             if classify_output_type(type_name) == "unsupported"
         ]
         if unsupported:
             raise type_unsupported_refusal(unsupported)
         enforce = limits["output_budget_enabled"]  # ADR-0030 A:query.output
-        guarded = (
-            output_guard(
-                sql, columns, types, cell_bytes=limits["cell_bytes"], max_rows=limits["max_rows"]
+        guarded = sql
+        if enforce:
+            guarded = (
+                _checked_output_guard(sql, types, limits)
+                if checked_select
+                else output_guard(
+                    sql,
+                    columns,
+                    types,
+                    cell_bytes=limits["cell_bytes"],
+                    max_rows=limits["max_rows"],
+                )
             )
-            if enforce
-            else sql
-        )
         # the guarded SELECT's positional layout, derived from the SAME
         # classification the guard used: one value slot per logical column,
         # plus one flag slot immediately after each guarded (variable) column
@@ -305,8 +362,7 @@ class DuckDBExecution:
                 layout.append(("flag", index))
         raw: list[tuple] = []
         with budget.guard(self.con):
-            # nosemgrep — the compiler-built output guard over compile-step
-            # output only: render()/planner SQL, never caller text.
+            # nosemgrep — compiler SQL or the exact authorized SELECT, with a trusted guard.
             self.con.execute(guarded)
             remaining = limits["max_rows"] + 1 if enforce else None
             while remaining is None or remaining > 0:
@@ -326,15 +382,17 @@ class DuckDBExecution:
             for value, (kind, index) in zip(row, layout, strict=True):
                 if kind == "flag":  # positional marker slot: no name parsing
                     if value:
-                        cell_overflow.append(columns[index])
+                        cell_overflow.append(error_labels[index])
                     continue
+                if checked_select and isinstance(value, float) and not math.isfinite(value):
+                    value = "NaN" if math.isnan(value) else "Infinity" if value > 0 else "-Infinity"
                 entry[columns[index]] = encode_scalar(value)
             rows.append(entry)
         if enforce and not row_overflow:  # exact serialized-cell check on the bounded values
             for entry in rows:
-                for name, value in entry.items():
+                for label, value in zip(error_labels, entry.values(), strict=True):
                     if cell_json_bytes(value) > limits["cell_bytes"]:
-                        cell_overflow.append(name)
+                        cell_overflow.append(label)
         return BoundedCollection(columns, rows, row_overflow, list(dict.fromkeys(cell_overflow)))
 
     def close(self) -> None:

@@ -27,11 +27,13 @@ One executable, `ariadne`. Commands run from a project root; pass `--project DIR
 | `ariadne query METRIC [--by DIM] [--filter F]` | Governed metric query. |
 | `ariadne detail [--file REQUEST.json]` | Governed detail query through safe lookups (JSON request, stdin if no file). |
 | `ariadne datasets` | Queryable datasets from the approved live catalog (opens sources). |
+| `ariadne sql QUERY` | One guarded read-only SELECT over the served release; always `governed: false`. |
+| `ariadne context QUESTION [--include-sql]` | The served context pack for a question; never opens a source. |
 | `ariadne search TEXT [--limit N]` | Read-only discovery over metrics, pages, terms and examples. |
 | `ariadne page PATH` | Read one admitted context page. |
 | `ariadne profile` | Profile the approved served sources. |
 
-Ad-hoc metrics, record queries, term resolution and answer examples are MCP tools (`define_metric`, `query_records`, `resolve_term`, `search_examples`, `save_example`), not CLI commands. Ad-hoc results are `governed: false` and not saved.
+Term resolution and answer examples are MCP tools (`resolve_term`, `search_examples`, `save_example`), not CLI commands. Ad-hoc questions use `ariadne sql` (one guarded, qualified read-only SELECT; `governed: false`, never saved) and `ariadne context` (the served context pack). The removed `define_metric` and `query_records` report `operation_removed`.
 
 ## Skill and server
 
