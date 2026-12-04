@@ -575,11 +575,27 @@ def test_sql_current_date_rejects_column_ambiguity(served_v5, tmp_path, capsys):
     assert re.fullmatch(r"\d{4}-\d{2}-\d{2}", result["rows"][0]["d"])
 
 
-def test_sql_save_flag_is_not_accepted_in_b2(served_v5, tmp_path, capsys):
+def test_sql_save_flag_is_not_accepted_in_b2(served_v5, tmp_path, capsys, monkeypatch):
     assert run_cli(served_v5, tmp_path, "sql", "SELECT 1", "--save", "x") == 1
     captured = capsys.readouterr()
     assert captured.out == ""
     assert json.loads(captured.err)["error"]["type"] == "UsageError"
+    # MCP: a reserved S argument is an invalid-arguments failure before any SQL runs (§4.8).
+    from mcp.server.mcpserver.exceptions import ToolError
+
+    from tests.mcp_inproc import build
+
+    ran = []
+    monkeypatch.setattr(QueryRuntime, "sql", lambda *a, **k: ran.append(a) or {})
+    app = build(served_v5[0])
+    for name, arguments in (
+        ("sql", {"query": "SELECT 1", "save_as": "x"}),
+        ("sql", {"saved": "x"}),
+        ("context", {"question": "orders?", "save_as": "x"}),
+    ):
+        with pytest.raises(ToolError, match="save"):
+            asyncio.run(app.call_tool(name, arguments))
+    assert ran == []
 
 
 def test_sql_discloses_table_and_advisory_policy_shape(tmp_path, capsys):

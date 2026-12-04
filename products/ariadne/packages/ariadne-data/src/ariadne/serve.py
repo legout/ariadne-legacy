@@ -320,6 +320,14 @@ def build_app(facade: FacadeSource, *, project: str | Path = ".", toolset: str =
         async def call_tool(self, name, arguments, context=None):
             if toolset != "authoring" and name in query_results.REMOVED_QUERY_OPERATIONS:
                 return _refusal(query_results.operation_removed(name))
+            tool = self._tool_manager._tools.get(name) if name in ("sql", "context") else None
+            if tool is not None:
+                # §4.8: never silently ignore a reserved S argument (save_as, saved, ...).
+                extra = set(arguments or {}) - set(tool.parameters.get("properties", {}))
+                if extra:
+                    raise ToolError(
+                        f"Error executing tool {name}: unsupported arguments {sorted(extra)}"
+                    )
             return await super().call_tool(name, arguments, context)
 
     app: MCPServer = AriadneServer("ariadne")
