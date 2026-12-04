@@ -301,8 +301,6 @@ def add_sources(
     expected: draft.Expected,
     sources_entries: list[dict] | tuple[dict, ...],
     storages: dict | None = None,
-    *,
-    origin: str = "unattended",
 ) -> dict:
     """Append validated typed source entries — plus optional named storage
     profile definitions — to the ACTIVE DRAFT's registry (``ariadne.yaml``) and
@@ -367,7 +365,7 @@ def add_sources(
             project, proposal, current, "ariadne.yaml", yaml.safe_dump(doc, sort_keys=False)
         )
 
-    edited, view = draft.mutate(project, expected, op, origin=origin)
+    edited, view = draft.mutate(project, expected, op)
     resolved_identity, digest = candidate_sources(project, edited["revision"])
     if resolved_identity is None:  # unreachable: the merge just added entries
         raise ValueError("the registry edit committed no source entries")
@@ -386,12 +384,7 @@ _CHANGE_FIELDS = {"postgres": frozenset({"connection_env"})}
 
 
 def change_source(
-    project: str | Path,
-    expected: draft.Expected,
-    name: object,
-    changes: object,
-    *,
-    origin: str = "unattended",
+    project: str | Path, expected: draft.Expected, name: object, changes: object
 ) -> dict:
     """Change ONE existing source's declaration in the active draft (spec 0040 §3.1):
     set only the supplied ``path``/``connection_env``/``storage`` fields valid for its
@@ -452,7 +445,7 @@ def change_source(
             project, proposal, current, "ariadne.yaml", yaml.safe_dump(doc, sort_keys=False)
         )
 
-    edited, view = draft.mutate(project, expected, op, origin=origin)
+    edited, view = draft.mutate(project, expected, op)
     resolved_identity, digest = candidate_sources(project, edited["revision"])
     return {
         "proposal": edited["proposal"],
@@ -470,8 +463,6 @@ def propose_sources(
     expected_revision: str,
     sources_entries: list[dict] | tuple[dict, ...],
     storages: dict | None = None,
-    *,
-    origin: str = "unattended",
 ) -> dict:
     """The proposal-addressed form of :func:`add_sources` for the library callers
     that already hold the draft's proposal and candidate revision (the workspace

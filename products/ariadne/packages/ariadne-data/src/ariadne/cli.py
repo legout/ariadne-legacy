@@ -143,11 +143,6 @@ def build_parser() -> _Parser:
     draft_sub.add_parser("status", parents=[common], help="the active draft's state")
     p = draft_sub.add_parser("edit", parents=[common], help="apply one typed edit file")
     p.add_argument("file", help="JSON edit file ('-' for stdin)")
-    p.add_argument(
-        "--operator",
-        action="store_true",
-        help="first write only: confirm at the terminal that you, the operator, open it",
-    )
     draft_sub.add_parser("rebase", parents=[common], help="rebase the draft onto the served state")
     p = draft_sub.add_parser("discard", parents=[common], help="discard the active draft")
     p.add_argument("--yes", action="store_true", help="skip the confirmation (not for approve)")
@@ -289,21 +284,7 @@ def _draft_commands(args: argparse.Namespace, stdin: Any) -> int:
         return _emit(view if view is not None else {"draft": None}, args)
     if args.draft_command == "edit":
         edit = _read_json(None if args.file == "-" else args.file, stdin, "the edit file")
-        origin = "unattended"
-        if args.operator:
-            # Eligibility for local catalog capture only: a terminal convention, not
-            # authentication, a source grant or retention consent.
-            from ariadne import approve
-
-            if draft.status(project) is not None:
-                raise ValueError("--operator applies only to the first write; nothing was written")
-            approve.require_tty(sys.stdin, sys.stdout)
-            prompt_to = sys.stderr if args.json else sys.stdout
-            question = "Are you the operator opening this draft at this terminal?"
-            if not approve.ask(sys.stdin, prompt_to, question):
-                raise ValueError("refused at the prompt — nothing was written")
-            origin = "operator"
-        result = AuthoringProject(project).apply_edit(edit, origin=origin)
+        result = AuthoringProject(project).apply_edit(edit)
         return _emit(result, args)
     if args.draft_command == "discard" and args.stale:
         return _emit(draft.retire_stale(project, moved_only=True), args)

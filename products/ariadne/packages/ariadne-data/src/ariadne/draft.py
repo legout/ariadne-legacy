@@ -46,11 +46,6 @@ DISCARDED_BRANCH_PREFIX = "ariadne/discarded/"
 # (generation, candidate_revision) the caller read; ``None`` = "no active draft".
 Expected = tuple[int, str] | None
 
-# Who opened a generation (spec 0040 common target, Capture and admission). Only an
-# explicit terminal-confirmed first write records ``operator``; it is an eligibility
-# convention for local catalog capture, never authentication or a grant.
-ORIGINS = ("operator", "unattended", "workspace")
-
 
 # ------------------------------------------------------------------ slot file
 
@@ -318,15 +313,12 @@ def mutate(
     needs_fresh=False,
     base_revision: str | None = None,
     expect_base: str | None = None,
-    origin: str = "unattended",
 ) -> tuple[Any, dict]:
     """Run ``op(proposal, candidate_revision)`` against the draft under the project
     lock, compare-and-set on ``expected``. ``expected=None`` creates the draft first
     (and removes it again when ``op`` refuses). Afterwards the slot's candidate
     revision follows the proposal record (finalize and refresh commits move it).
     Returns ``(op result, draft view)``."""
-    if origin not in ORIGINS:
-        raise ValueError(f"a draft origin is one of {ORIGINS}")
     project = Path(project).resolve()
     _preflight(project)
     proposals._require_git_identity(project)
@@ -360,7 +352,6 @@ def mutate(
                 "proposal": created,
                 "candidate_revision": started["candidate_revision"],
                 "base_served_revision": _served_revision(project),
-                "origin": origin,
             }
             _store_slot(project, active)
         try:
@@ -382,44 +373,10 @@ def mutate(
         return result, _view(project, active)  # type: ignore[return-value]
 
 
-def open_draft(
-    project: str | Path, *, base_revision: str | None = None, origin: str = "unattended"
-) -> dict:
+def open_draft(project: str | Path, *, base_revision: str | None = None) -> dict:
     """Open the draft without editing it (the first write with a no-op body)."""
-    _result, view = mutate(
-        project, None, lambda _p, _r: None, base_revision=base_revision, origin=origin
-    )
+    _result, view = mutate(project, None, lambda _p, _r: None, base_revision=base_revision)
     return view
-
-
-def require_operator_origin(project: str | Path, expected: Expected) -> None:
-    """Refuse unless the pinned generation was opened by a terminal-confirmed operator
-    first write and was never created or joined by a Workspace."""
-    project = Path(project).resolve()
-    slot = _check_expected(_load_slot(project), expected)
-    assert slot is not None
-    origin = slot.get("origin")
-    if origin is None:
-        raise ValueError(
-            "the draft's origin is unknown (recorded before origins existed) — discard it "
-            "and open a new operator draft; nothing was read or written"
-        )
-    if origin != "operator":
-        raise ValueError(
-            f"the draft is not operator-originated (origin {origin!r}) — local catalog "
-            "capture needs a terminal-confirmed operator first write; nothing was read"
-        )
-
-
-def mark_workspace(project: str | Path, expected: Expected) -> None:
-    """A Workspace created or joined this generation: it is ineligible for local capture
-    for good, even after the Workspace's work goes idle. Callers hold their claim lock."""
-    project = Path(project).resolve()
-    with proposals._file_lock(project / proposals.LOCKS_REL / "project.lock"):
-        slot = _check_expected(_load_slot(project), expected)
-        assert slot is not None
-        if slot.get("origin") != "workspace":
-            _store_slot(project, {**slot, "origin": "workspace"})
 
 
 def active_expected(project: str | Path, proposal: str, expected_revision: str) -> Expected:
@@ -438,13 +395,7 @@ def active_expected(project: str | Path, proposal: str, expected_revision: str) 
 
 
 def edit_artifact(
-    project: str | Path,
-    expected: Expected,
-    rel: str,
-    content: str,
-    *,
-    core_generated=False,
-    origin: str = "unattended",
+    project: str | Path, expected: Expected, rel: str, content: str, *, core_generated=False
 ) -> dict:
     """One complete artifact edit into the draft (the typed edit kinds resolve ``rel``
     in :mod:`ariadne.authoring_edits`)."""
@@ -455,18 +406,12 @@ def edit_artifact(
         lambda proposal, revision: proposals.edit_proposal(
             project, proposal, revision, rel, content, core_generated=core_generated
         ),
-        origin=origin,
     )
     return {**result, "draft": view}
 
 
 def edit_pages(
-    project: str | Path,
-    expected: Expected,
-    pages: list,
-    *,
-    expect_base: str | None = None,
-    origin: str = "unattended",
+    project: str | Path, expected: Expected, pages: list, *, expect_base: str | None = None
 ) -> dict:
     """One complete native knowledge-page batch into the draft."""
     project = Path(project).resolve()
@@ -475,7 +420,6 @@ def edit_pages(
         expected,
         lambda proposal, revision: proposals.edit_page_batch(project, proposal, revision, pages),
         expect_base=expect_base,
-        origin=origin,
     )
     return {**result, "draft": view}
 
