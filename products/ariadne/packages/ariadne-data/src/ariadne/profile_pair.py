@@ -70,10 +70,17 @@ def new_identifier() -> str:
     return str(uuid.uuid4())
 
 
+def _unique_pairs(pairs: list[tuple[str, object]]) -> dict:
+    values = dict(pairs)
+    if len(values) != len(pairs):
+        raise ProfileError("duplicate key in private settings")
+    return values
+
+
 def load_sibling(path: Path) -> dict:
     """The strictly validated Ariadne-owned settings (unknown keys refuse)."""
     try:
-        raw = json.loads(path.read_text(encoding="utf-8"))
+        raw = json.loads(path.read_text(encoding="utf-8"), object_pairs_hook=_unique_pairs)
     except FileNotFoundError:
         raise ProfileError(
             f"{path}: the Ariadne private settings file is missing — re-run 'ariadne init' "
@@ -88,7 +95,7 @@ def load_sibling(path: Path) -> dict:
     run_log = raw["run_log"]
     scope = raw["visibility_scope"]
     destination = raw["publication_destination"]
-    if raw["schema_version"] != SIBLING_VERSION:
+    if type(raw["schema_version"]) is not int or raw["schema_version"] != SIBLING_VERSION:
         raise ProfileError(f"{path}: schema_version must be {SIBLING_VERSION}")
     if not isinstance(destination, str) or not Path(destination).is_absolute():
         raise ProfileError(f"{path}: publication_destination must be an absolute path")
@@ -129,8 +136,12 @@ def load(project: Path) -> dict:
     """The validated settings of ``project`` plus both recorded paths."""
     path = project / RECORD_REL
     try:
-        rec = json.loads(path.read_text(encoding="utf-8"))
+        rec = json.loads(path.read_text(encoding="utf-8"), object_pairs_hook=_unique_pairs)
+        if not isinstance(rec, dict) or set(rec) != {"lumio_profile", "ariadne_settings"}:
+            raise ProfileError("expected exactly the two profile locators")
         lumio, sibling = Path(rec["lumio_profile"]), Path(rec["ariadne_settings"])
+        if not lumio.is_absolute() or not sibling.is_absolute():
+            raise ProfileError("both profile locators must be absolute")
     except FileNotFoundError:
         raise ProfileError(
             f"{path}: no private profile is recorded for this project — run 'ariadne init'"
