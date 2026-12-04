@@ -405,6 +405,16 @@ def join_warnings(tree, graph, lineage, resolved):
             return ident(parts[-2]) == one[1]
         return len(parts) == 1 and ident(parts[0]) in one[2] - many[2]
 
+    def owned(value):
+        """``walk`` within one SELECT: a nested SELECT owns its own aggregates and operands."""
+        if isinstance(value, list):
+            for item in value:
+                yield from owned(item)
+        elif isinstance(value, dict) and value.get("type") != "SELECT_NODE":
+            yield value
+            for child in children(value):
+                yield from owned(child)
+
     result = []
     for node in walk(tree):
         if node.get("type") != "SELECT_NODE":
@@ -413,7 +423,7 @@ def join_warnings(tree, graph, lineage, resolved):
             expr
             for key, value in node.items()
             if key not in {"cte_map", "from_table"}
-            for expr in walk(value)
+            for expr in owned(value)
             if ident(expr.get("function_name") or "") in AGGREGATES
         ]
         for join in joins(node["from_table"]):
@@ -443,7 +453,7 @@ def join_warnings(tree, graph, lineage, resolved):
                         value.get("type") == "COLUMN_REF"
                         and on_side(value.get("column_names") or [], one, many)
                         for aggregate in aggregates
-                        for value in walk(aggregate)
+                        for value in owned(aggregate)
                     )
                     and join["join_type"] not in {"SEMI", "ANTI"}
                 ):

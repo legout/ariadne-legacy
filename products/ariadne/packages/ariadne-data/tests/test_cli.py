@@ -595,8 +595,13 @@ def test_sql_save_flag_is_not_accepted_in_b2(served_v5, tmp_path, capsys, monkey
         ("sql", {"saved": "x"}),
         ("context", {"question": "orders?", "save_as": "x"}),
     ):
-        with pytest.raises(ToolError, match="save"):
+        with pytest.raises(ToolError, match="unsupported arguments"):
             asyncio.run(app.call_tool(name, arguments))
+    # The invalid-arguments message stays small: it never echoes caller-chosen key names.
+    flood = {"query": "SELECT 1", **{f"k{i}_" + "z" * 1000: 1 for i in range(200)}}
+    with pytest.raises(ToolError) as raised:
+        asyncio.run(app.call_tool("sql", flood))
+    assert "zzz" not in str(raised.value) and len(str(raised.value)) < 200
     assert ran == []
 
 
@@ -809,6 +814,30 @@ def test_sql_run_log_records_only_normalized_success_and_refusal_codes(tmp_path,
     refused = json.loads(capsys.readouterr().err)
     assert "no active draft" in refused["error"]["message"]
     assert refused["run_log"] == "unavailable"
+    # The notice counts toward the CLI error budget: an unknown-metric refusal that fits
+    # alone (as measured with the log available) is bounded once the notice is appended.
+    unknown = ["query", "m" * 4000, "--project", str(project), "--json"]
+    registry = project / "ariadne.yaml"
+    original = registry.read_text(encoding="utf-8")
+    log.rmdir()
+    assert cli(unknown) == 1
+    alone = capsys.readouterr().err.strip()
+    assert "run_log" not in json.loads(alone) and "m" * 4000 in alone
+    budget = len(alone.encode())
+    registry.write_text(
+        original + f"\nquery:\n  output_budget_enabled: true\n  response_bytes: {budget}\n",
+        encoding="utf-8",
+    )
+    assert cli(unknown) == 1  # still fits alone: kept verbatim
+    assert capsys.readouterr().err.strip() == alone
+    log.unlink()
+    log.mkdir()
+    assert cli(unknown) == 1
+    bounded = capsys.readouterr().err.strip()
+    assert len(bounded.encode()) <= budget
+    assert json.loads(bounded)["error"]["code"] == "result_byte_limit"
+    assert json.loads(bounded)["run_log"] == "unavailable"
+    registry.write_text(original, encoding="utf-8")
     log.rmdir()
     settings = profile_pair.load(project)
     path = Path(settings.pop("ariadne_settings"))
@@ -868,6 +897,15 @@ def test_sql_aggregate_distinguishes_declared_fanout_from_undeclared_join(tmp_pa
             and warning["relationship"] == ("children_to_parents" if key == "parent_id" else None)
             for warning in result["warnings"]
         )
+    # An independent scalar aggregate repeated by the outer join is not fed by it.
+    query = (
+        "SELECT (SELECT sum(amount) FROM demo.main.parents) AS amount FROM demo.main.parents p "
+        "JOIN demo.main.children c ON p.id = c.parent_id"
+    )
+    assert run_cli(served, tmp_path, "sql", query) == 0
+    result = json.loads(capsys.readouterr().out)
+    assert result["rows"] == [{"amount": 30}] * 3  # 10 + 20 per outer row
+    assert result["warnings"] == []
 
 
 def test_sql_output_budget_preserves_duplicate_labels_and_refuses_exhaustion(
