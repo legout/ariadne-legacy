@@ -884,6 +884,18 @@ def test_source_grant_and_combined_review_gate_pinned_query(tmp_path, monkeypatc
         # The retired ad-hoc operations report operation_removed, never reroute.
         removed = tool_call("query_data", {**arguments, "operation": "query_records"})
         assert removed["structuredContent"]["error"]["code"] == "operation_removed"
+        # The served publication goes missing: sql refuses generically without its path, and
+        # the retired operations still report operation_removed without resolving a release.
+        import shutil
+
+        shutil.rmtree(destination)
+        unavailable = tool_call("query_data", arguments)
+        assert unavailable["isError"], unavailable
+        assert unavailable["structuredContent"]["error"]["code"] == "metadata_unavailable"
+        assert str(destination) not in json.dumps(unavailable)
+        for retired in ("query_records", "define_metric"):
+            removed = tool_call("query_data", {**arguments, "operation": retired})
+            assert removed["structuredContent"]["error"]["code"] == "operation_removed"
         return
 
     rejected = analytics.prepare_data_source(

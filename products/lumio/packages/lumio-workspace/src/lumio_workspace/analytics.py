@@ -783,6 +783,8 @@ class AnalyticsService:
         request: dict,
     ) -> dict:
         self._project(project)
+        if operation in query_results.REMOVED_QUERY_OPERATIONS:  # tombstone: no release read
+            raise query_results.operation_removed(operation)
         # The current descriptor is read STRUCTURALLY for the restoration-
         # specific readiness decision only — never as query authorization.
         # Ordinary workspaces (no restore record at the current destination)
@@ -792,9 +794,16 @@ class AnalyticsService:
         # offline.
         current_record = admission.load_current(self.project)
         self._verify_restored_query_ready(current_record)
-        record, _snapshot = admission.resolve_admission(self.project)
-        if operation in ("query_records", "define_metric"):
-            raise query_results.operation_removed(operation)
+        from ariadne import lumio_context
+
+        try:
+            record, _snapshot = admission.resolve_admission(self.project)
+        except lumio_context.ServedMetadataUnavailable:
+            if operation != "sql":
+                raise
+            raise QueryResultError(  # generic: no publication path or hidden name (§4.8)
+                "metadata_unavailable", "required served metadata is unavailable"
+            ) from None
         source_set = (
             record.get("sources") or [],
             record.get("source_declaration_digest") or record["source_digest"],
