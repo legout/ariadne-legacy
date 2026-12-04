@@ -820,6 +820,7 @@ def test_query_result_limits(case, served, admitted_project, tmp_path, monkeypat
     elif case == "definitions_are_ephemeral_after_refusal_and_retry":
         from tests.test_git_authoring import run_git
 
+        _set_limits(served, max_rows=2)  # the test's own host limits precede the baseline
         status = run_git(root, "status", "--porcelain", "--untracked-files=all")
         query = "SELECT grp, SUM(val) AS ephemeral_probe FROM demo.main.groups3 GROUP BY grp"
         with pytest.raises(QueryResultError) as raised:
