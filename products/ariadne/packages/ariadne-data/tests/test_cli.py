@@ -170,13 +170,14 @@ def _native_metric_page(metric: str, policies: tuple[str, ...]) -> str:
     )
 
 
-def _selector_text(support_revision: int = 4) -> str:
+def _selector_text(support_revision: int = 4, extra_operations: tuple[str, ...] = ()) -> str:
     """The revision-4 integrated selector: the §10.1 opt-in plus the authored
     binding inventory classifying every metric's complete typed closure."""
+    operations = ", ".join(("get_metric", "query_metrics", *extra_operations))
     bindings = "".join(
         f"    - subject: {{kind: metric, identity: orders::{_key(metric)}}}\n"
         f"      policy: {{namespace: {NAMESPACE}, entity_id: entity:{policy}}}\n"
-        "      operations: [get_metric, query_metrics]\n"
+        f"      operations: [{operations}]\n"
         "      enforcement: null\n"
         for metric, policies in _METRIC_CLOSURE.items()
         for policy in policies
@@ -198,6 +199,7 @@ def create_git_demo_project(
     join_example: bool = False,
     file_view: bool = False,
     extra_registry: str = "",
+    extra_operations: tuple[str, ...] = (),
 ) -> tuple[Path, Path]:
     """Build and human-admit the synthetic retail project as one real native
     Knowledge Base: the public initializer scaffolds ``knowledge/`` (explicit
@@ -250,7 +252,7 @@ def create_git_demo_project(
             for metric, policies in _METRIC_CLOSURE.items()
         },
     }
-    selector = _selector_text(support_revision)
+    selector = _selector_text(support_revision, extra_operations)
     if join_example:
         import sqlite3
 
@@ -1097,10 +1099,12 @@ def test_revision4_upgrade_refuses_old_build_and_removed_bindings_until_v5(
 
     from ariadne import admission, lumio_context
 
-    root, _db = create_git_demo_project(tmp_path / "project")
+    # The old release itself binds the retired operation (a legal revision-4 binding).
+    root, _db = create_git_demo_project(tmp_path / "project", extra_operations=("define_metric",))
     selector = yaml.safe_load((root / "context_integration.yaml").read_text())
-    bound = selector["policy_bindings"]["bindings"][0]
-    bound["operations"].append("define_metric")  # a legal revision-4 binding
+    assert "define_metric" in admission.load_current(root)["bound_release"]["policy_bindings"][
+        "bindings"
+    ][0]["operations"]
     real = lumio_context.execution_identity()
     monkeypatch.setattr(lumio_context, "execution_identity", lambda: {**real, "build": "b2"})
 
@@ -1128,7 +1132,8 @@ def test_revision4_upgrade_refuses_old_build_and_removed_bindings_until_v5(
     assert refused["ok"] is False
     assert any("'define_metric'" in error for error in refused["errors"]), refused["errors"]
 
-    bound["operations"].remove("define_metric")
+    for row in selector["policy_bindings"]["bindings"]:
+        row["operations"].remove("define_metric")
     pin = (pin[0], revision["revision"])
     revision = draft.edit_artifact(root, pin, rel, yaml.safe_dump(selector, sort_keys=False))
     assets = [_DEMO_ASSET, {**_DEMO_ASSET, "table": "currency_conversion_rate"}]
