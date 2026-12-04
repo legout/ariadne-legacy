@@ -419,32 +419,59 @@ def join_warnings(tree, graph, lineage, resolved):
             for child in children(value):
                 yield from owned(child)
 
-    def correlated(value, bare=True):
+    def scope(table):
+        """Aliases and columns a nested FROM supplies; ``None`` columns when not known."""
+        if table["type"] == "EMPTY":
+            return set(), set()
+        if table["type"] == "JOIN":
+            parts = [scope(table[key]) for key in ("left", "right")]
+            columns = [part[1] for part in parts]
+            known = None if None in columns else set().union(*columns)
+            return set().union(*(part[0] for part in parts)), known
+        known = alias = None
+        if table["type"] == "BASE_TABLE":
+            alias = path_of(table)[-1]
+            if not table["column_name_alias"] and (found := resolved.get(path_of(table))):
+                known = {ident(column["name"]) for column in found.get("columns") or []} or None
+        alias = ident(table.get("alias") or "") or alias
+        return ({alias} if alias else set()), known
+
+    def outer_bound(parts, scopes):
+        """Whether the nearest SQL scope supplying this operand is the joined SELECT.
+
+        A nested FROM with unknown columns binds every bare operand (no warning).
+        """
+        for aliases, columns in reversed(scopes):
+            if len(parts) >= 2 and ident(parts[-2]) in aliases:
+                return False
+            if len(parts) == 1 and (columns is None or ident(parts[0]) in columns):
+                return False
+        return True
+
+    def correlated(value, scopes=()):
         """``owned`` plus nested SELECTs, which may read the outer join per row.
 
-        Yields ``(node, bare)``; a bare operand in a nested SELECT with its own FROM binds there.
-        shortcut: a qualified operand counts even if the nested FROM shadows its alias
-        (conservative extra warning); resolve nested scopes if that misfires in practice.
+        Yields ``(node, scopes)``: the nested FROM scopes between it and the joined SELECT.
         """
         if isinstance(value, list):
             for item in value:
-                yield from correlated(item, bare)
+                yield from correlated(item, scopes)
         elif isinstance(value, dict):
             if value.get("type") == "SELECT_NODE":
-                bare = bare and value["from_table"]["type"] == "EMPTY"
+                scopes = (*scopes, scope(value["from_table"]))
                 value = {k: v for k, v in value.items() if k not in {"cte_map", "from_table"}}
             else:
-                yield value, bare
+                yield value, scopes
             for child in children(value):
-                yield from correlated(child, bare)
+                yield from correlated(child, scopes)
 
     def feeds(aggregates, one, many):
         return any(
             value.get("type") == "COLUMN_REF"
             and on_side((parts := value.get("column_names") or []), one, many)
-            and (bare or len(parts) >= 2)
+            and outer_bound(parts, scopes)
             for aggregate, outer in aggregates
-            for value, bare in correlated(aggregate, outer)
+            for value, scopes in correlated(aggregate, outer)
         )
 
     result = []
@@ -452,10 +479,10 @@ def join_warnings(tree, graph, lineage, resolved):
         if node.get("type") != "SELECT_NODE":
             continue
         fed = [
-            (expr, bare)
+            (expr, scopes)
             for key, value in node.items()
             if key not in {"cte_map", "from_table"}
-            for expr, bare in correlated(value)
+            for expr, scopes in correlated(value)
             if ident(expr.get("function_name") or "") in AGGREGATES
         ]
         aggregates = [

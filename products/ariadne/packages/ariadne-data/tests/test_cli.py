@@ -897,17 +897,27 @@ def test_sql_aggregate_distinguishes_declared_fanout_from_undeclared_join(tmp_pa
             and warning["relationship"] == ("children_to_parents" if key == "parent_id" else None)
             for warning in result["warnings"]
         )
-    # An independent scalar aggregate repeated by the outer join is not fed by it.
-    query = (
-        "SELECT (SELECT sum(amount) FROM demo.main.parents) AS amount FROM demo.main.parents p "
-        "JOIN demo.main.children c ON p.id = c.parent_id"
-    )
-    assert run_cli(served, tmp_path, "sql", query) == 0
-    result = json.loads(capsys.readouterr().out)
-    assert result["rows"] == [{"amount": 30}] * 3  # 10 + 20 per outer row
-    assert result["warnings"] == []
-    # A nested SELECT correlated to the one side still sums it per joined row: 10 + 10 + 20.
-    for projection in ("sum((SELECT p.amount))", "(SELECT sum(p.amount))"):
+    # An independent scalar aggregate repeated by the outer join is not fed by it,
+    # including when its own FROM alias shadows the outer one-side alias.
+    for projection in (
+        "(SELECT sum(amount) FROM demo.main.parents)",
+        "(SELECT sum(p.amount) FROM demo.main.parents p)",
+    ):
+        query = (
+            f"SELECT {projection} AS amount FROM demo.main.parents p "
+            "JOIN demo.main.children c ON p.id = c.parent_id"
+        )
+        assert run_cli(served, tmp_path, "sql", query) == 0
+        result = json.loads(capsys.readouterr().out)
+        assert result["rows"] == [{"amount": 30}] * 3  # 10 + 20 per outer row
+        assert result["warnings"] == []
+    # A nested SELECT correlated to the one side still sums it per joined row: 10 + 10 + 20,
+    # also when its own FROM lacks the bare column (children has no amount).
+    for projection in (
+        "sum((SELECT p.amount))",
+        "(SELECT sum(p.amount))",
+        "sum((SELECT amount FROM demo.main.children lookup WHERE lookup.id = 3))",
+    ):
         query = (
             f"SELECT {projection} AS amount FROM demo.main.parents p "
             "JOIN demo.main.children c ON p.id = c.parent_id"
