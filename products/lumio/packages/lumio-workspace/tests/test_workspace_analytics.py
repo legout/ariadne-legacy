@@ -796,7 +796,8 @@ def test_source_grant_and_combined_review_gate_pinned_query(tmp_path, monkeypatc
         for bad in (
             payload(["orders", "orders", "main", None]),
             payload(["orders", "orders", "main", ""]),
-            payload(["orders", "", "main", "orders"]),  # empty is neither null nor a catalog
+            # Canonical encoding, but an empty catalog is neither null nor an attach name.
+            native_sources.table_resource("orders", "", "main", "orders"),
             resource + "==",
         ):
             malformed = tool_call(
