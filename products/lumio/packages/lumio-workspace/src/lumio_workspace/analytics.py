@@ -437,10 +437,14 @@ class AnalyticsService:
         if sql_table_resource is not None:
             # Input for the human data-grant review only; it grants nothing by itself.
             try:
-                kind, _parts = native_sources.parse_resource(sql_table_resource)
+                kind, parts = native_sources.parse_resource(sql_table_resource)
             except ValueError:
-                kind = None
-            if kind != "table":
+                kind, parts = None, []
+            if (
+                kind != "table"
+                or not all(isinstance(part, str) and part for part in parts[2:])
+                or native_sources.table_resource(*parts) != sql_table_resource
+            ):
                 raise AnalyticsError("sql_table_resource must be one canonical table resource")
         if upload_id is None and sheets is not None:
             raise AnalyticsError("sheet selection requires an XLSX upload_id")
@@ -848,6 +852,9 @@ class AnalyticsService:
                     raise missing(name)
                 scope.append(resource)
             return scope[0]
+
+        # SQL itself needs the caller's grant and reviewed scope, even with no table read.
+        granted("the SQL request")
 
         def authorize_path(path, source):
             if len(path) == 3:  # attached: never open a provider outside the scope

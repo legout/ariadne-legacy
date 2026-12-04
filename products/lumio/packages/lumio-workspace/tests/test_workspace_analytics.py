@@ -786,6 +786,30 @@ def test_source_grant_and_combined_review_gate_pinned_query(tmp_path, monkeypatc
             assert response.status_code == 200, response.text
             return response.json()["result"]
 
+        # A malformed or non-canonical table resource refuses before any task exists.
+        import base64
+
+        def payload(parts, pad=""):
+            raw = base64.urlsafe_b64encode(json.dumps(parts).encode()).decode()
+            return "ariadne://table/" + raw.rstrip("=") + pad
+
+        for bad in (
+            payload(["orders", "orders", "main", None]),
+            payload(["orders", "orders", "main", ""]),
+            resource + "==",
+        ):
+            malformed = tool_call(
+                "prepare_data_source",
+                {
+                    "retry_key": f"malformed-{len(bad)}-{bad[-3:]}",
+                    "project": "retail",
+                    "source": "baseline",
+                    "table": "orders",
+                    "business_questions": ["How many orders?"],
+                    "sql_table_resource": bad,
+                },
+            )
+            assert malformed["isError"], bad
         prepared = tool_call(
             "prepare_data_source",
             {
@@ -809,6 +833,11 @@ def test_source_grant_and_combined_review_gate_pinned_query(tmp_path, monkeypatc
         assert pending["isError"]
         assert pending["structuredContent"]["error"]["code"] == "data_grant_missing"
         assert not opened
+        # A tableless SELECT still needs the caller's complete grant and reviewed scope.
+        tableless = tool_call("query_data", {**arguments, "request": {"query": "SELECT 1 AS n"}})
+        assert tableless["isError"]
+        assert tableless["structuredContent"]["error"]["code"] == "data_grant_missing"
+        assert "pinned" not in tableless["structuredContent"]
 
         context = review.get(reviewer, task)
         page = unescape(render_review(context, None))
