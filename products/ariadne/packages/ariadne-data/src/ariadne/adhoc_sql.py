@@ -415,10 +415,45 @@ def join_warnings(tree, graph, lineage, resolved):
             for child in children(value):
                 yield from owned(child)
 
+    def correlated(value, bare=True):
+        """``owned`` plus nested SELECTs, which may read the outer join per row.
+
+        Yields ``(node, bare)``; a bare operand in a nested SELECT with its own FROM binds there.
+        shortcut: a qualified operand counts even if the nested FROM shadows its alias
+        (conservative extra warning); resolve nested scopes if that misfires in practice.
+        """
+        if isinstance(value, list):
+            for item in value:
+                yield from correlated(item, bare)
+        elif isinstance(value, dict):
+            if value.get("type") == "SELECT_NODE":
+                bare = bare and value["from_table"]["type"] == "EMPTY"
+                value = {k: v for k, v in value.items() if k not in {"cte_map", "from_table"}}
+            else:
+                yield value, bare
+            for child in children(value):
+                yield from correlated(child, bare)
+
+    def feeds(aggregates, one, many):
+        return any(
+            value.get("type") == "COLUMN_REF"
+            and on_side((parts := value.get("column_names") or []), one, many)
+            and (bare or len(parts) >= 2)
+            for aggregate, outer in aggregates
+            for value, bare in correlated(aggregate, outer)
+        )
+
     result = []
     for node in walk(tree):
         if node.get("type") != "SELECT_NODE":
             continue
+        fed = [
+            (expr, bare)
+            for key, value in node.items()
+            if key not in {"cte_map", "from_table"}
+            for expr, bare in correlated(value)
+            if ident(expr.get("function_name") or "") in AGGREGATES
+        ]
         aggregates = [
             expr
             for key, value in node.items()
@@ -449,12 +484,7 @@ def join_warnings(tree, graph, lineage, resolved):
                 edge, one, many = matched
                 if (
                     edge.cardinality == "many_to_one"
-                    and any(
-                        value.get("type") == "COLUMN_REF"
-                        and on_side(value.get("column_names") or [], one, many)
-                        for aggregate in aggregates
-                        for value in owned(aggregate)
-                    )
+                    and feeds(fed, one, many)
                     and join["join_type"] not in {"SEMI", "ANTI"}
                 ):
                     codes.append("fanout")

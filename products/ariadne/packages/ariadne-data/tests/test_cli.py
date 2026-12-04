@@ -906,6 +906,22 @@ def test_sql_aggregate_distinguishes_declared_fanout_from_undeclared_join(tmp_pa
     result = json.loads(capsys.readouterr().out)
     assert result["rows"] == [{"amount": 30}] * 3  # 10 + 20 per outer row
     assert result["warnings"] == []
+    # A nested SELECT correlated to the one side still sums it per joined row: 10 + 10 + 20.
+    for projection in ("sum((SELECT p.amount))", "(SELECT sum(p.amount))"):
+        query = (
+            f"SELECT {projection} AS amount FROM demo.main.parents p "
+            "JOIN demo.main.children c ON p.id = c.parent_id"
+        )
+        assert run_cli(served, tmp_path, "sql", query) == 0
+        result = json.loads(capsys.readouterr().out)
+        assert result["rows"] == [{"amount": 40}]
+        assert result["warnings"] == [
+            {
+                "code": "fanout",
+                "tables": ["demo.main.children", "demo.main.parents"],
+                "relationship": "children_to_parents",
+            }
+        ]
 
 
 def test_sql_output_budget_preserves_duplicate_labels_and_refuses_exhaustion(
