@@ -878,7 +878,8 @@ class AnalyticsService:
         except QueryResultError:
             from ariadne import run_log
 
-            with run_log.capture(self.project, "sql"):  # the request's one record (no text)
+            with run_log.capture(self.project, "sql") as run:  # the one record (no text)
+                run.served_revision = record["commit"]  # the pinned commit, not a later one
                 raise
 
         def authorize_path(path, source):

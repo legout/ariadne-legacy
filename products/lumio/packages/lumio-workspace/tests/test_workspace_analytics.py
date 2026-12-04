@@ -840,9 +840,29 @@ def test_source_grant_and_combined_review_gate_pinned_query(tmp_path, monkeypatc
         profile_pair.write_private(sibling, json.dumps(profile_pair.default_sibling(NAMESPACE)))
         profile_pair.record(project, profile, sibling)
         runs = project / ".ariadne" / "runs.duckdb"
-        pending = tool_call("query_data", arguments)
+        # Commit B becomes current after this request pinned A: the denial keeps A.
+        pins = []
+        real_resolve, real_current = admission.resolve_admission, admission.load_current
+
+        def pin_then_publish(project):
+            resolved = real_resolve(project)
+            pins.append(resolved[0]["commit"])
+            return resolved
+
+        def current_after_pin(project):
+            record = real_current(project)
+            return {**record, "commit": "b" * 40} if pins and record else record
+
+        with monkeypatch.context() as race:
+            race.setattr(admission, "resolve_admission", pin_then_publish)
+            race.setattr(admission, "load_current", current_after_pin)
+            pending = tool_call("query_data", arguments)
         assert pending["isError"]
         assert pending["structuredContent"]["error"]["code"] == "data_grant_missing"
+        assert pins[0] not in json.dumps(pending)  # the refusal discloses no pin
+        with duckdb.connect(str(runs), read_only=True) as con:
+            denied = con.execute("SELECT served_revision FROM runs").fetchall()
+        assert denied == [(pins[0],)]
         assert not opened
         # A tableless SELECT still needs the caller's complete grant and reviewed scope.
         tableless = tool_call("query_data", {**arguments, "request": {"query": "SELECT 1 AS n"}})
