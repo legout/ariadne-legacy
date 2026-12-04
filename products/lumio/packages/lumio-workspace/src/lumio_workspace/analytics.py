@@ -442,6 +442,7 @@ class AnalyticsService:
                 kind, parts = None, []
             if (
                 kind != "table"
+                or parts[1] == ""  # the catalog is null (file view) or a real attach name
                 or not all(isinstance(part, str) and part for part in parts[2:])
                 or native_sources.table_resource(*parts) != sql_table_resource
             ):
@@ -825,11 +826,10 @@ class AnalyticsService:
         logged = "detail" if operation == "query_detail" else "query"
         with run_log.capture(self.project, logged) as run:
             run.served_revision = record["commit"]
-            answer = self._governed(record, operation, request)
-            run.finish(answer)
+            answer = self._governed(record, operation, request, run)
         return {**answer, "pinned": pinned}
 
-    def _governed(self, record: dict, operation: str, request: dict) -> dict:
+    def _governed(self, record: dict, operation: str, request: dict, run) -> dict:
         runtime = QueryRuntime.open_project(self.project, admission_record=record)
         try:
             if operation == "get_metric":
@@ -844,7 +844,7 @@ class AnalyticsService:
                 result = runtime.query_detail(request)
             import asyncio
 
-            return asyncio.run(result)
+            return run.finish(asyncio.run(result), catalog=runtime.catalog)
         finally:
             runtime.con.close()
 
@@ -873,7 +873,13 @@ class AnalyticsService:
             return scope[0]
 
         # SQL itself needs the caller's grant and reviewed scope, even with no table read.
-        granted("the SQL request")
+        try:
+            granted("the SQL request")
+        except QueryResultError:
+            from ariadne import run_log
+
+            with run_log.capture(self.project, "sql"):  # the request's one record (no text)
+                raise
 
         def authorize_path(path, source):
             if len(path) == 3:  # attached: never open a provider outside the scope

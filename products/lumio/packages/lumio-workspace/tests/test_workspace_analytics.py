@@ -796,6 +796,7 @@ def test_source_grant_and_combined_review_gate_pinned_query(tmp_path, monkeypatc
         for bad in (
             payload(["orders", "orders", "main", None]),
             payload(["orders", "orders", "main", ""]),
+            payload(["orders", "", "main", "orders"]),  # empty is neither null nor a catalog
             resource + "==",
         ):
             malformed = tool_call(
@@ -829,6 +830,13 @@ def test_source_grant_and_combined_review_gate_pinned_query(tmp_path, monkeypatc
             "operation": "sql",
             "request": {"query": "SELECT count(*) AS n FROM orders.main.orders"},
         }
+        # The private pair enables the run log: each SQL request is logged once, denials too.
+        from ariadne import profile_pair
+
+        sibling = profile_pair.sibling_path(profile)
+        profile_pair.write_private(sibling, json.dumps(profile_pair.default_sibling(NAMESPACE)))
+        profile_pair.record(project, profile, sibling)
+        runs = project / ".ariadne" / "runs.duckdb"
         pending = tool_call("query_data", arguments)
         assert pending["isError"]
         assert pending["structuredContent"]["error"]["code"] == "data_grant_missing"
@@ -848,6 +856,13 @@ def test_source_grant_and_combined_review_gate_pinned_query(tmp_path, monkeypatc
         assert not answer["isError"], answer
         assert answer["structuredContent"]["governed"] is False
         assert answer["structuredContent"]["rows"] == [{"n": 3}]
+        with duckdb.connect(str(runs), read_only=True) as con:
+            logged = con.execute(
+                "SELECT operation, outcome, row_count, normalized_sql IS NULL FROM runs "
+                "ORDER BY occurred_at"
+            ).fetchall()
+        assert logged[:2] == [("sql", "data_grant_missing", 0, True)] * 2  # no caller text
+        assert [row[:3] for row in logged[2:]] == [("sql", "ok", 1)]
         # Same source, unreviewed table: refused by name before binding or reading.
         # Live canary: reading entries.id at all surfaces the sentinel row's error.
         probe = duckdb.connect()
@@ -1166,8 +1181,8 @@ def test_source_grant_and_combined_review_gate_pinned_query(tmp_path, monkeypatc
         {"name": "revenue"},
     )
     with duckdb.connect(str(project / ".ariadne" / "runs.duckdb"), read_only=True) as con:
-        logged = con.execute("SELECT operation, outcome, row_count FROM runs").fetchall()
-    assert logged == [("query", "ok", 1)]
+        logged = con.execute("SELECT operation, outcome, row_count, relations FROM runs").fetchall()
+    assert logged == [("query", "ok", 1, ["orders_sqlite.main.entries"])]
     assert "run_log" not in result
     assert result["rows"] == [{"revenue": 30.0}]
     assert result["governed"] is True
